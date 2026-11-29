@@ -11,6 +11,7 @@ public static class GlobalProductEndpoints
     public static void MapGlobalProductEndpoints(this WebApplication app)
     {
         app.MapGlobalMasterEndpoints();
+        app.MapStarterTemplateEndpoints();
         var platform = app.MapGroup("/api/platform/global-products").RequireAuthorization();
         platform.MapGet("", async (string? search, string? barcode, long? afterId, ClaimsPrincipal user,
             IConfiguration configuration, AppDbContext db, CancellationToken ct) =>
@@ -29,17 +30,28 @@ public static class GlobalProductEndpoints
                 ? Save(db, id, request, long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!), ct) : Task.FromResult<IResult>(Results.Forbid()));
 
         app.MapGet("/api/businesses/{businessId:long}/global-products", async (long businessId,
-            string? search, string? barcode, long? afterId, ClaimsPrincipal user, AppDbContext db,
+            string? search, string? barcode, long? afterId, bool? availableOnly, ClaimsPrincipal user, AppDbContext db,
             CancellationToken ct) =>
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, false, ct);
             if (denied is not null) return denied;
             if (string.IsNullOrWhiteSpace(search) && string.IsNullOrWhiteSpace(barcode))
                 return Results.BadRequest(new { message = "Enter a product name or barcode." });
-            return await Search(db.GlobalProducts.AsNoTracking().Where(x => x.IsActive), search, barcode, afterId, ct);
+            var query = db.GlobalProducts.AsNoTracking().Where(x => x.IsActive);
+            if (availableOnly == true)
+                query = query.Where(x => !db.RetailProducts.Any(local => local.BusinessId == businessId && local.GlobalProductId == x.Id));
+            return await Search(query, search, barcode, afterId, ct);
         }).RequireAuthorization();
         app.MapPost("/api/businesses/{businessId:long}/global-products/{globalId:long}/adopt", Adopt).RequireAuthorization();
+        app.MapPost("/api/businesses/{businessId:long}/global-products/bulk-adopt", BulkAdopt).RequireAuthorization();
     }
+
+    private const int MaxBulkRows = 50;
+    private sealed record AdoptedRow(long Id, bool IsActive, decimal SalePrice);
+    private sealed record AdoptionError(string Message);
+    private sealed record BulkRow(long GlobalProductId, decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false);
+    private sealed record BulkRequest(BulkRow?[]? Items);
+    private sealed record BulkResult(long GlobalProductId, long Id, decimal SalePrice, bool Created);
 
     private static async Task<IResult> Adopt(long businessId, long globalId, AdoptionRequest request,
         ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
@@ -49,134 +61,182 @@ public static class GlobalProductEndpoints
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct);
             if (denied is not null) return denied;
-            var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
-                x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
-            if (existing is not null)
-                return Results.Ok(new { existing.Id, existing.IsActive, existing.SalePrice });
-            if (request.SalePrice is null or <= 0 or > 9999999999.99m ||
-                decimal.Round(request.SalePrice.Value, 2) != request.SalePrice.Value)
-                return Results.BadRequest(new { message = "Enter a positive selling price with at most two decimals." });
-            var global = await db.GlobalProducts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == globalId && x.IsActive, ct);
-            if (global is null) return Results.NotFound();
-            if (request.ExpectedRevision != global.Revision)
-                return Results.Conflict(new { message = "Catalogue product changed. Search again." });
-            if (global.Unit.Length is < 1 or > 12 || !global.Unit.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
-                return Results.Conflict(new { message = "Catalogue stock unit needs review." });
-            var codes = BarcodeForms(global.Barcode);
-            var matches = await db.RetailProducts.Where(x => x.BusinessId == businessId &&
-                (x.Barcode != null && codes.Contains(x.Barcode) || codes.Contains(x.Sku)))
-                .Take(2).ToListAsync(ct);
-            if (matches.Count != 0)
-            {
-                var local = matches[0];
-                if (!request.LinkExisting || matches.Count != 1 || local.GlobalProductId != null || !local.IsActive ||
-                    local.Barcode == null || !codes.Contains(local.Barcode) ||
-                    !await db.RetailUnits.AnyAsync(x => x.Id == local.UnitId && x.BusinessId == businessId &&
-                        x.IsActive && x.Code == global.Unit, ct))
-                    return Results.Conflict(new { message = "Local code already exists. Review barcode and unit before linking." });
-                local.GlobalProductId = globalId;
-                local.ImageUrl ??= global.ImageUrl;
-                await db.SaveChangesAsync(ct);
+            var result = await AdoptCore(businessId, globalId, request, db, ct);
+            if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
-                return Results.Ok(new { local.Id, local.IsActive, local.SalePrice });
-            }
-            if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
-                x.Name.ToUpper() == global.NameKey, ct))
-                return Results.Conflict(new { message = "A local product has the same name. Review the identity first." });
-            var globalUnit = global.GlobalUnitId.HasValue
-                ? await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == global.GlobalUnitId && x.IsActive, ct) : null;
-            if (globalUnit is null) return Results.Conflict(new { message = "Catalogue stock unit needs master review." });
-            var unit = await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalUnitId == globalUnit.Id, ct)
-                ?? await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.Code == globalUnit.Code, ct);
-            if (unit is null)
-            {
-                var unitName = globalUnit.Name;
-                if (await db.RetailUnits.AnyAsync(x => x.BusinessId == businessId && x.NameKey == globalUnit.NameKey, ct))
-                    return Results.Conflict(new { message = "Local unit name conflicts with the catalogue unit." });
-                unit = new RetailUnit { BusinessId = businessId, Code = globalUnit.Code, Name = unitName, NameKey = globalUnit.NameKey };
-                db.RetailUnits.Add(unit);
-            }
-            if (!unit.IsActive || unit.Code != globalUnit.Code || (unit.GlobalUnitId != null && unit.GlobalUnitId != globalUnit.Id))
-                return Results.Conflict(new { message = "Resolve the matching local unit first." });
-            unit.GlobalUnitId = globalUnit.Id;
-            RetailCategory? category = null;
-            if (global.GlobalCategoryId.HasValue)
-            {
-                var chain = new List<GlobalCategory>();
-                for (var categoryId = global.GlobalCategoryId; categoryId.HasValue;)
-                {
-                    var node = await db.GlobalCategories.AsNoTracking().SingleOrDefaultAsync(x => x.Id == categoryId && x.IsActive, ct);
-                    if (node is null || chain.Count == 3 || chain.Any(x => x.Id == node.Id))
-                        return Results.Conflict(new { message = "Catalogue classification needs review." });
-                    chain.Add(node); categoryId = node.ParentId;
-                }
-                chain.Reverse();
-                long? parentId = null;
-                foreach (var node in chain)
-                {
-                    category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalCategoryId == node.Id, ct)
-                        ?? await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == parentId && x.NameKey == node.NameKey, ct);
-                    if (category is null)
-                    {
-                        category = new RetailCategory { BusinessId = businessId, ParentId = parentId, Name = node.Name, NameKey = node.NameKey };
-                        db.RetailCategories.Add(category);
-                    }
-                    if (!category.IsActive || category.ParentId != parentId || (category.GlobalCategoryId != null && category.GlobalCategoryId != node.Id))
-                        return Results.Conflict(new { message = "Resolve the matching local category before adoption." });
-                    category.GlobalCategoryId = node.Id;
-                    await db.SaveChangesAsync(ct);
-                    parentId = category.Id;
-                }
-            }
-            else
-            {
-                if (global.Category.Length >= 2) return Results.Conflict(new { message = "Catalogue category needs master review." });
-                category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == null && x.NameKey == "GENERAL", ct);
-                if (category is null)
-                {
-                    category = new RetailCategory { BusinessId = businessId, Name = "General", NameKey = "GENERAL" };
-                    db.RetailCategories.Add(category);
-                }
-                if (!category.IsActive) return Results.Conflict(new { message = "Activate the General category first." });
-            }
-            RetailBrand? brand = null;
-            if (global.GlobalBrandId.HasValue)
-            {
-                var globalBrand = await db.GlobalBrands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == global.GlobalBrandId && x.IsActive, ct);
-                if (globalBrand is null) return Results.Conflict(new { message = "Catalogue brand needs review." });
-                brand = await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalBrandId == globalBrand.Id, ct)
-                    ?? await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.NameKey == globalBrand.NameKey, ct);
-                if (brand is null)
-                {
-                    brand = new RetailBrand { BusinessId = businessId, Name = globalBrand.Name, NameKey = globalBrand.NameKey };
-                    db.RetailBrands.Add(brand);
-                }
-                if (!brand.IsActive || (brand.GlobalBrandId != null && brand.GlobalBrandId != globalBrand.Id))
-                    return Results.Conflict(new { message = "Resolve the matching local brand first." });
-                brand.GlobalBrandId = globalBrand.Id;
-            }
-            else if (global.Brand.Length >= 2) return Results.Conflict(new { message = "Catalogue brand needs master review." });
-            await db.SaveChangesAsync(ct);
-            var product = new RetailProduct
-            {
-                BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
-                ImageUrl = global.ImageUrl,
-                Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
-                BrandId = brand?.Id, SalePrice = request.SalePrice.Value
-            };
-            db.RetailProducts.Add(product);
-            await db.SaveChangesAsync(ct);
-            product.Sku = $"AUTO-{product.Id}";
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            return Results.Created($"/api/businesses/{businessId}/products/{product.Id}",
-                new { product.Id, product.IsActive, product.SalePrice });
+            return result;
         }
         catch (Exception error) when (StockPosting.IsSqlConflict(error) ||
             error is DbUpdateException update && RetailModule.IsDuplicateKey(update))
         {
             return Results.Conflict(new { message = "Product or masters are being updated. Retry the same catalogue selection." });
         }
+    }
+
+    // One bounded transaction, shared adoption rules, no inventory writes.
+    private static async Task<IResult> BulkAdopt(long businessId, BulkRequest request,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        try
+        {
+            var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct);
+            if (denied is not null) return denied;
+            var rows = request.Items;
+            if (rows is null || rows.Length is < 1 or > MaxBulkRows ||
+                rows.Any(x => x is null || x.GlobalProductId <= 0 || x.ExpectedRevision < 0 || x.SalePrice is null or <= 0 or > 9999999999.99m ||
+                    decimal.Round(x.SalePrice.Value, 2) != x.SalePrice.Value) ||
+                rows.Select(x => x!.GlobalProductId).Distinct().Count() != rows.Length)
+                return Results.BadRequest(new { message = "Select 1–50 distinct products with valid positive selling prices." });
+
+            var items = new List<BulkResult>(rows.Length);
+            // Deterministic order reduces lock inversion when different batches overlap.
+            foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
+            {
+                var result = await AdoptCore(businessId, row.GlobalProductId,
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, ct);
+                if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
+                {
+                    var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
+                        ?? "Product is unavailable or inactive.";
+                    return Results.Conflict(new { productId = row.GlobalProductId, message = message + " No products in this batch were added." });
+                }
+                items.Add(new BulkResult(row.GlobalProductId, saved.Id, saved.SalePrice,
+                    (result as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status201Created));
+            }
+            await transaction.CommitAsync(ct);
+            return Results.Ok(new { items, created = items.Count(x => x.Created), retained = items.Count(x => !x.Created) });
+        }
+        catch (Exception error) when (StockPosting.IsSqlConflict(error) ||
+            error is DbUpdateException update && RetailModule.IsDuplicateKey(update))
+        {
+            return Results.Conflict(new { message = "Concurrent catalogue update. No products in this batch were added. Retry the same selection." });
+        }
+    }
+
+    private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
+        AppDbContext db, CancellationToken ct)
+    {
+        var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
+        if (existing is not null)
+            return Results.Ok(new AdoptedRow(existing.Id, existing.IsActive, existing.SalePrice));
+        if (request.SalePrice is null or <= 0 or > 9999999999.99m ||
+            decimal.Round(request.SalePrice.Value, 2) != request.SalePrice.Value)
+            return Results.BadRequest(new AdoptionError("Enter a positive selling price with at most two decimals."));
+        var global = await db.GlobalProducts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == globalId && x.IsActive, ct);
+        if (global is null) return Results.NotFound();
+        if (request.ExpectedRevision != global.Revision)
+            return Results.Conflict(new AdoptionError("Catalogue product changed. Search again."));
+        if (global.Unit.Length is < 1 or > 12 || !global.Unit.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-'))
+            return Results.Conflict(new AdoptionError("Catalogue stock unit needs review."));
+        var codes = BarcodeForms(global.Barcode);
+        var matches = await db.RetailProducts.Where(x => x.BusinessId == businessId &&
+            (x.Barcode != null && codes.Contains(x.Barcode) || codes.Contains(x.Sku)))
+            .Take(2).ToListAsync(ct);
+        if (matches.Count != 0)
+        {
+            var local = matches[0];
+            if (!request.LinkExisting || matches.Count != 1 || local.GlobalProductId != null || !local.IsActive ||
+                local.Barcode == null || !codes.Contains(local.Barcode) ||
+                !await db.RetailUnits.AnyAsync(x => x.Id == local.UnitId && x.BusinessId == businessId &&
+                    x.IsActive && x.Code == global.Unit, ct))
+                return Results.Conflict(new AdoptionError("Local code already exists. Review barcode and unit before linking."));
+            local.GlobalProductId = globalId;
+            local.ImageUrl ??= global.ImageUrl;
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new AdoptedRow(local.Id, local.IsActive, local.SalePrice));
+        }
+        if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
+            x.Name.ToUpper() == global.NameKey, ct))
+            return Results.Conflict(new AdoptionError("A local product has the same name. Review the identity first."));
+        var globalUnit = global.GlobalUnitId.HasValue
+            ? await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == global.GlobalUnitId && x.IsActive, ct) : null;
+        if (globalUnit is null) return Results.Conflict(new AdoptionError("Catalogue stock unit needs master review."));
+        var unit = await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalUnitId == globalUnit.Id, ct)
+            ?? await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.Code == globalUnit.Code, ct);
+        if (unit is null)
+        {
+            var unitName = globalUnit.Name;
+            if (await db.RetailUnits.AnyAsync(x => x.BusinessId == businessId && x.NameKey == globalUnit.NameKey, ct))
+                return Results.Conflict(new AdoptionError("Local unit name conflicts with the catalogue unit."));
+            unit = new RetailUnit { BusinessId = businessId, Code = globalUnit.Code, Name = unitName, NameKey = globalUnit.NameKey };
+            db.RetailUnits.Add(unit);
+        }
+        if (!unit.IsActive || unit.Code != globalUnit.Code || (unit.GlobalUnitId != null && unit.GlobalUnitId != globalUnit.Id))
+            return Results.Conflict(new AdoptionError("Resolve the matching local unit first."));
+        unit.GlobalUnitId = globalUnit.Id;
+        RetailCategory? category = null;
+        if (global.GlobalCategoryId.HasValue)
+        {
+            var chain = new List<GlobalCategory>();
+            for (var categoryId = global.GlobalCategoryId; categoryId.HasValue;)
+            {
+                var node = await db.GlobalCategories.AsNoTracking().SingleOrDefaultAsync(x => x.Id == categoryId && x.IsActive, ct);
+                if (node is null || chain.Count == 3 || chain.Any(x => x.Id == node.Id))
+                    return Results.Conflict(new AdoptionError("Catalogue classification needs review."));
+                chain.Add(node); categoryId = node.ParentId;
+            }
+            chain.Reverse();
+            long? parentId = null;
+            foreach (var node in chain)
+            {
+                category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalCategoryId == node.Id, ct)
+                    ?? await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == parentId && x.NameKey == node.NameKey, ct);
+                if (category is null)
+                {
+                    category = new RetailCategory { BusinessId = businessId, ParentId = parentId, Name = node.Name, NameKey = node.NameKey };
+                    db.RetailCategories.Add(category);
+                }
+                if (!category.IsActive || category.ParentId != parentId || (category.GlobalCategoryId != null && category.GlobalCategoryId != node.Id))
+                    return Results.Conflict(new AdoptionError("Resolve the matching local category before adoption."));
+                category.GlobalCategoryId = node.Id;
+                await db.SaveChangesAsync(ct);
+                parentId = category.Id;
+            }
+        }
+        else
+        {
+            if (global.Category.Length >= 2) return Results.Conflict(new AdoptionError("Catalogue category needs master review."));
+            category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == null && x.NameKey == "GENERAL", ct);
+            if (category is null)
+            {
+                category = new RetailCategory { BusinessId = businessId, Name = "General", NameKey = "GENERAL" };
+                db.RetailCategories.Add(category);
+            }
+            if (!category.IsActive) return Results.Conflict(new AdoptionError("Activate the General category first."));
+        }
+        RetailBrand? brand = null;
+        if (global.GlobalBrandId.HasValue)
+        {
+            var globalBrand = await db.GlobalBrands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == global.GlobalBrandId && x.IsActive, ct);
+            if (globalBrand is null) return Results.Conflict(new AdoptionError("Catalogue brand needs review."));
+            brand = await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalBrandId == globalBrand.Id, ct)
+                ?? await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.NameKey == globalBrand.NameKey, ct);
+            if (brand is null)
+            {
+                brand = new RetailBrand { BusinessId = businessId, Name = globalBrand.Name, NameKey = globalBrand.NameKey };
+                db.RetailBrands.Add(brand);
+            }
+            if (!brand.IsActive || (brand.GlobalBrandId != null && brand.GlobalBrandId != globalBrand.Id))
+                return Results.Conflict(new AdoptionError("Resolve the matching local brand first."));
+            brand.GlobalBrandId = globalBrand.Id;
+        }
+        else if (global.Brand.Length >= 2) return Results.Conflict(new AdoptionError("Catalogue brand needs master review."));
+        await db.SaveChangesAsync(ct);
+        var product = new RetailProduct
+        {
+            BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
+            ImageUrl = global.ImageUrl,
+            Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
+            BrandId = brand?.Id, SalePrice = request.SalePrice.Value
+        };
+        db.RetailProducts.Add(product);
+        await db.SaveChangesAsync(ct);
+        product.Sku = $"AUTO-{product.Id}";
+        await db.SaveChangesAsync(ct);
+        return Results.Created($"/api/businesses/{businessId}/products/{product.Id}",
+            new AdoptedRow(product.Id, product.IsActive, product.SalePrice));
     }
 
     internal static string[] BarcodeForms(string? value)

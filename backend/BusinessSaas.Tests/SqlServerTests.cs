@@ -353,6 +353,81 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == raceId));
         }
 
+        // Starter template membership is global, never a copy of the product or stock.
+        const string templatesPath = "/api/platform/starter-templates";
+        var bulkA = await Post(admin, catalogue, new { name = "QA Bulk A", packSize = "1", globalCategoryId = globalLeafId, globalBrandId, globalUnitId });
+        var bulkB = await Post(admin, catalogue, new { name = "QA Bulk B", packSize = "1", globalCategoryId = globalLeafId, globalBrandId, globalUnitId });
+        Assert.Equal(HttpStatusCode.Created, bulkA.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, bulkB.StatusCode);
+        var bulkAId = (await bulkA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var bulkBId = (await bulkB.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var templatePayload = new { name = "QA Kirana Starter", isActive = true, productIds = new[] { bulkAId, bulkBId } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, templatesPath, templatePayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(admin, templatesPath,
+            new { name = "QA Duplicate Products", isActive = true, productIds = new[] { bulkAId, bulkAId } })).StatusCode);
+        var templateCreated = await Post(admin, templatesPath, templatePayload);
+        Assert.Equal(HttpStatusCode.Created, templateCreated.StatusCode);
+        var templateId = (await templateCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, templatesPath, templatePayload)).StatusCode);
+        var tenantTemplates = $"/api/businesses/{ids[0]}/starter-templates";
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(tenantTemplates)).StatusCode);
+        var templateList = await owner.GetFromJsonAsync<JsonElement>(tenantTemplates + "?search=QA%20Kirana");
+        Assert.Equal(templateId, templateList.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal(2, templateList.GetProperty("items")[0].GetProperty("productCount").GetInt32());
+        var templateDetail = await owner.GetFromJsonAsync<JsonElement>(tenantTemplates + "/" + templateId);
+        Assert.Equal(2, templateDetail.GetProperty("items").GetArrayLength());
+
+        var bulkUrl = $"/api/businesses/{ids[0]}/global-products/bulk-adopt";
+        object BulkPayload(int secondRevision, decimal firstPrice = 11m) => new
+        {
+            items = new[]
+            {
+                new { globalProductId = bulkAId, expectedRevision = 1, salePrice = firstPrice },
+                new { globalProductId = bulkBId, expectedRevision = secondRevision, salePrice = 22m }
+            }
+        };
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, bulkUrl, BulkPayload(1))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, bulkUrl, BulkPayload(0))).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailProducts.AnyAsync(x => x.BusinessId == ids[0] &&
+                (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)));
+        }
+        var batch = await Post(owner, bulkUrl, BulkPayload(1));
+        Assert.Equal(HttpStatusCode.OK, batch.StatusCode);
+        var batchBody = await batch.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, batchBody.GetProperty("created").GetInt32());
+        var replay = await Post(owner, bulkUrl, BulkPayload(1, 99m));
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        var replayBody = await replay.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, replayBody.GetProperty("created").GetInt32());
+        Assert.Equal(2, replayBody.GetProperty("retained").GetInt32());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var localBatch = await db.RetailProducts.Where(x => x.BusinessId == ids[0] &&
+                (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)).ToListAsync();
+            Assert.Equal(2, localBatch.Count);
+            Assert.Equal(11m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
+            Assert.Equal(22m, localBatch.Single(x => x.GlobalProductId == bulkBId).SalePrice);
+            Assert.Single(localBatch.Select(x => x.CategoryId).Distinct());
+            Assert.Single(localBatch.Select(x => x.BrandId).Distinct());
+            Assert.Single(localBatch.Select(x => x.UnitId).Distinct());
+            var localIds = localBatch.Select(x => x.Id).ToArray();
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => localIds.Contains(x.ProductId)));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => localIds.Contains(x.ProductId)));
+        }
+        var remainingTemplate = await owner.GetFromJsonAsync<JsonElement>(tenantTemplates + "/" + templateId);
+        Assert.Empty(remainingTemplate.GetProperty("items").EnumerateArray());
+        var remainingSearch = await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{ids[0]}/global-products?search=QA%20Bulk&availableOnly=true");
+        Assert.Empty(remainingSearch.GetProperty("items").EnumerateArray());
+        var inactiveTemplate = new { name = "QA Kirana Starter", isActive = false, expectedRevision = 1, productIds = new[] { bulkAId, bulkBId } };
+        Assert.Equal(HttpStatusCode.OK, (await Put(admin, templatesPath + "/" + templateId, inactiveTemplate)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(admin, templatesPath + "/" + templateId, inactiveTemplate)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(tenantTemplates + "/" + templateId)).StatusCode);
+
         var changedPayload = await Post(admin, "/api/platform/businesses", new
         {
             name = "Not The Same Business",
@@ -2120,9 +2195,20 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var unit = new GlobalUnit { Name = "Browser Global Unit", NameKey = "BROWSER GLOBAL UNIT", Code = "BROWSERUNIT" };
             db.GlobalCategories.Add(leaf); db.GlobalBrands.Add(brand); db.GlobalUnits.Add(unit);
             await db.SaveChangesAsync();
-            db.GlobalProducts.Add(new GlobalProduct { Name = "Browser Global Hierarchy Product", NameKey = "BROWSER GLOBAL HIERARCHY PRODUCT",
-                Category = leaf.Name, Brand = brand.Name, Unit = unit.Code, PackSize = "1", GlobalCategoryId = leaf.Id,
-                GlobalBrandId = brand.Id, GlobalUnitId = unit.Id, Revision = 1, CreatedAtUtc = DateTime.UtcNow });
+            GlobalProduct BrowserCatalogueItem(string name) => new()
+            {
+                Name = name, NameKey = name.ToUpperInvariant(), Category = leaf.Name, Brand = brand.Name, Unit = unit.Code,
+                PackSize = "1", GlobalCategoryId = leaf.Id, GlobalBrandId = brand.Id, GlobalUnitId = unit.Id, Revision = 1, CreatedAtUtc = DateTime.UtcNow
+            };
+            var hierarchy = BrowserCatalogueItem("Browser Global Hierarchy Product");
+            var bulkOne = BrowserCatalogueItem("Browser Bulk Product One");
+            var bulkTwo = BrowserCatalogueItem("Browser Bulk Product Two");
+            var template = new StarterTemplate { Name = "Browser Kirana Starter", NameKey = "BROWSER KIRANA STARTER", Revision = 1 };
+            db.GlobalProducts.AddRange(hierarchy, bulkOne, bulkTwo);
+            db.StarterTemplates.Add(template);
+            await db.SaveChangesAsync();
+            db.StarterTemplateProducts.AddRange(new StarterTemplateProduct { StarterTemplateId = template.Id, GlobalProductId = bulkOne.Id },
+                new StarterTemplateProduct { StarterTemplateId = template.Id, GlobalProductId = bulkTwo.Id });
             await db.SaveChangesAsync();
         }
 

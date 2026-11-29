@@ -553,6 +553,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<GlobalBrand> GlobalBrands => Set<GlobalBrand>();
     public DbSet<GlobalUnit> GlobalUnits => Set<GlobalUnit>();
     public DbSet<GlobalProduct> GlobalProducts => Set<GlobalProduct>();
+    public DbSet<StarterTemplate> StarterTemplates => Set<StarterTemplate>();
+    public DbSet<StarterTemplateProduct> StarterTemplateProducts => Set<StarterTemplateProduct>();
     public DbSet<RetailProduct> RetailProducts => Set<RetailProduct>();
     public DbSet<RetailProductUnit> RetailProductUnits => Set<RetailProductUnit>();
     public DbSet<RetailSupplier> RetailSuppliers => Set<RetailSupplier>();
@@ -915,6 +917,20 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.HasIndex(x => x.NameKey).IsUnique();
             entity.Property(x => x.Code).HasMaxLength(12).IsRequired();
             entity.HasIndex(x => x.Code).IsUnique();
+        });
+
+        builder.Entity<StarterTemplate>(entity =>
+        {
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.NameKey).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.Revision).IsConcurrencyToken();
+            entity.HasIndex(x => x.NameKey).IsUnique();
+        });
+        builder.Entity<StarterTemplateProduct>(entity =>
+        {
+            entity.HasKey(x => new { x.StarterTemplateId, x.GlobalProductId });
+            entity.HasOne<StarterTemplate>().WithMany().HasForeignKey(x => x.StarterTemplateId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<GlobalProduct>().WithMany().HasForeignKey(x => x.GlobalProductId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<GlobalProduct>(entity =>

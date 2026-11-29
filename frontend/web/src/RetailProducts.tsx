@@ -6,6 +6,7 @@ import { ActionButton, useActionFeedback } from './ActionFeedback'
 import { moneyCents } from './posMoney'
 import { MasterLookup } from './LookupDialog'
 import GlobalProductPicker, { type AdoptedProduct } from './GlobalProductPicker'
+import BulkProductSetup from './BulkProductSetup'
 
 interface Product {
   id: number
@@ -107,6 +108,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   const [editingId, setEditingId] = useState<number | null>(null)
   const [formOpen, setFormOpen] = useState(false)
   const [catalogueOpen, setCatalogueOpen] = useState(false)
+  const [bulkSetupOpen, setBulkSetupOpen] = useState(false)
   const [reload, setReload] = useState(0)
   const [loading, setLoading] = useState(true)
   const [optionsLoading, setOptionsLoading] = useState(true)
@@ -401,6 +403,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
         <h2>Products</h2>
         <div className="business-module-actions">
           {!formOpen && !loading && !loadError && total > 0 && <span className="business-module-count">{total.toLocaleString()} products</span>}
+          {canOperate && !formOpen && globalCatalogueEnabled && <button type="button" className="btn btn-outline-primary" onClick={() => setBulkSetupOpen(true)}>Quick Product Setup</button>}
           {canOperate && !formOpen && globalCatalogueEnabled && <button type="button" className="btn btn-outline-secondary" onClick={() => setCatalogueOpen(true)}>Global Catalogue</button>}
           {canOperate && !formOpen && <button type="button" className="btn btn-primary"
             disabled={!!optionsError || optionsLoading} onClick={startCreate}><Plus size={17} /> Add Product</button>}
@@ -409,6 +412,8 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       {embedded && !formOpen && <button type="button" className="btn btn-outline-secondary" onClick={onCancel}>Cancel</button>}
       {embedded && optionsLoading && <p role="status">Loading product setup…</p>}
 
+      {bulkSetupOpen && canOperate && <BulkProductSetup businessId={businessId} currencyCode={currencyCode}
+        onClose={() => setBulkSetupOpen(false)} onChanged={() => { setReload(value => value + 1); setOptionsReload(value => value + 1) }}/>}
       {catalogueOpen && canOperate && <GlobalProductPicker businessId={businessId} currencyCode={currencyCode}
         onClose={() => setCatalogueOpen(false)} onSelect={() => { setCatalogueOpen(false); setReload(value => value + 1); setOptionsReload(value => value + 1) }} />}
       {!canOperate && <div className="alert alert-warning" role="status">

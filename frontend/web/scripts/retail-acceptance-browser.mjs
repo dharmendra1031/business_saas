@@ -880,6 +880,30 @@ try {
   assert.equal(adoptedProduct.unitId, unitPage.items[0].id)
   console.log('PASS real global catalogue adoption with three-level category, brand and unit mapping')
 
+  await page.getByRole('button', { name: 'Quick Product Setup', exact: true }).click()
+  const setupDialog = page.getByRole('dialog', { name: 'Quick product setup' })
+  await setupDialog.getByRole('button', { name: /Browser Kirana Starter/ }).click()
+  await setupDialog.getByRole('button', { name: 'Select 2 available products' }).click()
+  await setupDialog.getByLabel('Selling price for Browser Bulk Product One', { exact: true }).fill('13.25')
+  await setupDialog.getByLabel('Selling price for Browser Bulk Product Two', { exact: true }).fill('26')
+  const bulkResponsePromise = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
+  await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
+  const bulkResponse = await bulkResponsePromise
+  assert.equal(bulkResponse.status(), 200)
+  const bulkResult = await bulkResponse.json()
+  assert.equal(bulkResult.created, 2)
+  await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
+  for (const item of bulkResult.items) {
+    const detail = await get(prefix + '/products/' + item.id)
+    assert.equal(detail.salePrice, item.salePrice)
+    assert.equal(detail.categoryId, adoptedProduct.categoryId)
+    assert.equal(detail.brandId, adoptedProduct.brandId)
+    assert.equal(detail.unitId, adoptedProduct.unitId)
+  }
+  await captureResponsive(page, 'quick-product-setup', setupDialog)
+  await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  console.log('PASS real starter template selection, bulk price entry and shared master adoption')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {

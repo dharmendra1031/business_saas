@@ -3375,6 +3375,39 @@ try {
   }
 
   {
+    const t = await scenario('starter-template-admin', { role: 'Platform', globalCatalogueEnabled: true })
+    const saved = []
+    await t.page.route('**/api/platform/global-products?*', route => response(route, 200, {
+      items: [{ id: 101, name: 'Starter Product A', barcode: null, brand: 'QA', category: 'Grocery', packSize: '1', unit: 'PCS', isActive: true, revision: 1 }],
+      nextAfterId: null
+    }))
+    await t.page.route('**/api/platform/starter-templates**', route => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON()
+        saved.push(body)
+        return response(route, 201, { id: 1, revision: 1 })
+      }
+      return response(route, 200, { items: saved.map(item => ({ id: 1, name: item.name, isActive: true, revision: 1, productCount: item.productIds.length })), nextAfterId: null })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Global Products', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Starter Templates', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Add Template', exact: true }).click()
+    await t.page.getByLabel('Template name *', { exact: true }).fill('QA Starter Template')
+    await t.page.getByLabel('Search catalogue products').fill('Starter')
+    await t.page.getByRole('button', { name: 'Search', exact: true }).click()
+    await t.page.getByRole('checkbox', { name: 'Select Starter Product A', exact: true }).check()
+    await t.page.getByRole('button', { name: 'Save Template', exact: true }).click()
+    await t.page.getByRole('button', { name: /QA Starter Template/ }).waitFor()
+    assert.equal(saved.length, 1)
+    assert.deepEqual(saved[0].productIds, [101])
+    await t.screenshot('starter-template-admin')
+    await t.check()
+    await t.context.close()
+    console.log('PASS Super Admin starter template product selection and save UI (mocked API)')
+  }
+
+  {
     // Draft payment badges must come from the joined server record, not
     // only from the first page of the independent payment-request register.
     const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })

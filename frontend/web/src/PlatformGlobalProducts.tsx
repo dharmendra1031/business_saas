@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, post, SessionExpiredError, UncertainWriteError } from './api'
 import { ActionButton, useActionFeedback } from './ActionFeedback'
 import PlatformGlobalMasters, { GlobalMasterLookup } from './PlatformGlobalMasters'
+import PlatformStarterTemplates from './PlatformStarterTemplates'
 
 interface Product {
   id: number
@@ -30,6 +31,7 @@ const path = '/platform/global-products'
 export default function PlatformGlobalProducts() {
   const { run } = useActionFeedback()
   const [showMasters, setShowMasters] = useState(false)
+  const [showTemplates, setShowTemplates] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState({ term: '', afterId: 0 })
   const [history, setHistory] = useState<number[]>([])
@@ -97,11 +99,13 @@ export default function PlatformGlobalProducts() {
     }
   }
 
+  if (showTemplates) return <PlatformStarterTemplates onBack={() => setShowTemplates(false)}/>
   if (showMasters) return <PlatformGlobalMasters onBack={() => { setShowMasters(false); setReload(value => value + 1) }}/>
   return <>
     <div className="page-header"><div><h1>Global Products</h1></div>
       {!form && <div className="d-flex flex-wrap gap-2">
         <button type="button" className="btn btn-outline-secondary" onClick={() => setShowMasters(true)}>Global Masters</button>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowTemplates(true)}>Starter Templates</button>
         <button type="button" className="btn btn-primary" onClick={() => open()}>Add Product</button>
       </div>}
     </div>

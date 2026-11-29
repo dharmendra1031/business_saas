@@ -836,6 +836,28 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.ToTable("GlobalUnits");
                 });
 
+            modelBuilder.Entity("BusinessSaas.Api.Data.StarterTemplate", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    b.Property<string>("Name").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+                    b.Property<string>("NameKey").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<int>("Revision").IsConcurrencyToken().HasColumnType("int");
+                    b.HasKey("Id");
+                    b.HasIndex("NameKey").IsUnique();
+                    b.ToTable("StarterTemplates");
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.StarterTemplateProduct", b =>
+                {
+                    b.Property<long>("StarterTemplateId").HasColumnType("bigint");
+                    b.Property<long>("GlobalProductId").HasColumnType("bigint");
+                    b.HasKey("StarterTemplateId", "GlobalProductId");
+                    b.HasIndex("GlobalProductId");
+                    b.ToTable("StarterTemplateProducts");
+                });
+
             modelBuilder.Entity("BusinessSaas.Api.Data.GlobalProduct", b =>
                 {
                     b.Property<long>("Id")
@@ -1706,6 +1728,12 @@ namespace BusinessSaas.Api.Data.Migrations
             modelBuilder.Entity("BusinessSaas.Api.Data.GlobalCategory", b =>
                 {
                     b.HasOne("BusinessSaas.Api.Data.GlobalCategory", null).WithMany().HasForeignKey("ParentId").OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.StarterTemplateProduct", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.StarterTemplate", null).WithMany().HasForeignKey("StarterTemplateId").OnDelete(DeleteBehavior.Cascade).IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.GlobalProduct", null).WithMany().HasForeignKey("GlobalProductId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.GlobalProduct", b =>
