@@ -24,35 +24,37 @@ export default function BusinessDailySales({ dashboard }: { dashboard: RetailDas
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
-    if (!locationId || !date) return
+    if (!locations.length || !date) return
     let active = true
+    const controller = new AbortController()
     setReport(null)
     setError('')
     setLoading(true)
     const params = new URLSearchParams({ locationId: String(locationId), date })
-    api<Report>(`/businesses/${business.id}/cash-sales/daily-report?${params}`)
+    api<Report>(`/businesses/${business.id}/cash-sales/daily-report?${params}`, { signal: controller.signal })
       .then(value => { if (active) setReport(value) })
       .catch(cause => {
         if (active && !(cause instanceof SessionExpiredError)) setError('Unable to load daily cash sales.')
       }).finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [business.id, locationId, date, reload])
+    return () => { active = false; controller.abort() }
+  }, [business.id, locationId, date, reload, locations.length])
 
   return <>
     <div className="platform-search mb-3">
       <div><label className="form-label" htmlFor={locations.length > 1 ? 'daily-sales-location' : undefined}>Location</label>
         {locations.length === 1 ? <div className="fw-semibold">{locations[0].name}</div> :
           <MasterLookup id="daily-sales-location" title="Select report location" value={locationId}
-            emptyLabel="Select location" options={locations} onChange={setLocationId} />}</div>
+            emptyLabel="Select location" options={[{ id: 0, name: 'All locations' }, ...locations]} onChange={setLocationId} />}</div>
       <label>Business date<input className="form-control" type="date" value={date}
         min="1900-01-01" max="9998-12-31" onChange={event => setDate(event.target.value)} /></label>
     </div>
-    {!locationId ? <p>No authorized locations.</p> : !date ? <p>Choose a business date.</p> :
+    {!locations.length ? <p>No authorized locations.</p> : !date ? <p>Choose a business date.</p> :
       loading ? <p role="status">Loading daily cash sales…</p> :
       error ? <div role="alert">{error}{' '}<button type="button" className="btn btn-outline-secondary btn-sm"
         onClick={() => setReload(value => value + 1)}>Retry</button></div> :
       report && <>
-        <p>{report.date} · {report.timeZoneId}</p>
+        <p>{report.date} · {report.timeZoneId} · {locationId === 0 ? 'All locations' : locations.find(x => x.id === locationId)?.name}</p>
+        <p className="small">Cash sales and cash-sale returns only. Credit sales, credit collections and register opening balances are excluded.</p>
         {report.totals.length === 0 ? <p>No posted cash receipts or returns for this date and location.</p> :
           <div className="table-responsive"><table className="table table-sm">
             <thead><tr><th scope="col">Currency</th><th scope="col">Receipts</th><th scope="col">Returns</th>

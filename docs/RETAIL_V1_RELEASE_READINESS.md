@@ -47,3 +47,8 @@ Do not change main, approved SRS or RDLC templates for this checkpoint.
 ## 29 November 2026 — held bill acceptance
 
 [Build 46246442083](https://github.com/dharmendra1031/business_saas/actions/runs/46246442083) and [Auth Browser QA 46246442199](https://github.com/dharmendra1031/business_saas/actions/runs/46246442199) passed on `c97ac28`. The real HTTPS POS hold/resume scenario preserved stock/register, restored the basket and completed the existing cash sale/refund/exchange scenario. The separate SQL-backed API lifecycle passed cancellation, replay and location/tenant isolation. BS-109 and POS-12 are Partial; new browser cancellation/reload regression coverage is not yet verified. No production deployment or cross-device recovery is certified. Held bills are not reservations or payment requests. Payment choice/due date must be selected again. Release remains NO-GO.
+
+
+## 29 November 2026 — held bill hardening verification and daily report scope
+
+[Build 46247297494](https://github.com/dharmendra1031/business_saas/actions/runs/46247297494) and [Auth Browser QA 46247297472](https://github.com/dharmendra1031/business_saas/actions/runs/46247297472) passed on `3eac554`, including real held bill reload, cancellation and list reopening. Cross-device recovery remains outside verified scope. The following report batch extends the existing owner-only daily cash report with an explicit all-location selection and currency-separated totals; new acceptance remains pending. Cash report excludes credit sales, credit collections, opening floats and other register adjustments. It is not a profit-and-loss or consolidated cash-flow statement. No costing policy is inferred. Release remains NO-GO.

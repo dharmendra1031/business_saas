@@ -923,9 +923,13 @@ public static class RetailCashSales
     private static async Task<IResult> DailyReport(long businessId, long locationId, DateOnly date,
         ClaimsPrincipal user, AppDbContext db)
     {
-        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
-            await Shop(db, businessId, actor, locationId, ownerOnly: true) is not { } business)
+        // Explicit zero is the owner-only consolidated view, never a location identity.
+        if (await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user) is null)
             return Results.NotFound();
+        var authorizedLocations = db.BusinessLocations.AsNoTracking().Where(x => x.BusinessId == businessId);
+        if (locationId < 0 || (locationId != 0 && !await authorizedLocations.AnyAsync(x => x.Id == locationId)))
+            return Results.NotFound();
+        var business = await db.Businesses.AsNoTracking().SingleAsync(x => x.Id == businessId);
         if (date.Year is < 1900 or > 9998)
             return Results.BadRequest(new { message = "Choose a valid report date." });
 
@@ -935,7 +939,8 @@ public static class RetailCashSales
         var exchangeLinks = db.RetailCashReturns.AsNoTracking()
             .Where(x => x.BusinessId == businessId && x.ReplacementSaleId != null);
         var sales = from sale in CashOnly(db)
-                    where sale.BusinessId == businessId && sale.LocationId == locationId &&
+                    where sale.BusinessId == businessId && (locationId == 0 || sale.LocationId == locationId) &&
+                        authorizedLocations.Any(x => x.Id == sale.LocationId) &&
                         sale.PostedAtUtc >= start && sale.PostedAtUtc < end
                     join link in exchangeLinks on (long?)sale.Id equals link.ReplacementSaleId into links
                     from link in links.DefaultIfEmpty()
@@ -946,7 +951,9 @@ public static class RetailCashSales
         var refunds = from r in db.RetailCashReturns.AsNoTracking()
                       join sale in CashOnly(db) on r.SaleId equals sale.Id
                       where r.BusinessId == businessId && sale.BusinessId == businessId &&
-                          sale.LocationId == locationId && r.PostedAtUtc >= start && r.PostedAtUtc < end
+                          (locationId == 0 || sale.LocationId == locationId) &&
+                          authorizedLocations.Any(x => x.Id == sale.LocationId) &&
+                          r.PostedAtUtc >= start && r.PostedAtUtc < end
                       select new { sale.CurrencyCode, Amount = r.Total, IsReturn = true,
                           CashIn = 0m, CashOut = r.ReplacementSaleId == null ? r.Total :
                               r.NetCashSettlement < 0 ? -r.NetCashSettlement.Value : 0m };

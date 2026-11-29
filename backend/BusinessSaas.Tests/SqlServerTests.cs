@@ -1268,6 +1268,14 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(todayTotal.GetProperty("salesTotal").GetDecimal() - todayTotal.GetProperty("refundTotal").GetDecimal(),
                 todayTotal.GetProperty("netSales").GetDecimal());
             Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(dailyPath + reportDate.ToString("yyyy-MM-dd"))).StatusCode);
+            var allDailyPath = prefix + "/cash-sales/daily-report?locationId=0&date=" + reportDate.ToString("yyyy-MM-dd");
+            Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(allDailyPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(allDailyPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(allDailyPath)).StatusCode);
+            var allDaily = await owner.GetFromJsonAsync<JsonElement>(allDailyPath);
+            Assert.True(allDaily.GetProperty("totals").EnumerateArray().Any(x =>
+                x.GetProperty("currencyCode").GetString() == todayTotal.GetProperty("currencyCode").GetString() &&
+                x.GetProperty("salesTotal").GetDecimal() >= todayTotal.GetProperty("salesTotal").GetDecimal()));
             using var invalidSummary = await owner.GetAsync(RegisterSummary(cashierRegisterId));
             Assert.Equal(HttpStatusCode.Conflict, invalidSummary.StatusCode);
             Assert.Equal("REGISTER_RECONCILIATION_REQUIRED",

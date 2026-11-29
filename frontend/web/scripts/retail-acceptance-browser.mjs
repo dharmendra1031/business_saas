@@ -787,6 +787,37 @@ try {
   assert.equal(cents((await get(ownerRegisterSummaryPath)).expectedCash), cents(heldRegister.expectedCash))
   console.log('PASS real POS held bill cancellation and list reopening')
 
+  // The consolidated cash report must equal the sum of authorized location reports by currency.
+  const reportParts = new Intl.DateTimeFormat('en', { timeZone: dashboard.business.timeZoneId,
+    year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(cashInvoice.postedAtUtc))
+  const reportDate = ['year', 'month', 'day'].map(part => reportParts.find(x => x.type === part).value).join('-')
+  const dailyReportPath = prefix + '/cash-sales/daily-report?date=' + reportDate + '&locationId='
+  const byLocation = await Promise.all(dashboard.locations.map(location => get(dailyReportPath + location.id)))
+  const consolidatedReport = await get(dailyReportPath + '0')
+  const reportFields = ['receiptCount', 'returnCount', 'salesTotal', 'refundTotal', 'netSales', 'cashCollected', 'cashRefunded']
+  const currencies = [...new Set(byLocation.flatMap(report => report.totals.map(row => row.currencyCode)))].sort()
+  assert.deepEqual(consolidatedReport.totals.map(row => row.currencyCode).sort(), currencies)
+  assert.ok(currencies.includes('INR'))
+  for (const row of consolidatedReport.totals) {
+    for (const field of reportFields) {
+      const expected = byLocation.flatMap(report => report.totals).filter(x => x.currencyCode === row.currencyCode)
+        .reduce((sum, x) => sum + cents(x[field]), 0)
+      assert.equal(cents(row[field]), expected, row.currencyCode + ' ' + field)
+    }
+    assert.equal(cents(row.netSales), cents(row.salesTotal) - cents(row.refundTotal))
+  }
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Reports', exact: true }).click()
+  await page.getByLabel('Business date').fill(reportDate)
+  await page.locator('#daily-sales-location').click()
+  const consolidatedLoaded = page.waitForResponse(r => r.url().includes('/cash-sales/daily-report?') &&
+    new URL(r.url()).searchParams.get('locationId') === '0')
+  await page.locator('#daily-sales-location-search-option-0').click()
+  assert.equal((await consolidatedLoaded).status(), 200)
+  await page.getByText(reportDate + ' · ' + dashboard.business.timeZoneId + ' · All locations', { exact: true }).waitFor()
+  await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'INR', exact: true }) }).waitFor()
+  await captureResponsive(page, 'daily-sales-all-locations', page.getByRole('heading', { name: 'Daily Sales Report' }))
+  console.log('PASS real consolidated daily cash sales equals branch totals by currency')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
@@ -806,7 +837,7 @@ try {
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
       collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
-      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0'
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }
