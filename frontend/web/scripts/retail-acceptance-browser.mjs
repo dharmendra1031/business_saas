@@ -655,9 +655,9 @@ try {
   await purchaseReturnDialog.getByLabel('Item', { exact: true }).selectOption(String(purchaseReturnLine.id))
   await purchaseReturnDialog.getByLabel('Return quantity').fill('0.5')
   await purchaseReturnDialog.getByLabel('Reason', { exact: true }).fill('Browser supplier goods return')
-  const returnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  const purchaseReturnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
   await purchaseReturnDialog.getByRole('button', { name: 'Post purchase return' }).click()
-  const returnResponse = await returnPosted
+  const returnResponse = await purchaseReturnPosted
   assert.equal(returnResponse.status(), 200)
   const postedPurchaseReturn = await returnResponse.json()
   assert.equal(postedPurchaseReturn.quantity, 0.5)
