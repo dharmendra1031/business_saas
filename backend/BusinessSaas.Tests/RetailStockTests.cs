@@ -299,13 +299,33 @@ public sealed class RetailStockTests
         Assert.Equal(HttpStatusCode.OK, savedDraft.StatusCode);
         var draftBody = await savedDraft.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Draft", draftBody.GetProperty("status").GetString());
-        var draftPath = transfers + "/" + draftBody.GetProperty("id").GetInt64();
+        var draftId = draftBody.GetProperty("id").GetInt64();
+        var draftPath = transfers + "/" + draftId;
+        // Reproduce the former nested AsNoTracking query shape on the actual SQLite provider.
+        // Tracking is a query-wide EF Core setting, not just a setting on the location subquery.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var locations = db.BusinessLocations.AsNoTracking().Where(x => x.BusinessId == businessId);
+            var query = db.RetailStockTransfers.Where(x => x.BusinessId == businessId &&
+                locations.Any(l => l.Id == x.FromLocationId || l.Id == x.ToLocationId));
+            var untracked = await query.SingleAsync(x => x.Id == draftId);
+            Assert.Equal(EntityState.Detached, db.Entry(untracked).State);
+            var tracked = await query.AsTracking().SingleAsync(x => x.Id == draftId);
+            Assert.Equal(EntityState.Unchanged, db.Entry(tracked).State);
+        }
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, HttpMethod.Post, draftPath + "/approve", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, HttpMethod.Post, draftPath + "/dispatch", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Send(other, HttpMethod.Post, draftPath + "/submit", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, draftPath + "/submit", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Post, draftPath + "/submit", new { })).StatusCode);
         Assert.Equal("Requested", (await owner.GetFromJsonAsync<JsonElement>(draftPath)).GetProperty("transfer").GetProperty("status").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal("Requested", await db.RetailStockTransfers.Where(x => x.BusinessId == businessId && x.Id == draftId)
+                .Select(x => x.Status).SingleAsync());
+        }
         Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Post, draftPath + "/cancel", new { })).StatusCode);
         Assert.Equal(draftBalance, (await owner.GetFromJsonAsync<JsonElement>(path + "?search=stock-100")).GetProperty("items")[0].GetProperty("quantity").GetDecimal());
         var requested = await Send(manager, HttpMethod.Post, transfers, transferRequest);
