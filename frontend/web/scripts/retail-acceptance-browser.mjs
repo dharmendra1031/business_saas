@@ -919,8 +919,30 @@ try {
   assert.equal(scanResponse.status(), 200)
   assert.equal((await scanResponse.json()).created, 2)
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
-  await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
   console.log('PASS real barcode scan and CSV matching preview with bulk adoption')
+  const csvRows = Array.from({ length: 100 }, (_, index) => {
+    const digits = '2912345' + String(index).padStart(5, '0')
+    const sum = [...digits].reduce((total, digit, i) => total + Number(digit) * (i % 2 === 0 ? 1 : 3), 0)
+    return digits + ((10 - sum % 10) % 10) + ',12.50'
+  })
+  const importStart = performance.now()
+  await setupDialog.locator('#catalogue-csv').setInputFiles({
+    name: 'large-catalogue.csv', mimeType: 'text/csv',
+    buffer: Buffer.from(['Barcode,SellingPrice', ...csvRows, csvRows[0]].join('\n'))
+  })
+  await setupDialog.getByText('100 matching products can be added. 1 rows skipped.', { exact: false }).waitFor()
+  await setupDialog.getByRole('button', { name: 'Next preview' }).click()
+  await setupDialog.getByRole('button', { name: 'Next preview' }).click()
+  await setupDialog.getByText('Duplicate barcode', { exact: false }).waitFor()
+  await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
+  await setupDialog.getByRole('button', { name: 'Next selected' }).click()
+  await setupDialog.getByLabel('Selling price for Browser Large Import 099', { exact: true }).waitFor()
+  await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
+  await setupDialog.getByText('100 products added;', { exact: false }).waitFor({ timeout: 120000 })
+  const imported = await get(prefix + '/products?search=Browser%20Large%20Import')
+  assert.equal(imported.total, 100)
+  console.log('PASS real 100-row CSV import with cross-chunk duplicate detection, elapsed ms=' + Math.round(performance.now() - importStart))
+  await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })

@@ -2222,6 +2222,14 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var csvProduct = BrowserCatalogueItem("Browser CSV Product");
             csvProduct.Barcode = "05901234123457";
             db.GlobalProducts.AddRange(hierarchy, bulkOne, bulkTwo, scanProduct, csvProduct);
+            for (var index = 0; index < 100; index++)
+            {
+                var digits = "2912345" + index.ToString("D5");
+                var sum = digits.Select((ch, i) => (ch - '0') * (i % 2 == 0 ? 1 : 3)).Sum();
+                var item = BrowserCatalogueItem("Browser Large Import " + index.ToString("D3"));
+                item.Barcode = "0" + digits + ((10 - sum % 10) % 10);
+                db.GlobalProducts.Add(item);
+            }
             db.StarterTemplates.Add(template);
             await db.SaveChangesAsync();
             db.StarterTemplateProducts.AddRange(new StarterTemplateProduct { StarterTemplateId = template.Id, GlobalProductId = bulkOne.Id },

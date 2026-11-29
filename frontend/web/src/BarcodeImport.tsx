@@ -6,7 +6,9 @@ import type { CatalogueItem } from './StarterCatalogue'
 type Input = { barcode: string; price: string }
 type Match = { index: number; barcode: string; status: string; product: CatalogueItem | null }
 type Preview = Match & { price: string }
-const limit = 50
+const matchLimit = 50
+const fileLimit = 5000
+const previewPageSize = 50
 const labels: Record<string, string> = {
   invalid: 'Invalid GTIN', duplicate: 'Duplicate barcode', 'not-found': 'Not in global catalogue',
   inactive: 'Inactive catalogue product', 'already-adopted': 'Already in My Products', matched: 'Matched'
@@ -38,7 +40,7 @@ function parseCsv(text: string): Input[] {
   const header = records.shift()?.map(value => value.toLowerCase())
   if (header?.length !== 2 || header[0] !== 'barcode' || header[1] !== 'sellingprice')
     throw new Error('Use CSV headers Barcode,SellingPrice.')
-  if (!records.length || records.length > limit) throw new Error('Import 1–50 rows per file.')
+  if (!records.length || records.length > fileLimit) throw new Error('Import 1–5,000 rows per file.')
   return records.map((values, i) => {
     if (values.length !== 2 || !values[0] || values[0].length > 32 ||
         !/^\d+(?:\.\d{1,2})?$/.test(values[1]) || !(moneyCents(values[1]) > 0 && moneyCents(values[1]) <= 999999999999))
@@ -53,6 +55,7 @@ export default function BarcodeImport({ base, selected, remaining, disabled, onA
 }) {
   const [barcode, setBarcode] = useState('')
   const [preview, setPreview] = useState<Preview[]>([])
+  const [previewPage, setPreviewPage] = useState(0)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const lock = useRef(false)
@@ -80,9 +83,23 @@ export default function BarcodeImport({ base, selected, remaining, disabled, onA
     if (lock.current || disabled) return
     lock.current = true; setBusy(true); setMessage(''); setPreview([])
     try {
-      if (file.size > 65536) throw new Error('CSV file must be 64 KB or smaller.')
-      const rows = await match(parseCsv(await file.text()))
-      if (mounted.current) setPreview(rows)
+      if (file.size > 1024 * 1024) throw new Error('CSV file must be 1 MB or smaller.')
+      const rows = parseCsv(await file.text())
+      const matches: Preview[] = []
+      const seen = new Set<number>()
+      for (let offset = 0; offset < rows.length; offset += matchLimit) {
+        if (!mounted.current) return
+        setMessage('Matching rows ' + (offset + 1) + '–' + Math.min(offset + matchLimit, rows.length) + ' of ' + rows.length)
+        const batch = await match(rows.slice(offset, offset + matchLimit))
+        for (const item of batch) {
+          if (item.product && seen.has(item.product.id)) matches.push({ ...item, index: offset + item.index, status: 'duplicate', product: null })
+          else {
+            if (item.product) seen.add(item.product.id)
+            matches.push({ ...item, index: offset + item.index })
+          }
+        }
+      }
+      if (mounted.current) { setPreview(matches); setPreviewPage(0); setMessage('') }
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Unable to read CSV.') }
     finally { lock.current = false; setBusy(false) }
   }
@@ -98,18 +115,23 @@ export default function BarcodeImport({ base, selected, remaining, disabled, onA
     <label className="form-label" htmlFor="catalogue-csv">Excel CSV import</label>
     <input id="catalogue-csv" type="file" accept=".csv,text/csv" className="form-control" disabled={disabled || busy}
       onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void load(file) }}/>
-    <p className="small mt-2">Save Excel as UTF-8 CSV with headers Barcode,SellingPrice. Keep barcode cells as text. Maximum 50 rows.</p>
+    <p className="small mt-2">Save Excel as UTF-8 CSV with headers Barcode,SellingPrice. Keep barcode cells as text. Maximum 5,000 rows; matched in groups of 50.</p>
     {busy && <p role="status">Matching catalogue…</p>}
     {message && <p role="status">{message}</p>}
     {preview.length > 0 && <>
       <h4 className="h6">Import preview</h4>
       <div className="list-group overflow-auto" style={{ maxHeight: 320 }}>
-        {preview.map(item => <div key={item.index} className="list-group-item">
+        {preview.slice(previewPage * previewPageSize, (previewPage + 1) * previewPageSize).map(item => <div key={item.index} className="list-group-item">
           <strong>{item.product?.name ?? item.barcode}</strong>
           <small className="d-block">{item.product && selected.has(item.product.id) ? 'Already selected' : labels[item.status]} · {item.price}</small>
         </div>)}
       </div>
-      <p className="small mt-2">{available.length} matching products can be added. Unmatched rows are not created.</p>
+      {preview.length > previewPageSize && <div className="d-flex align-items-center justify-content-between gap-2 mt-2">
+        <button type="button" className="btn btn-sm btn-outline-secondary" disabled={previewPage === 0} onClick={() => setPreviewPage(v => v - 1)}>Previous preview</button>
+        <span className="small">{previewPage + 1} / {Math.ceil(preview.length / previewPageSize)}</span>
+        <button type="button" className="btn btn-sm btn-outline-secondary" disabled={(previewPage + 1) * previewPageSize >= preview.length} onClick={() => setPreviewPage(v => v + 1)}>Next preview</button>
+      </div>}
+      <p className="small mt-2">{available.length} matching products can be added. {preview.length - available.length} rows skipped. Unmatched rows are not created.</p>
       <div className="d-flex gap-2">
         <button type="button" className="btn btn-outline-secondary" disabled={disabled || busy} onClick={() => setPreview([])}>Clear preview</button>
         <button type="button" className="btn btn-primary" disabled={disabled || busy || !available.length || available.length > remaining}

@@ -5,7 +5,9 @@ import BarcodeImport from './BarcodeImport'
 import { moneyCents } from './posMoney'
 import { CatalogueRows, CatalogueSearch, TemplateList, type CatalogueItem, type Template, type TemplateDetail } from './StarterCatalogue'
 
-const limit = 50
+const limit = 5000
+const batchSize = 50
+const pageSize = 50
 type Row = { product: CatalogueItem; price: string }
 interface Result { items: { globalProductId: number; id: number; salePrice: number; created: boolean }[]; created: number; retained: number }
 function validPrice(value: string) {
@@ -20,6 +22,8 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
   const [template, setTemplate] = useState<TemplateDetail | null>(null)
   const [templateFilter, setTemplateFilter] = useState('')
   const [rows, setRows] = useState<Row[]>([])
+  const [rowPage, setRowPage] = useState(0)
+  const [progress, setProgress] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [problemId, setProblemId] = useState<number | undefined>()
@@ -34,8 +38,11 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
   const base = '/businesses/' + businessId
   const selected = new Set(rows.map(row => row.product.id))
   function add(items: CatalogueItem[]) {
-    setRows(current => [...current, ...items.filter(item => item.isActive && !current.some(x => x.product.id === item.id))
-      .map(product => ({ product, price: '' }))].slice(0, limit))
+    setRows(current => {
+      const ids = new Set(current.map(x => x.product.id))
+      return [...current, ...items.filter(item => item.isActive && !ids.has(item.id))
+        .map(product => ({ product, price: '' }))].slice(0, limit)
+    })
   }
   function toggle(item: CatalogueItem) {
     setRows(current => current.some(x => x.product.id === item.id) ? current.filter(x => x.product.id !== item.id) :
@@ -53,20 +60,43 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
   async function save() {
     if (lock.current || !rows.length || rows.some(row => !validPrice(row.price))) return
     lock.current = true; setBusy(true); setError(''); setProblemId(undefined); setResult(null)
+    let created = 0, retained = 0
+    const total = rows.length
     try {
-      const saved = await post<Result>(base + '/global-products/bulk-adopt', {
-        items: rows.map(row => ({ globalProductId: row.product.id, expectedRevision: row.product.revision, salePrice: Number(row.price) }))
-      })
-      const savedIds = new Set(saved.items.map(item => item.globalProductId))
-      setTemplate(current => current && ({ ...current, items: current.items.filter(item => !savedIds.has(item.id)) }))
-      setResult(saved); setUncertain(false); setRows([]); setRefresh(v => v + 1); onChanged()
+      // Each confirmed chunk is removed from the queue. A failed/uncertain chunk and
+      // all unattempted rows remain for explicit retry; no stock or price overwrite.
+      for (let offset = 0; offset < total; offset += batchSize) {
+        setProgress('Saving ' + (offset + 1) + '–' + Math.min(offset + batchSize, total) + ' of ' + total)
+        const batch = rows.slice(offset, offset + batchSize)
+        const saved = await post<Result>(base + '/global-products/bulk-adopt', {
+          items: batch.map(row => ({ globalProductId: row.product.id, expectedRevision: row.product.revision, salePrice: Number(row.price) }))
+        })
+        const savedIds = new Set(saved.items.map(item => item.globalProductId))
+        if (savedIds.size !== batch.length || batch.some(row => !savedIds.has(row.product.id)))
+          throw new UncertainWriteError('Incomplete batch response. Retry the remaining selection safely.')
+        created += saved.created; retained += saved.retained
+        setTemplate(current => current && ({ ...current, items: current.items.filter(item => !savedIds.has(item.id)) }))
+        setRows(current => current.filter(row => !savedIds.has(row.product.id)))
+        setRowPage(0)
+        setResult({ items: [], created, retained })
+      }
+      setUncertain(false)
     } catch (cause) {
       if (cause instanceof UncertainWriteError) setUncertain(true)
       if (cause instanceof ApiResponseError) { setProblemId(cause.productId); setUncertain(false) }
       setError(cause instanceof Error ? cause.message : 'Unable to save products.')
-    } finally { lock.current = false; setBusy(false) }
+    } finally {
+      setProgress(''); setRefresh(v => v + 1); onChanged()
+      lock.current = false; setBusy(false)
+    }
   }
-  function close() { if (!lock.current) { if (uncertain) onChanged(); onClose() } }
+  function close() {
+    if (lock.current) return
+    if (rows.length && !window.confirm('Discard the remaining selected products? Confirmed batches are already saved.')) return
+    if (uncertain) onChanged()
+    onClose()
+  }
+  const currentPage = Math.min(rowPage, Math.max(0, Math.ceil(rows.length / pageSize) - 1))
   const visible = template?.items.filter(item => [item.name, item.brand, item.category, item.barcode ?? ''].join(' ').toLowerCase().includes(templateFilter.trim().toLowerCase())) ?? []
   return <dialog ref={dialog} aria-label="Quick product setup" className="entry-dialog"
     style={{ width: 'min(960px, calc(100% - 24px))', maxWidth: 'calc(100% - 24px)' }}
@@ -75,9 +105,11 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
       <h3 className="h5 mb-0">Quick product setup</h3>
       <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={close}>Close</button>
     </div>
+    {progress && <p role="status">{progress}</p>}
     {result && <div className="alert alert-success" role="status">{result.created} products added; {result.retained} existing products retained with their original prices.</div>}
     {error && <p role="alert" className="alert alert-danger">{error}</p>}
-    {uncertain && <p className="alert alert-warning">Save status unknown. Retry the same batch safely; existing products and prices will be retained.</p>}
+    {uncertain && <p className="alert alert-warning">Save status unknown for the last chunk. Retry the remaining selection safely; existing products and prices will be retained.</p>}
+    <p className="small">Up to 5,000 selections. Saving uses independent 50-product transactions; confirmed chunks remain saved if a later chunk fails.</p>
     <div className="row g-3">
       <div className="col-12 col-lg-6">
         <div className="d-flex flex-wrap gap-2 mb-3">
@@ -99,8 +131,10 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
           {!visible.length && <p>No matching products left to add.</p>}
         </> : <TemplateList path={base + '/starter-templates'} refresh={refresh} onOpen={item => void open(item)} disabled={busy || uncertain}/> :
           mode === 'barcode' ? <BarcodeImport key={refresh} base={base} selected={selected} remaining={limit - rows.length}
-            disabled={busy || uncertain} onAdd={items => setRows(current => [...current, ...items.filter(row =>
-              !current.some(x => x.product.id === row.product.id))].slice(0, limit))}/> :
+            disabled={busy || uncertain} onAdd={items => setRows(current => {
+              const ids = new Set(current.map(x => x.product.id))
+              return [...current, ...items.filter(row => !ids.has(row.product.id))].slice(0, limit)
+            })}/> :
           <CatalogueSearch key={refresh} path={base + '/global-products'} availableOnly selected={selected} limit={limit} onToggle={toggle} onSelect={add} disabled={busy || uncertain}/>}
       </div>
       <div className="col-12 col-lg-6">
@@ -108,7 +142,7 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
           <button type="button" className="btn btn-sm btn-outline-secondary" disabled={!rows.length || busy || uncertain}
             onClick={() => setRows([])}>Clear</button></div>
         <p className="small">Enter your own selling prices ({currencyCode}). Stock and existing prices do not change.</p>
-        <div className="list-group">{rows.map(row => <div key={row.product.id} className={'list-group-item' + (problemId === row.product.id ? ' border-danger' : '')}>
+        <div className="list-group">{rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(row => <div key={row.product.id} className={'list-group-item' + (problemId === row.product.id ? ' border-danger' : '')}>
           <div className="d-flex justify-content-between align-items-center gap-2">
             <strong>{row.product.name}</strong>
             <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy || uncertain}
@@ -120,6 +154,11 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
             value={row.price} disabled={busy || uncertain} onChange={event => setRows(current => current.map(x =>
               x.product.id === row.product.id ? { ...x, price: event.target.value } : x))}/>
         </div>)}</div>
+        {rows.length > pageSize && <div className="d-flex align-items-center justify-content-between gap-2 mt-2">
+          <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy || currentPage === 0} onClick={() => setRowPage(currentPage - 1)}>Previous selected</button>
+          <span className="small">{currentPage + 1} / {Math.ceil(rows.length / pageSize)}</span>
+          <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy || (currentPage + 1) * pageSize >= rows.length} onClick={() => setRowPage(currentPage + 1)}>Next selected</button>
+        </div>}
         {!rows.length && <p>Select products to start.</p>}
       </div>
     </div>
