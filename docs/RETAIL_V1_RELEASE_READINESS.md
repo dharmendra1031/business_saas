@@ -15,6 +15,12 @@ Baseline: [`1479a1c`](https://github.com/dharmendra1031/business_saas/commit/147
 
 Earlier CI backup/restore evidence is for an isolated SQL database, not independent production/off-host restoration. Subsequent Manager purchase, master creation, refund and exchange browser scenarios are not certified by the failed run. The new test-only fix does not change production routes. **NO-GO remains**; no live merchant deployment or physical hardware acceptance has been demonstrated.
 
+## 29 November 2026 — green integrated baseline
+
+[Build 46239511152](https://github.com/dharmendra1031/business_saas/actions/runs/46239511152) passed all four jobs on `bcaaee6` including 10/10 SQL integration tests and the complete existing real HTTPS browser scenario: transfer, cashier/register, purchase/receiving, unpaid-credit return/collection, Manager role/location restrictions, supplier and product master creation/duplicate rejection, cash partial refund, linked exchange and register settlement, non-member access rejection. [Auth Browser QA 46239511149](https://github.com/dharmendra1031/business_saas/actions/runs/46239511149) passed on the same commit, including English/Hindi/Arabic login switching, browser preference persistence and document direction. This supersedes the earlier failed-run status, not the remaining release blockers. Full Retail translations, server-owned preferences/pack publishing, RTL and multilingual RDLC output remain incomplete.
+
+Additional purchase return and supplier financial document/ledger browser acceptance is added after this baseline; its new CI result is not yet certified here. This verifies only the existing per-receipt supplier workflow, not multi-receipt invoices or real external settlements. Release decision remains NO-GO.
+
 ## Release blockers and required evidence
 
 | Priority | Blocker | Acceptance before release |
@@ -25,7 +31,7 @@ Earlier CI backup/restore evidence is for an isolated SQL database, not independ
 | P0 | Real payment and identity | Test Razorpay in isolated staging, payment/renewal/webhook/refund reconciliation; verified owner onboarding, protected secrets and durable encrypted Data Protection keys. No live payment keys in Git. |
 | P0 | Database and recovery | Rehearse reviewed migrations on a restored staging database, verify tenant counts and stock/financial balances, test off-host backup restoration and rollback. |
 | P1 | Business-wide daily report | Define business-date and currency boundaries, distinguish shift snapshots from daily transactions and test consolidated totals, without double-counting opening float. |
-| P1 | User acceptance | Real integrated browser/API/SQL workflows for owner, manager and cashier; English/Arabic RTL and phone/tablet/desktop; scanner and printer acceptance without changing RDLC. |
+| P1 | User acceptance | Real integrated browser/API/SQL workflows for owner, manager and cashier; English/Hindi/Arabic, RTL and phone/tablet/desktop; scanner and printer acceptance without changing RDLC. |
 | P1 | Operational reliability | Staging preflight, representative POS/database performance, monitoring/alerting, support and recovery runbook with actual evidence. |
 | P1 | Catalogue identity | Manual ambiguous product review, pack-size distinction, private/linked barcode alias conflict acceptance. |
 

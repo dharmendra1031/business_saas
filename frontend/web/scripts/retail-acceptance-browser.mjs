@@ -597,6 +597,112 @@ try {
   await captureResponsive(page, 'cash-exchange-replacement', page.getByRole('region', { name: 'Cash receipt' }))
   console.log('PASS real cash sale, partial refund, linked exchange, stock and net register settlement')
 
+  // Supplier financial documents and physical returns are separate compensating operations.
+  // Use the actual posted receipt from the Owner purchase above, after all sales assertions.
+  const supplierReceipt = receivedPurchase.receivings.find(r => r.status === 'Posted')
+  assert.ok(supplierReceipt)
+  const supplierReceiptPath = purchasePath + '/receivings/' + supplierReceipt.id
+  const supplierAccountPath = supplierReceiptPath + '/supplier-account'
+  const purchaseReturnPath = supplierReceiptPath + '/returns'
+  const supplierLedgerPath = prefix + '/suppliers/' + receivedPurchase.supplierId + '/ledger'
+  const beforeSupplierLedger = await get(supplierLedgerPath)
+  const beforeSupplierTotals = beforeSupplierLedger.totals.find(x => x.currencyCode === 'INR') ??
+    { billed: 0, credited: 0, paid: 0, outstanding: 0 }
+  const beforeSupplierStock = (await stock(source.id)).quantity
+  const beforeSupplierRegister = await get(ownerRegisterSummaryPath)
+  const originalSupplierAccount = await get(supplierAccountPath)
+  assert.equal(originalSupplierAccount.invoiceId, null)
+  assert.equal(originalSupplierAccount.outstanding, 0)
+  assert.equal(originalSupplierAccount.canPost, true)
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Purchase Orders', exact: true }).click()
+  await page.getByRole('row').filter({ has: page.getByRole('cell', { name: '#' + purchase.id, exact: true }) })
+    .getByRole('button', { name: 'Details' }).click()
+  const receiptRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '#' + supplierReceipt.id, exact: true }) })
+  await receiptRow.getByRole('button', { name: 'Supplier account', exact: true }).click()
+  const supplierDialog = page.getByRole('dialog', { name: 'Supplier account' })
+  async function postSupplierDocument(kind, amount, reference, linkedReturnId = null) {
+    await supplierDialog.getByLabel('Document', { exact: true }).selectOption(kind)
+    if (linkedReturnId !== null) await supplierDialog.getByLabel('Posted purchase return').selectOption(String(linkedReturnId))
+    await supplierDialog.getByLabel('Actual document / settlement reference').fill(reference)
+    await supplierDialog.locator('#supplier-document-amount').fill(String(amount))
+    const postButton = supplierDialog.getByRole('button', { name: 'Post supplier document' })
+    assert.equal(await postButton.isEnabled(), false, 'Actual document/settlement confirmation is mandatory')
+    await supplierDialog.getByRole('checkbox').check()
+    const posted = page.waitForResponse(r => r.url().endsWith(supplierAccountPath) && r.request().method() === 'POST')
+    await postButton.click()
+    const response = await posted
+    assert.equal(response.status(), 200)
+    const row = await response.json()
+    assert.equal(row.kind, kind)
+    assert.equal(row.amount, amount)
+    assert.equal(row.receivingId, supplierReceipt.id)
+    assert.equal(row.purchaseReturnId, linkedReturnId)
+    await supplierDialog.getByText('Supplier document #' + row.id + ' verified.', { exact: true }).waitFor()
+    await supplierDialog.getByRole('row').filter({ hasText: reference }).waitFor()
+    return row
+  }
+  const supplierInvoice = await postSupplierDocument('Invoice', 8, 'BROWSER-SUPPLIER-INV-001')
+  assert.equal((await get(supplierAccountPath)).outstanding, 8)
+  assert.equal((await stock(source.id)).quantity, beforeSupplierStock)
+  await supplierDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await receiptRow.getByRole('button', { name: 'Returns', exact: true }).click()
+  const purchaseReturnDialog = page.getByRole('dialog', { name: 'Purchase returns' })
+  const eligibleReturn = await get(purchaseReturnPath)
+  const purchaseReturnLine = eligibleReturn.lines[0]
+  assert.equal(purchaseReturnLine.quantity, 2)
+  assert.equal(purchaseReturnLine.factor, 1)
+  assert.equal(purchaseReturnLine.returned, 0)
+  await purchaseReturnDialog.getByLabel('Item', { exact: true }).selectOption(String(purchaseReturnLine.id))
+  await purchaseReturnDialog.getByLabel('Return quantity').fill('0.5')
+  await purchaseReturnDialog.getByLabel('Reason', { exact: true }).fill('Browser supplier goods return')
+  const returnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  await purchaseReturnDialog.getByRole('button', { name: 'Post purchase return' }).click()
+  const returnResponse = await returnPosted
+  assert.equal(returnResponse.status(), 200)
+  const postedPurchaseReturn = await returnResponse.json()
+  assert.equal(postedPurchaseReturn.quantity, 0.5)
+  await purchaseReturnDialog.getByText('Purchase return #' + postedPurchaseReturn.id + ' posted. Stock updated.').waitFor()
+  assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
+  assert.equal((await get(purchaseReturnPath)).lines[0].remaining, 1.5)
+  assert.equal((await get(purchasePath)).lines[0].remainingQuantity, 0, 'Return must not rewrite original receipt')
+  assert.equal((await get(supplierAccountPath)).outstanding, 8, 'Physical return must not silently change payable')
+  await captureResponsive(page, 'purchase-return', purchaseReturnDialog)
+  await purchaseReturnDialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await receiptRow.getByRole('button', { name: 'Supplier account', exact: true }).click()
+  const supplierCredit = await postSupplierDocument('CreditNote', 2, 'BROWSER-SUPPLIER-CN-001', postedPurchaseReturn.id)
+  assert.equal((await get(supplierAccountPath)).outstanding, 6)
+  const supplierPayment = await postSupplierDocument('Payment', 6, 'BROWSER-SUPPLIER-PAY-001')
+  const settledSupplier = await get(supplierAccountPath)
+  assert.equal(settledSupplier.billed, 8)
+  assert.equal(settledSupplier.credited, 2)
+  assert.equal(settledSupplier.paid, 6)
+  assert.equal(settledSupplier.outstanding, 0)
+  assert.equal(settledSupplier.items.length, 3)
+  assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
+  assert.equal((await stock(destination.id)).quantity, 2)
+  assert.equal(cents((await get(ownerRegisterSummaryPath)).expectedCash), cents(beforeSupplierRegister.expectedCash),
+    'Recording an externally settled supplier payment must not change POS cash')
+  await supplierDialog.getByText('Net outstanding: INR 0.00', { exact: true }).waitFor()
+  await captureResponsive(page, 'supplier-account-settled', supplierDialog)
+  await supplierDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Suppliers', exact: true }).click()
+  await page.getByLabel('Search suppliers', { exact: true }).fill('SQL Retail Supplier')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: 'Supplier ledger for SQL Retail Supplier' }).click()
+  await supplierDialog.getByRole('row').filter({ hasText: 'BROWSER-SUPPLIER-PAY-001' }).waitFor()
+  const supplierLedger = await get(supplierLedgerPath)
+  const finalSupplierTotals = supplierLedger.totals.find(x => x.currencyCode === 'INR')
+  assert.equal(cents(finalSupplierTotals.billed), cents(beforeSupplierTotals.billed) + 800)
+  assert.equal(cents(finalSupplierTotals.credited), cents(beforeSupplierTotals.credited) + 200)
+  assert.equal(cents(finalSupplierTotals.paid), cents(beforeSupplierTotals.paid) + 600)
+  assert.equal(cents(finalSupplierTotals.outstanding), cents(beforeSupplierTotals.outstanding))
+  for (const row of [supplierInvoice, supplierCredit, supplierPayment])
+    assert.ok(supplierLedger.items.some(x => x.id === row.id))
+  await captureResponsive(page, 'supplier-ledger', supplierDialog)
+  await supplierDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  console.log('PASS real purchase return, supplier invoice/credit/payment and ledger reconciliation without cash drawer changes')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
@@ -615,7 +721,8 @@ try {
     for (const restricted of [
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
-      collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id
+      collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }
