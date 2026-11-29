@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, post, SessionExpiredError, UncertainWriteError } from './api'
 import { ActionButton, useActionFeedback } from './ActionFeedback'
+import PlatformGlobalMasters, { GlobalMasterLookup } from './PlatformGlobalMasters'
 
 interface Product {
   id: number
@@ -13,19 +14,22 @@ interface Product {
   unit: string
   isActive: boolean
   revision: number
+  globalCategoryId?: number | null
+  globalBrandId?: number | null
+  globalUnitId?: number | null
 }
 interface ProductPage { items: Product[]; nextAfterId: number | null }
 type ProductForm = Omit<Product, 'id' | 'barcode' | 'revision' | 'imageUrl'> & { barcode: string; expectedRevision?: number }
-const empty: ProductForm = { name: '', barcode: '', brand: '', category: '', packSize: '', unit: 'PCS', isActive: true }
+const empty: ProductForm = { name: '', barcode: '', brand: '', category: '', packSize: '', unit: '', isActive: true }
 const fields = [
   ['name', 'Product name', 150], ['barcode', 'Manufacturer barcode (optional)', 14],
-  ['brand', 'Brand', 80], ['category', 'Category', 80],
-  ['packSize', 'Pack size', 40], ['unit', 'Unit', 20]
+  ['packSize', 'Pack size', 40]
 ] as const
 const path = '/platform/global-products'
 
 export default function PlatformGlobalProducts() {
   const { run } = useActionFeedback()
+  const [showMasters, setShowMasters] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState({ term: '', afterId: 0 })
   const [history, setHistory] = useState<number[]>([])
@@ -68,13 +72,14 @@ export default function PlatformGlobalProducts() {
   function open(product?: Product) {
     setEditing(product?.id ?? null)
     setForm(product ? { name: product.name, barcode: product.barcode ?? '', brand: product.brand,
-      category: product.category, packSize: product.packSize, unit: product.unit, isActive: product.isActive, expectedRevision: product.revision } : { ...empty })
+      category: product.category, packSize: product.packSize, unit: product.unit, isActive: product.isActive, expectedRevision: product.revision,
+      globalCategoryId: product.globalCategoryId, globalBrandId: product.globalBrandId, globalUnitId: product.globalUnitId } : { ...empty })
     setUncertain(false)
   }
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!form || writeLock.current || uncertain) return
+    if (!form || !form.globalUnitId || !form.globalCategoryId || writeLock.current || uncertain) return
     writeLock.current = true
     setSaving(true)
     try {
@@ -92,9 +97,13 @@ export default function PlatformGlobalProducts() {
     }
   }
 
+  if (showMasters) return <PlatformGlobalMasters onBack={() => { setShowMasters(false); setReload(value => value + 1) }}/>
   return <>
     <div className="page-header"><div><h1>Global Products</h1></div>
-      {!form && <button type="button" className="btn btn-primary" onClick={() => open()}>Add Product</button>}
+      {!form && <div className="d-flex flex-wrap gap-2">
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowMasters(true)}>Global Masters</button>
+        <button type="button" className="btn btn-primary" onClick={() => open()}>Add Product</button>
+      </div>}
     </div>
     <section className="content-section" aria-label="Global catalogue">
       {form ? <form onSubmit={event => void save(event)}>
@@ -104,10 +113,18 @@ export default function PlatformGlobalProducts() {
             {fields.map(([field, label, max]) => <div className="col-12 col-md-6" key={field}>
               <label className="form-label" htmlFor={'global-' + field}>{label}</label>
               <input id={'global-' + field} className="form-control" maxLength={max}
-                required={field === 'name' || field === 'unit'} value={form[field]}
-                readOnly={editing !== null && (field === 'barcode' || field === 'packSize' || field === 'unit')}
+                required={field === 'name'} value={form[field]}
+                readOnly={editing !== null && (field === 'barcode' || field === 'packSize')}
                 onChange={event => setForm(current => current && ({ ...current, [field]: event.target.value }))} />
             </div>)}
+            <div className="col-12 col-md-6"><GlobalMasterLookup kind="categories" label="Classification" required
+              value={form.globalCategoryId} display={form.category}
+              onChange={item => setForm(current => current && ({ ...current, globalCategoryId: item?.id ?? null, category: item?.name ?? '' }))}/></div>
+            <div className="col-12 col-md-6"><GlobalMasterLookup kind="brands" label="Brand" value={form.globalBrandId} display={form.brand}
+              onChange={item => setForm(current => current && ({ ...current, globalBrandId: item?.id ?? null, brand: item?.name ?? '' }))}/></div>
+            <div className="col-12 col-md-6"><GlobalMasterLookup kind="units" label="Stock unit" required
+              value={form.globalUnitId} display={form.unit} disabled={editing !== null && !!form.globalUnitId}
+              onChange={item => setForm(current => current && ({ ...current, globalUnitId: item?.id ?? null, unit: item?.code ?? '' }))}/></div>
           </div>
           {editing !== null && <p className="form-hint mt-2">Barcode, pack size and unit cannot be changed in an existing product.</p>}
           <label className="form-check mt-3"><input className="form-check-input" type="checkbox" checked={form.isActive}
@@ -117,7 +134,7 @@ export default function PlatformGlobalProducts() {
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={saving}
             onClick={() => { setForm(null); setReload(value => value + 1) }}>{uncertain ? 'Review catalogue' : 'Cancel'}</button>
-          <ActionButton busy={saving} disabled={uncertain}>Save Product</ActionButton>
+          <ActionButton busy={saving} disabled={uncertain || !form.globalCategoryId || !form.globalUnitId}>Save Product</ActionButton>
         </div>
       </form> : <>
         <form className="d-flex flex-wrap gap-2 mb-3" onSubmit={applySearch}>

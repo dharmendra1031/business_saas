@@ -292,6 +292,49 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.False(await db.RetailStockBalances.AnyAsync(x => x.ProductId == localId));
         }
 
+        const string globalMasters = "/api/platform/global-masters/";
+        async Task<long> CreateGlobalMaster(string kind, object payload)
+        {
+            var response = await Post(admin, globalMasters + kind, payload);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, globalMasters + "brands", new { name = "Denied" })).StatusCode);
+        var globalGroupId = await CreateGlobalMaster("categories", new { name = "QA Global Group" });
+        var globalSubgroupId = await CreateGlobalMaster("categories", new { name = "QA Global Subgroup", parentId = globalGroupId });
+        var globalLeafId = await CreateGlobalMaster("categories", new { name = "QA Global Leaf", parentId = globalSubgroupId });
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(admin, globalMasters + "categories",
+            new { name = "Fourth level", parentId = globalLeafId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, globalMasters + "categories",
+            new { name = " qa global leaf ", parentId = globalSubgroupId })).StatusCode);
+        var globalLeafPage = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "categories?level=3&search=QA%20Global%20Leaf");
+        Assert.Equal("QA Global Group / QA Global Subgroup / QA Global Leaf",
+            globalLeafPage.GetProperty("items")[0].GetProperty("path").GetString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(globalMasters + "categories")).StatusCode);
+        var globalBrandId = await CreateGlobalMaster("brands", new { name = "QA Hierarchy Brand" });
+        var globalUnitId = await CreateGlobalMaster("units", new { name = "QA Bundle", code = "QABUNDLE" });
+        var classified = await Post(admin, catalogue, new { name = "QA Hierarchical product", packSize = "1",
+            globalCategoryId = globalLeafId, globalBrandId, globalUnitId });
+        Assert.Equal(HttpStatusCode.Created, classified.StatusCode);
+        var classifiedId = (await classified.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var classifiedAdoption = await Post(owner, $"/api/businesses/{ids[0]}/global-products/{classifiedId}/adopt", adoption);
+        Assert.Equal(HttpStatusCode.Created, classifiedAdoption.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var linked = await db.RetailProducts.SingleAsync(x => x.BusinessId == ids[0] && x.GlobalProductId == classifiedId);
+            var leaf = await db.RetailCategories.SingleAsync(x => x.Id == linked.CategoryId && x.BusinessId == ids[0]);
+            var subgroup = await db.RetailCategories.SingleAsync(x => x.Id == leaf.ParentId && x.BusinessId == ids[0]);
+            var group = await db.RetailCategories.SingleAsync(x => x.Id == subgroup.ParentId && x.BusinessId == ids[0]);
+            Assert.Equal(globalLeafId, leaf.GlobalCategoryId);
+            Assert.Equal(globalSubgroupId, subgroup.GlobalCategoryId);
+            Assert.Equal(globalGroupId, group.GlobalCategoryId);
+            Assert.Null(group.ParentId);
+            Assert.Equal(globalBrandId, await db.RetailBrands.Where(x => x.Id == linked.BrandId && x.BusinessId == ids[0]).Select(x => x.GlobalBrandId).SingleAsync());
+            Assert.Equal(globalUnitId, await db.RetailUnits.Where(x => x.Id == linked.UnitId && x.BusinessId == ids[0]).Select(x => x.GlobalUnitId).SingleAsync());
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == linked.Id));
+        }
+
         var raceGlobal = await Post(admin, catalogue, CatalogueItem("", "QA Concurrent adoption", unit: "BOX"));
         Assert.Equal(HttpStatusCode.Created, raceGlobal.StatusCode);
         var raceGlobalId = (await raceGlobal.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
@@ -2062,6 +2105,27 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(HttpStatusCode.NotFound, (await staffClient.GetAsync(prefix + "/cash-sales/products?locationId=" + branchId)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await Put(owner, assignmentPath, new { locationIds = new[] { locationId }, expectedLocationIds = Array.Empty<long>() })).StatusCode);
         }
+        // Seed a catalogue fixture for the real HTTPS browser acceptance of hierarchy adoption.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var group = new GlobalCategory { Name = "Browser Global Group", NameKey = "BROWSER GLOBAL GROUP" };
+            db.GlobalCategories.Add(group);
+            await db.SaveChangesAsync();
+            var subgroup = new GlobalCategory { Name = "Browser Global Subgroup", NameKey = "BROWSER GLOBAL SUBGROUP", ParentId = group.Id };
+            db.GlobalCategories.Add(subgroup);
+            await db.SaveChangesAsync();
+            var leaf = new GlobalCategory { Name = "Browser Global Leaf", NameKey = "BROWSER GLOBAL LEAF", ParentId = subgroup.Id };
+            var brand = new GlobalBrand { Name = "Browser Global Brand", NameKey = "BROWSER GLOBAL BRAND" };
+            var unit = new GlobalUnit { Name = "Browser Global Unit", NameKey = "BROWSER GLOBAL UNIT", Code = "BROWSERUNIT" };
+            db.GlobalCategories.Add(leaf); db.GlobalBrands.Add(brand); db.GlobalUnits.Add(unit);
+            await db.SaveChangesAsync();
+            db.GlobalProducts.Add(new GlobalProduct { Name = "Browser Global Hierarchy Product", NameKey = "BROWSER GLOBAL HIERARCHY PRODUCT",
+                Category = leaf.Name, Brand = brand.Name, Unit = unit.Code, PackSize = "1", GlobalCategoryId = leaf.Id,
+                GlobalBrandId = brand.Id, GlobalUnitId = unit.Id, Revision = 1, CreatedAtUtc = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
         var transferPath = prefix + "/stock/transfers";
         var dispatched = await Post(owner, transferPath, new
         {

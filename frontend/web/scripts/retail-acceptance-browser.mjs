@@ -850,6 +850,36 @@ try {
   await captureResponsive(page, 'daily-sales-cash-credit', page.getByRole('heading', { name: 'Daily Sales Report' }))
   console.log('PASS real consolidated cash and credit report, independent collection totals and responsive scope selection')
 
+  // Adopt a global product and verify all three local hierarchy levels, brand and unit.
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Products', exact: true }).click()
+  await page.getByRole('button', { name: 'Global Catalogue', exact: true }).click()
+  const catalogueDialog = page.getByRole('dialog', { name: 'Global product catalogue' })
+  await catalogueDialog.getByLabel('Catalogue name or barcode').fill('Browser Global Hierarchy Product')
+  await catalogueDialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await catalogueDialog.getByRole('button', { name: /Browser Global Hierarchy Product/ }).click()
+  await catalogueDialog.locator('#catalogue-price').fill('25')
+  const adoptedGlobal = page.waitForResponse(r => r.url().endsWith('/adopt') && r.request().method() === 'POST')
+  await catalogueDialog.getByRole('button', { name: 'Add to My Products' }).click()
+  const adoptedGlobalResponse = await adoptedGlobal
+  assert.equal(adoptedGlobalResponse.status(), 201)
+  const adoptedGlobalId = (await adoptedGlobalResponse.json()).id
+  await catalogueDialog.waitFor({ state: 'hidden' })
+  const adoptedProduct = await get(prefix + '/products/' + adoptedGlobalId)
+  const leafPage = await get(prefix + '/categories?search=Browser%20Global%20Leaf')
+  const subgroupPage = await get(prefix + '/categories?search=Browser%20Global%20Subgroup')
+  const groupPage = await get(prefix + '/categories?search=Browser%20Global%20Group')
+  assert.equal(leafPage.items.length, 1)
+  assert.equal(subgroupPage.items.length, 1)
+  assert.equal(groupPage.items.length, 1)
+  assert.equal(adoptedProduct.categoryId, leafPage.items[0].id)
+  assert.equal(leafPage.items[0].parentId, subgroupPage.items[0].id)
+  assert.equal(subgroupPage.items[0].parentId, groupPage.items[0].id)
+  const brandPage = await get(prefix + '/brands?search=Browser%20Global%20Brand')
+  const unitPage = await get(prefix + '/units?search=BROWSERUNIT')
+  assert.equal(adoptedProduct.brandId, brandPage.items[0].id)
+  assert.equal(adoptedProduct.unitId, unitPage.items[0].id)
+  console.log('PASS real global catalogue adoption with three-level category, brand and unit mapping')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {

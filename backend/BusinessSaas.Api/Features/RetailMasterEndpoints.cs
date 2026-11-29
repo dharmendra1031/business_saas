@@ -55,7 +55,7 @@ public static class RetailMasterEndpoints
                 return Results.BadRequest(new { message = "Category name must be 2–80 characters." });
 
             var key = name.ToUpperInvariant();
-            if (await db.RetailCategories.AnyAsync(x => x.BusinessId == businessId && x.NameKey == key))
+            if (await db.RetailCategories.AnyAsync(x => x.BusinessId == businessId && x.ParentId == request.ParentId && x.NameKey == key))
                 return Results.Conflict(new { message = "Category already exists." });
 
             var parentError = await ValidateParent(db, businessId, request.ParentId, null);
@@ -88,10 +88,12 @@ public static class RetailMasterEndpoints
             var category = await db.RetailCategories.SingleOrDefaultAsync(
                 x => x.Id == categoryId && x.BusinessId == businessId);
             if (category is null) return Results.NotFound();
+            if (category.GlobalCategoryId != null && (category.NameKey != name.ToUpperInvariant() || category.ParentId != request.ParentId))
+                return Results.Conflict(new { message = "A mapped category cannot change its identity or parent." });
 
             var key = name.ToUpperInvariant();
             if (await db.RetailCategories.AnyAsync(x =>
-                x.BusinessId == businessId && x.Id != categoryId && x.NameKey == key))
+                x.BusinessId == businessId && x.Id != categoryId && x.ParentId == request.ParentId && x.NameKey == key))
                 return Results.Conflict(new { message = "Category already exists." });
 
             var parentError = await ValidateParent(db, businessId, request.ParentId, categoryId);
@@ -182,6 +184,8 @@ public static class RetailMasterEndpoints
             var unit = await db.RetailUnits.SingleOrDefaultAsync(
                 x => x.Id == unitId && x.BusinessId == businessId);
             if (unit is null) return Results.NotFound();
+            if (unit.GlobalUnitId != null && unit.Code != code)
+                return Results.Conflict(new { message = "A mapped unit cannot change its code." });
 
             var key = name.ToUpperInvariant();
             if (await db.RetailUnits.AnyAsync(x => x.BusinessId == businessId &&
@@ -261,6 +265,8 @@ public static class RetailMasterEndpoints
             var brand = await db.RetailBrands.SingleOrDefaultAsync(x =>
                 x.Id == brandId && x.BusinessId == businessId);
             if (brand is null) return Results.NotFound();
+            if (brand.GlobalBrandId != null && brand.NameKey != name.ToUpperInvariant())
+                return Results.Conflict(new { message = "A mapped brand cannot change its identity." });
             var key = name.ToUpperInvariant();
             if (await db.RetailBrands.AnyAsync(x => x.BusinessId == businessId &&
                 x.Id != brandId && x.NameKey == key))

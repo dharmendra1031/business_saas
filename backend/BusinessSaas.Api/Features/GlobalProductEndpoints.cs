@@ -10,6 +10,7 @@ public static class GlobalProductEndpoints
 {
     public static void MapGlobalProductEndpoints(this WebApplication app)
     {
+        app.MapGlobalMasterEndpoints();
         var platform = app.MapGroup("/api/platform/global-products").RequireAuthorization();
         platform.MapGet("", async (string? search, string? barcode, long? afterId, ClaimsPrincipal user,
             IConfiguration configuration, AppDbContext db, CancellationToken ct) =>
@@ -82,43 +83,85 @@ public static class GlobalProductEndpoints
             if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
                 x.Name.ToUpper() == global.NameKey, ct))
                 return Results.Conflict(new { message = "A local product has the same name. Review the identity first." });
-            var unit = await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.Code == global.Unit, ct);
+            var globalUnit = global.GlobalUnitId.HasValue
+                ? await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == global.GlobalUnitId && x.IsActive, ct) : null;
+            if (globalUnit is null) return Results.Conflict(new { message = "Catalogue stock unit needs master review." });
+            var unit = await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalUnitId == globalUnit.Id, ct)
+                ?? await db.RetailUnits.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.Code == globalUnit.Code, ct);
             if (unit is null)
             {
-                var unitName = global.Unit.Length == 1 ? global.Unit + " UNIT" : global.Unit;
-                if (await db.RetailUnits.AnyAsync(x => x.BusinessId == businessId && x.NameKey == unitName, ct))
+                var unitName = globalUnit.Name;
+                if (await db.RetailUnits.AnyAsync(x => x.BusinessId == businessId && x.NameKey == globalUnit.NameKey, ct))
                     return Results.Conflict(new { message = "Local unit name conflicts with the catalogue unit." });
-                unit = new RetailUnit { BusinessId = businessId, Code = global.Unit, Name = unitName, NameKey = unitName };
+                unit = new RetailUnit { BusinessId = businessId, Code = globalUnit.Code, Name = unitName, NameKey = globalUnit.NameKey };
                 db.RetailUnits.Add(unit);
             }
-            if (!unit.IsActive) return Results.Conflict(new { message = "Activate the matching local unit first." });
-            var categoryName = global.Category.Length >= 2 ? global.Category : "General";
-            var categoryKey = categoryName.ToUpperInvariant();
-            var category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.NameKey == categoryKey, ct);
-            if (category is null)
+            if (!unit.IsActive || unit.Code != globalUnit.Code || (unit.GlobalUnitId != null && unit.GlobalUnitId != globalUnit.Id))
+                return Results.Conflict(new { message = "Resolve the matching local unit first." });
+            unit.GlobalUnitId = globalUnit.Id;
+            RetailCategory? category = null;
+            if (global.GlobalCategoryId.HasValue)
             {
-                category = new RetailCategory { BusinessId = businessId, Name = categoryName, NameKey = categoryKey };
-                db.RetailCategories.Add(category);
+                var chain = new List<GlobalCategory>();
+                for (var categoryId = global.GlobalCategoryId; categoryId.HasValue;)
+                {
+                    var node = await db.GlobalCategories.AsNoTracking().SingleOrDefaultAsync(x => x.Id == categoryId && x.IsActive, ct);
+                    if (node is null || chain.Count == 3 || chain.Any(x => x.Id == node.Id))
+                        return Results.Conflict(new { message = "Catalogue classification needs review." });
+                    chain.Add(node); categoryId = node.ParentId;
+                }
+                chain.Reverse();
+                long? parentId = null;
+                foreach (var node in chain)
+                {
+                    category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalCategoryId == node.Id, ct)
+                        ?? await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == parentId && x.NameKey == node.NameKey, ct);
+                    if (category is null)
+                    {
+                        category = new RetailCategory { BusinessId = businessId, ParentId = parentId, Name = node.Name, NameKey = node.NameKey };
+                        db.RetailCategories.Add(category);
+                    }
+                    if (!category.IsActive || category.ParentId != parentId || (category.GlobalCategoryId != null && category.GlobalCategoryId != node.Id))
+                        return Results.Conflict(new { message = "Resolve the matching local category before adoption." });
+                    category.GlobalCategoryId = node.Id;
+                    await db.SaveChangesAsync(ct);
+                    parentId = category.Id;
+                }
             }
-            if (!category.IsActive) return Results.Conflict(new { message = "Activate the matching local category first." });
-            RetailBrand? brand = null;
-            if (global.Brand.Length >= 2)
+            else
             {
-                var key = global.Brand.ToUpperInvariant();
-                brand = await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.NameKey == key, ct);
+                if (global.Category.Length >= 2) return Results.Conflict(new { message = "Catalogue category needs master review." });
+                category = await db.RetailCategories.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.ParentId == null && x.NameKey == "GENERAL", ct);
+                if (category is null)
+                {
+                    category = new RetailCategory { BusinessId = businessId, Name = "General", NameKey = "GENERAL" };
+                    db.RetailCategories.Add(category);
+                }
+                if (!category.IsActive) return Results.Conflict(new { message = "Activate the General category first." });
+            }
+            RetailBrand? brand = null;
+            if (global.GlobalBrandId.HasValue)
+            {
+                var globalBrand = await db.GlobalBrands.AsNoTracking().SingleOrDefaultAsync(x => x.Id == global.GlobalBrandId && x.IsActive, ct);
+                if (globalBrand is null) return Results.Conflict(new { message = "Catalogue brand needs review." });
+                brand = await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.GlobalBrandId == globalBrand.Id, ct)
+                    ?? await db.RetailBrands.SingleOrDefaultAsync(x => x.BusinessId == businessId && x.NameKey == globalBrand.NameKey, ct);
                 if (brand is null)
                 {
-                    brand = new RetailBrand { BusinessId = businessId, Name = global.Brand, NameKey = key };
+                    brand = new RetailBrand { BusinessId = businessId, Name = globalBrand.Name, NameKey = globalBrand.NameKey };
                     db.RetailBrands.Add(brand);
                 }
-                if (!brand.IsActive) return Results.Conflict(new { message = "Activate the matching local brand first." });
+                if (!brand.IsActive || (brand.GlobalBrandId != null && brand.GlobalBrandId != globalBrand.Id))
+                    return Results.Conflict(new { message = "Resolve the matching local brand first." });
+                brand.GlobalBrandId = globalBrand.Id;
             }
+            else if (global.Brand.Length >= 2) return Results.Conflict(new { message = "Catalogue brand needs master review." });
             await db.SaveChangesAsync(ct);
             var product = new RetailProduct
             {
                 BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
                 ImageUrl = global.ImageUrl,
-                Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category.Id,
+                Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
                 BrandId = brand?.Id, SalePrice = request.SalePrice.Value
             };
             db.RetailProducts.Add(product);
@@ -148,55 +191,124 @@ public static class GlobalProductEndpoints
 
     private static async Task<IResult> Save(AppDbContext db, long? id, ProductRequest request, long actorId, CancellationToken ct)
     {
-        var name = Clean(request.Name);
-        var brand = Clean(request.Brand);
-        var category = Clean(request.Category);
-        var packSize = Clean(request.PackSize);
-        var unit = Clean(request.Unit).ToUpperInvariant();
+        var name = GlobalMasterEndpoints.Clean(request.Name);
+        var brand = GlobalMasterEndpoints.Clean(request.Brand);
+        var category = GlobalMasterEndpoints.Clean(request.Category);
+        var packSize = GlobalMasterEndpoints.Clean(request.PackSize);
+        var unit = GlobalMasterEndpoints.Clean(request.Unit).ToUpperInvariant();
         var key = name.ToUpperInvariant();
         var barcode = CanonicalBarcode(request.Barcode);
-        if (name.Length is < 2 or > 150 || key.Length > 150 || brand.Length > 80 ||
-            category.Length > 80 || packSize.Length > 40 || unit.Length is < 1 or > 20 ||
-            (!string.IsNullOrWhiteSpace(request.Barcode) && barcode is null))
-            return Results.BadRequest(new { message = "Enter a valid product name, unit and optional GTIN." });
-
-        var product = id.HasValue
-            ? await db.GlobalProducts.SingleOrDefaultAsync(x => x.Id == id.Value, ct)
-            : new GlobalProduct { CreatedAtUtc = DateTime.UtcNow };
-        if (product is null) return Results.NotFound();
-        if (id.HasValue && (request.IsActive is null || request.ExpectedRevision is null))
-            return Results.BadRequest(new { message = "Select the product status and reload its revision." });
-        if (id.HasValue && product.Revision != request.ExpectedRevision)
-            return Results.Conflict(new { message = "Product changed elsewhere. Reload before editing." });
-        // Freeze pack identity before tenant adoption exists; corrections require an explicit future workflow.
-        if (id.HasValue && (product.Barcode != barcode ||
-            !string.Equals(product.PackSize, packSize, StringComparison.OrdinalIgnoreCase) || product.Unit != unit))
-            return Results.Conflict(new { message = "Barcode, pack size and stock unit are fixed. Create a distinct product or request an audited correction." });
-        var previous = id.HasValue ? AuditValue(product) : null;
-        var others = db.GlobalProducts.Where(x => x.Id != product.Id);
-        if (barcode != null && await others.AnyAsync(x => x.Barcode == barcode, ct))
-            return Results.Conflict(new { message = "This manufacturer barcode already exists." });
-        if (barcode is null && await others.AnyAsync(x => x.Barcode == null && x.NameKey == key &&
-            EF.Property<string>(x, "BrandKey") == brand.ToUpperInvariant() &&
-            EF.Property<string>(x, "PackSizeKey") == packSize.ToUpperInvariant() && x.Unit == unit, ct))
-            return Results.Conflict(new { message = "A matching product already exists. Review the catalogue." });
-
-        product.Name = name;
-        product.NameKey = key;
-        product.Barcode = barcode;
-        product.Brand = brand;
-        product.Category = category;
-        product.PackSize = packSize;
-        product.Unit = unit;
-        product.IsActive = request.IsActive ?? true;
-        var current = AuditValue(product);
-        if (id.HasValue && previous == current)
-            return Results.Ok(new { product.Id, product.Revision });
-        product.Revision++;
-        if (!id.HasValue) db.GlobalProducts.Add(product);
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
+            GlobalCategory? categoryMaster = null;
+            GlobalBrand? brandMaster = null;
+            GlobalUnit? unitMaster = null;
+            if (request.GlobalCategoryId.HasValue)
+            {
+                categoryMaster = await db.GlobalCategories.SingleOrDefaultAsync(x => x.Id == request.GlobalCategoryId && x.IsActive, ct);
+                if (categoryMaster is null) return Results.BadRequest(new { message = "Select an active global category." });
+                category = categoryMaster.Name;
+            }
+            if (request.GlobalBrandId.HasValue)
+            {
+                brandMaster = await db.GlobalBrands.SingleOrDefaultAsync(x => x.Id == request.GlobalBrandId && x.IsActive, ct);
+                if (brandMaster is null) return Results.BadRequest(new { message = "Select an active global brand." });
+                brand = brandMaster.Name;
+            }
+            if (request.GlobalUnitId.HasValue)
+            {
+                unitMaster = await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == request.GlobalUnitId && x.IsActive, ct);
+                if (unitMaster is null) return Results.BadRequest(new { message = "Select an active global unit." });
+                unit = unitMaster.Code;
+            }
+            if (name.Length is < 2 or > 150 || key.Length > 150 || brand.Length is 1 or > 80 ||
+                category.Length is 1 or > 80 || packSize.Length > 40 || !GlobalMasterEndpoints.ValidUnit(unit) ||
+                (!string.IsNullOrWhiteSpace(request.Barcode) && barcode is null))
+                return Results.BadRequest(new { message = "Enter a valid product name, unit and optional GTIN." });
+
+            var product = id.HasValue
+                ? await db.GlobalProducts.SingleOrDefaultAsync(x => x.Id == id.Value, ct)
+                : new GlobalProduct { CreatedAtUtc = DateTime.UtcNow };
+            if (product is null) return Results.NotFound();
+            if (id.HasValue && (request.IsActive is null || request.ExpectedRevision is null))
+                return Results.BadRequest(new { message = "Select the product status and reload its revision." });
+            if (id.HasValue && product.Revision != request.ExpectedRevision)
+                return Results.Conflict(new { message = "Product changed elsewhere. Reload before editing." });
+            // Freeze pack identity before tenant adoption exists; corrections require an explicit future workflow.
+            if (id.HasValue && (product.Barcode != barcode ||
+                !string.Equals(product.PackSize, packSize, StringComparison.OrdinalIgnoreCase) || product.Unit != unit))
+                return Results.Conflict(new { message = "Barcode, pack size and stock unit are fixed. Create a distinct product or request an audited correction." });
+            // Old clients sending unchanged labels must not flatten an existing hierarchy.
+            if (id.HasValue && request.GlobalCategoryId is null && product.GlobalCategoryId.HasValue &&
+                string.Equals(product.Category, category, StringComparison.OrdinalIgnoreCase))
+            {
+                categoryMaster = await db.GlobalCategories.SingleOrDefaultAsync(x => x.Id == product.GlobalCategoryId && x.IsActive, ct);
+                if (categoryMaster is null) return Results.Conflict(new { message = "Select an active category." });
+            }
+            var previous = id.HasValue ? AuditValue(product) : null;
+            var others = db.GlobalProducts.Where(x => x.Id != product.Id);
+            if (barcode != null && await others.AnyAsync(x => x.Barcode == barcode, ct))
+                return Results.Conflict(new { message = "This manufacturer barcode already exists." });
+            if (barcode is null && await others.AnyAsync(x => x.Barcode == null && x.NameKey == key &&
+                EF.Property<string>(x, "BrandKey") == brand.ToUpperInvariant() &&
+                EF.Property<string>(x, "PackSizeKey") == packSize.ToUpperInvariant() && x.Unit == unit, ct))
+                return Results.Conflict(new { message = "A matching product already exists. Review the catalogue." });
+
+            if (categoryMaster is null && category.Length >= 2)
+            {
+                var categoryKey = category.ToUpperInvariant();
+                categoryMaster = await db.GlobalCategories.SingleOrDefaultAsync(x => x.ParentId == null && x.NameKey == categoryKey, ct);
+                if (categoryMaster is null)
+                {
+                    categoryMaster = new GlobalCategory { Name = category, NameKey = categoryKey };
+                    db.GlobalCategories.Add(categoryMaster);
+                }
+                if (!categoryMaster.IsActive) return Results.Conflict(new { message = "Select an active category." });
+            }
+            if (brandMaster is null && brand.Length >= 2)
+            {
+                var brandKey = brand.ToUpperInvariant();
+                brandMaster = await db.GlobalBrands.SingleOrDefaultAsync(x => x.NameKey == brandKey, ct);
+                if (brandMaster is null)
+                {
+                    brandMaster = new GlobalBrand { Name = brand, NameKey = brandKey };
+                    db.GlobalBrands.Add(brandMaster);
+                }
+                if (!brandMaster.IsActive) return Results.Conflict(new { message = "Select an active brand." });
+            }
+            if (unitMaster is null)
+            {
+                unitMaster = await db.GlobalUnits.SingleOrDefaultAsync(x => x.Code == unit, ct);
+                if (unitMaster is null)
+                {
+                    var unitName = unit.Length == 1 ? unit + " UNIT" : unit;
+                    if (await db.GlobalUnits.AnyAsync(x => x.NameKey == unitName, ct))
+                        return Results.Conflict(new { message = "Unit name already exists. Select the global unit." });
+                    unitMaster = new GlobalUnit { Code = unit, Name = unitName, NameKey = unitName };
+                    db.GlobalUnits.Add(unitMaster);
+                }
+                if (!unitMaster.IsActive) return Results.Conflict(new { message = "Select an active unit." });
+            }
+            await db.SaveChangesAsync(ct);
+            product.GlobalCategoryId = categoryMaster?.Id;
+            product.GlobalBrandId = brandMaster?.Id;
+            product.GlobalUnitId = unitMaster.Id;
+            category = categoryMaster?.Name ?? category;
+            brand = brandMaster?.Name ?? brand;
+            product.Name = name;
+            product.NameKey = key;
+            product.Barcode = barcode;
+            product.Brand = brand;
+            product.Category = category;
+            product.PackSize = packSize;
+            product.Unit = unit;
+            product.IsActive = request.IsActive ?? true;
+            var current = AuditValue(product);
+            if (id.HasValue && previous == current)
+                return Results.Ok(new { product.Id, product.Revision });
+            product.Revision++;
+            if (!id.HasValue) db.GlobalProducts.Add(product);
             await db.SaveChangesAsync(ct);
             db.PlatformAuditEvents.Add(new PlatformAuditEvent
             {
@@ -207,29 +319,29 @@ public static class GlobalProductEndpoints
             });
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            return id.HasValue ? Results.Ok(new { product.Id, product.Revision }) :
+                Results.Created($"/api/platform/global-products?afterId={product.Id - 1}", new { product.Id, product.Revision });
         }
         catch (DbUpdateConcurrencyException)
         {
             return Results.Conflict(new { message = "Product changed elsewhere. Reload before editing." });
         }
-        catch (DbUpdateException error) when (RetailModule.IsDuplicateKey(error))
+        catch (Exception error) when (StockPosting.IsSqlConflict(error) || error is DbUpdateException update && RetailModule.IsDuplicateKey(update))
         {
-            return Results.Conflict(new { message = "A matching product or manufacturer barcode already exists. Review the catalogue." });
+            return Results.Conflict(new { message = "A matching product or manufacturer barcode already exists, or catalogue changed concurrently. Review the catalogue." });
         }
-        return id.HasValue ? Results.Ok(new { product.Id, product.Revision }) :
-            Results.Created($"/api/platform/global-products?afterId={product.Id - 1}", new { product.Id, product.Revision });
     }
 
     private static string AuditValue(GlobalProduct product) => JsonSerializer.Serialize(new
     {
         product.Name, product.Barcode, product.Brand, product.Category,
-        product.PackSize, product.Unit, product.IsActive
+        product.PackSize, product.Unit, product.IsActive, product.GlobalCategoryId, product.GlobalBrandId, product.GlobalUnitId
     });
 
     private static async Task<IResult> Search(IQueryable<GlobalProduct> query, string? search,
         string? barcode, long? afterId, CancellationToken ct)
     {
-        var term = Clean(search).ToUpperInvariant();
+        var term = GlobalMasterEndpoints.Clean(search).ToUpperInvariant();
         var code = CanonicalBarcode(barcode);
         if (term.Length > 150 || afterId is < 0 ||
             (!string.IsNullOrWhiteSpace(barcode) && code is null))
@@ -238,15 +350,12 @@ public static class GlobalProductEndpoints
         if (term.Length > 0) query = query.Where(x => x.NameKey.StartsWith(term));
         if (afterId.HasValue) query = query.Where(x => x.Id > afterId.Value);
         var items = await query.OrderBy(x => x.Id).Take(21)
-            .Select(x => new { x.Id, x.Name, x.Barcode, x.Brand, x.Category, x.PackSize, x.Unit, x.IsActive, x.Revision, x.ImageUrl })
+            .Select(x => new { x.Id, x.Name, x.Barcode, x.Brand, x.Category, x.PackSize, x.Unit, x.IsActive, x.Revision, x.ImageUrl, x.GlobalCategoryId, x.GlobalBrandId, x.GlobalUnitId })
             .ToListAsync(ct);
         var hasMore = items.Count > 20;
         if (hasMore) items.RemoveAt(20);
         return Results.Ok(new { items, nextAfterId = hasMore ? items[^1].Id : (long?)null });
     }
-
-    private static string Clean(string? value) =>
-        string.Join(" ", (value ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     // GTIN-8, UPC-A, EAN-13 and GTIN-14 share a canonical 14-digit identity.
     private static string? CanonicalBarcode(string? value)
@@ -261,5 +370,6 @@ public static class GlobalProductEndpoints
     }
 
     private sealed record ProductRequest(string? Name, string? Barcode, string? Brand,
-        string? Category, string? PackSize, string? Unit, bool? IsActive = null, int? ExpectedRevision = null);
+        string? Category, string? PackSize, string? Unit, bool? IsActive = null, int? ExpectedRevision = null,
+        long? GlobalCategoryId = null, long? GlobalBrandId = null, long? GlobalUnitId = null);
 }

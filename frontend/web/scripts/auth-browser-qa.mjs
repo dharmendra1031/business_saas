@@ -3348,6 +3348,33 @@ try {
   }
 
   {
+    const t = await scenario('global-master-admin', { role: 'Platform', globalCatalogueEnabled: true })
+    const records = []
+    await t.page.route('**/api/platform/global-products?*', route => response(route, 200, { items: [], nextAfterId: null }))
+    await t.page.route('**/api/platform/global-masters/categories*', route => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON()
+        const item = { id: 1, name: body.name, path: body.name, parentId: null, code: null, isActive: true }
+        records.push(item)
+        return response(route, 201, { id: item.id })
+      }
+      return response(route, 200, { items: records, nextAfterId: null })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Global Products', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Global Masters', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Add Group', exact: true }).click()
+    await t.page.locator('#global-master-name').fill('Browser Global Group')
+    await t.page.getByRole('button', { name: 'Save Master', exact: true }).click()
+    await t.page.getByRole('cell', { name: 'Browser Global Group', exact: true }).waitFor()
+    assert.equal(records.length, 1)
+    await t.screenshot('global-master-admin')
+    await t.check()
+    await t.context.close()
+    console.log('PASS Super Admin global master create and list UI (mocked API)')
+  }
+
+  {
     // Draft payment badges must come from the joined server record, not
     // only from the first page of the independent payment-request register.
     const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })

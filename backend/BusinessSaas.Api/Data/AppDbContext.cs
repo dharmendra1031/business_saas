@@ -262,6 +262,7 @@ public sealed class BusinessLocation
 public sealed class RetailCategory
 {
     public long Id { get; set; }
+    public long? GlobalCategoryId { get; set; }
     public long BusinessId { get; set; }
     public string Name { get; set; } = "";
     public string NameKey { get; set; } = "";
@@ -272,6 +273,7 @@ public sealed class RetailCategory
 public sealed class RetailBrand
 {
     public long Id { get; set; }
+    public long? GlobalBrandId { get; set; }
     public long BusinessId { get; set; }
     public string Name { get; set; } = "";
     public string NameKey { get; set; } = "";
@@ -281,6 +283,7 @@ public sealed class RetailBrand
 public sealed class RetailUnit
 {
     public long Id { get; set; }
+    public long? GlobalUnitId { get; set; }
     public long BusinessId { get; set; }
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
@@ -546,6 +549,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<RetailCreditPayment> RetailCreditPayments => Set<RetailCreditPayment>();
     public DbSet<RetailCashRegisterSession> RetailCashRegisterSessions => Set<RetailCashRegisterSession>();
     public DbSet<RetailCashRegisterMovement> RetailCashRegisterMovements => Set<RetailCashRegisterMovement>();
+    public DbSet<GlobalCategory> GlobalCategories => Set<GlobalCategory>();
+    public DbSet<GlobalBrand> GlobalBrands => Set<GlobalBrand>();
+    public DbSet<GlobalUnit> GlobalUnits => Set<GlobalUnit>();
     public DbSet<GlobalProduct> GlobalProducts => Set<GlobalProduct>();
     public DbSet<RetailProduct> RetailProducts => Set<RetailProduct>();
     public DbSet<RetailProductUnit> RetailProductUnits => Set<RetailProductUnit>();
@@ -850,9 +856,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         });
         builder.Entity<RetailCategory>(entity =>
         {
+            entity.HasIndex(x => new { x.BusinessId, x.GlobalCategoryId }).IsUnique().HasFilter("[GlobalCategoryId] IS NOT NULL");
+            entity.HasOne<GlobalCategory>().WithMany().HasForeignKey(x => x.GlobalCategoryId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Name).HasMaxLength(80).IsRequired();
             entity.Property(x => x.NameKey).HasMaxLength(80).IsRequired();
-            entity.HasIndex(x => new { x.BusinessId, x.NameKey }).IsUnique();
+            entity.HasIndex(x => new { x.BusinessId, x.NameKey }).IsUnique().HasFilter("[ParentId] IS NULL");
+            entity.HasIndex(x => new { x.BusinessId, x.ParentId, x.NameKey }).IsUnique().HasFilter("[ParentId] IS NOT NULL");
             entity.HasOne<Business>().WithMany()
                 .HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<RetailCategory>().WithMany()
@@ -861,6 +870,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailBrand>(entity =>
         {
+            entity.HasIndex(x => new { x.BusinessId, x.GlobalBrandId }).IsUnique().HasFilter("[GlobalBrandId] IS NOT NULL");
+            entity.HasOne<GlobalBrand>().WithMany().HasForeignKey(x => x.GlobalBrandId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Name).HasMaxLength(80).IsRequired();
             entity.Property(x => x.NameKey).HasMaxLength(80).IsRequired();
             entity.HasIndex(x => new { x.BusinessId, x.NameKey }).IsUnique();
@@ -870,6 +881,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailUnit>(entity =>
         {
+            entity.HasIndex(x => new { x.BusinessId, x.GlobalUnitId }).IsUnique().HasFilter("[GlobalUnitId] IS NOT NULL");
+            entity.HasOne<GlobalUnit>().WithMany().HasForeignKey(x => x.GlobalUnitId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Code).HasMaxLength(12).IsRequired();
             entity.Property(x => x.Name).HasMaxLength(60).IsRequired();
             entity.Property(x => x.NameKey).HasMaxLength(60).IsRequired();
@@ -879,8 +892,36 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 .HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<GlobalCategory>(entity =>
+        {
+            entity.Property(x => x.Name).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.NameKey).HasMaxLength(80).IsRequired();
+            entity.HasIndex(x => x.NameKey).IsUnique().HasFilter("[ParentId] IS NULL");
+            entity.HasIndex(x => new { x.ParentId, x.NameKey }).IsUnique().HasFilter("[ParentId] IS NOT NULL");
+            entity.HasOne<GlobalCategory>().WithMany().HasForeignKey(x => x.ParentId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<GlobalBrand>(entity =>
+        {
+            entity.Property(x => x.Name).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.NameKey).HasMaxLength(80).IsRequired();
+            entity.HasIndex(x => x.NameKey).IsUnique();
+        });
+
+        builder.Entity<GlobalUnit>(entity =>
+        {
+            entity.Property(x => x.Name).HasMaxLength(60).IsRequired();
+            entity.Property(x => x.NameKey).HasMaxLength(60).IsRequired();
+            entity.HasIndex(x => x.NameKey).IsUnique();
+            entity.Property(x => x.Code).HasMaxLength(12).IsRequired();
+            entity.HasIndex(x => x.Code).IsUnique();
+        });
+
         builder.Entity<GlobalProduct>(entity =>
         {
+            entity.HasOne<GlobalCategory>().WithMany().HasForeignKey(x => x.GlobalCategoryId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<GlobalBrand>().WithMany().HasForeignKey(x => x.GlobalBrandId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<GlobalUnit>().WithMany().HasForeignKey(x => x.GlobalUnitId).OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Revision).IsConcurrencyToken();
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
             entity.Property(x => x.NameKey).HasMaxLength(150).IsRequired();
@@ -898,6 +939,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 .HasComputedColumnSql("UPPER([PackSize])", stored: true);
             entity.HasIndex("NameKey", "BrandKey", "PackSizeKey", "Unit")
                 .IsUnique().HasFilter("[Barcode] IS NULL");
+            entity.HasIndex("NameKey", "GlobalBrandId", "PackSizeKey", "GlobalUnitId")
+                .IsUnique().HasFilter("[Barcode] IS NULL AND [GlobalUnitId] IS NOT NULL AND [GlobalBrandId] IS NOT NULL");
+            entity.HasIndex("NameKey", "PackSizeKey", "GlobalUnitId")
+                .IsUnique().HasFilter("[Barcode] IS NULL AND [GlobalUnitId] IS NOT NULL AND [GlobalBrandId] IS NULL AND [Brand] = ''");
         });
 
         builder.Entity<RetailProduct>(entity =>

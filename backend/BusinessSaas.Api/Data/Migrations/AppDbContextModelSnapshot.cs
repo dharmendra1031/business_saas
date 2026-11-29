@@ -709,10 +709,15 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long?>("ParentId")
                         .HasColumnType("bigint");
 
+                    b.Property<long?>("GlobalCategoryId").HasColumnType("bigint");
+
                     b.HasKey("Id");
+                    b.HasIndex("GlobalCategoryId");
+                    b.HasIndex("BusinessId", "GlobalCategoryId").IsUnique().HasFilter("[GlobalCategoryId] IS NOT NULL");
 
                     b.HasIndex("BusinessId", "NameKey")
-                        .IsUnique();
+                        .IsUnique().HasFilter("[ParentId] IS NULL");
+                    b.HasIndex("BusinessId", "ParentId", "NameKey").IsUnique().HasFilter("[ParentId] IS NOT NULL");
 
                     b.HasIndex("ParentId");
 
@@ -737,7 +742,11 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<string>("NameKey")
                         .IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
 
+                    b.Property<long?>("GlobalBrandId").HasColumnType("bigint");
+
                     b.HasKey("Id");
+                    b.HasIndex("GlobalBrandId");
+                    b.HasIndex("BusinessId", "GlobalBrandId").IsUnique().HasFilter("[GlobalBrandId] IS NOT NULL");
                     b.HasIndex("BusinessId", "NameKey").IsUnique();
                     b.ToTable("RetailBrands");
                 });
@@ -771,7 +780,11 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasMaxLength(60)
                         .HasColumnType("nvarchar(60)");
 
+                    b.Property<long?>("GlobalUnitId").HasColumnType("bigint");
+
                     b.HasKey("Id");
+                    b.HasIndex("GlobalUnitId");
+                    b.HasIndex("BusinessId", "GlobalUnitId").IsUnique().HasFilter("[GlobalUnitId] IS NOT NULL");
 
                     b.HasIndex("BusinessId", "Code")
                         .IsUnique();
@@ -780,6 +793,47 @@ namespace BusinessSaas.Api.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("RetailUnits");
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.GlobalCategory", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("NameKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<long?>("ParentId").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("NameKey").IsUnique().HasFilter("[ParentId] IS NULL");
+                    b.HasIndex("ParentId", "NameKey").IsUnique().HasFilter("[ParentId] IS NOT NULL");
+                    b.ToTable("GlobalCategories");
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.GlobalBrand", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("NameKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+
+                    b.HasKey("Id");
+                    b.HasIndex("NameKey").IsUnique();
+                    b.ToTable("GlobalBrands");
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.GlobalUnit", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(60).HasColumnType("nvarchar(60)");
+                    b.Property<string>("NameKey").IsRequired().HasMaxLength(60).HasColumnType("nvarchar(60)");
+                    b.Property<string>("Code").IsRequired().HasMaxLength(12).HasColumnType("nvarchar(12)");
+                    b.HasKey("Id");
+                    b.HasIndex("NameKey").IsUnique();
+                    b.HasIndex("Code").IsUnique();
+                    b.ToTable("GlobalUnits");
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.GlobalProduct", b =>
@@ -850,7 +904,14 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<long?>("GlobalCategoryId").HasColumnType("bigint");
+                    b.Property<long?>("GlobalBrandId").HasColumnType("bigint");
+                    b.Property<long?>("GlobalUnitId").HasColumnType("bigint");
+
                     b.HasKey("Id");
+                    b.HasIndex("GlobalCategoryId");
+                    b.HasIndex("GlobalBrandId");
+                    b.HasIndex("GlobalUnitId");
 
                     b.HasIndex("Barcode")
                         .IsUnique()
@@ -861,6 +922,10 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("NameKey", "BrandKey", "PackSizeKey", "Unit")
                         .IsUnique()
                         .HasFilter("[Barcode] IS NULL");
+                    b.HasIndex("NameKey", "GlobalBrandId", "PackSizeKey", "GlobalUnitId")
+                        .IsUnique().HasFilter("[Barcode] IS NULL AND [GlobalUnitId] IS NOT NULL AND [GlobalBrandId] IS NOT NULL");
+                    b.HasIndex("NameKey", "PackSizeKey", "GlobalUnitId")
+                        .IsUnique().HasFilter("[Barcode] IS NULL AND [GlobalUnitId] IS NOT NULL AND [GlobalBrandId] IS NULL AND [Brand] = ''");
 
                     b.ToTable("GlobalProducts");
                 });
@@ -1615,6 +1680,7 @@ namespace BusinessSaas.Api.Data.Migrations
                         .WithMany()
                         .HasForeignKey("ParentId")
                         .OnDelete(DeleteBehavior.Restrict);
+                    b.HasOne("BusinessSaas.Api.Data.GlobalCategory", null).WithMany().HasForeignKey("GlobalCategoryId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailBrand", b =>
@@ -1624,6 +1690,7 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasForeignKey("BusinessId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.GlobalBrand", null).WithMany().HasForeignKey("GlobalBrandId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailUnit", b =>
@@ -1633,6 +1700,19 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasForeignKey("BusinessId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.GlobalUnit", null).WithMany().HasForeignKey("GlobalUnitId").OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.GlobalCategory", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.GlobalCategory", null).WithMany().HasForeignKey("ParentId").OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.GlobalProduct", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.GlobalCategory", null).WithMany().HasForeignKey("GlobalCategoryId").OnDelete(DeleteBehavior.Restrict);
+                    b.HasOne("BusinessSaas.Api.Data.GlobalBrand", null).WithMany().HasForeignKey("GlobalBrandId").OnDelete(DeleteBehavior.Restrict);
+                    b.HasOne("BusinessSaas.Api.Data.GlobalUnit", null).WithMany().HasForeignKey("GlobalUnitId").OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailProduct", b =>
