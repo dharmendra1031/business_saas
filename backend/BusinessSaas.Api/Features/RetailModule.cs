@@ -24,6 +24,7 @@ public static class RetailModule
         if (PilotEnabled(app.Environment))
         {
             app.MapRetailCashSales();
+            app.MapRetailHeldBills();
             app.MapRetailCashRegister();
             app.MapGlobalProductEndpoints();
         }

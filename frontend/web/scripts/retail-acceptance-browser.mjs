@@ -703,6 +703,45 @@ try {
   await supplierDialog.getByRole('button', { name: 'Close', exact: true }).click()
   console.log('PASS real purchase return, supplier invoice/credit/payment and ledger reconciliation without cash drawer changes')
 
+  // Server-side held draft lifecycle; no UI wiring yet. Use the real authenticated browser context.
+  const heldPath = prefix + '/held-bills'
+  const heldStock = (await stock(source.id)).quantity
+  const heldRegister = await get(ownerRegisterSummaryPath)
+  const heldProduct = (await get(prefix + '/cash-sales/products?locationId=' + source.id + '&search=SQL-PACK-TEST&exact=true'))[0]
+  assert.ok(heldProduct)
+  const heldToken = (await get('/auth/csrf')).token
+  const heldPost = (path, data) => context.request.post(base + '/api' + path, { headers: { 'X-CSRF-TOKEN': heldToken }, data })
+  const heldRequest = { locationId: source.id, requestKey: 'browser-held-bill-001', customerId: null,
+    items: [{ productId: heldProduct.id, quantity: 0.5, expectedUnitPrice: heldProduct.salePrice, expectedBaseUnitCode: heldProduct.unitCode }] }
+  const holdResponse = await heldPost(heldPath, heldRequest)
+  assert.equal(holdResponse.status(), 200)
+  const heldBill = await holdResponse.json()
+  assert.equal(heldBill.status, 'Held')
+  assert.equal(heldBill.total, 5)
+  const heldRetry = await heldPost(heldPath, heldRequest)
+  assert.equal(heldRetry.status(), 200)
+  assert.equal((await heldRetry.json()).id, heldBill.id)
+  assert.equal((await heldPost(heldPath, { ...heldRequest, items: [{ ...heldRequest.items[0], quantity: 1 }] })).status(), 409)
+  assert.equal((await get(heldPath + '?locationId=' + source.id)).filter(x => x.id === heldBill.id).length, 1)
+  assert.equal((await get(heldPath + '?locationId=' + destination.id)).some(x => x.id === heldBill.id), false)
+  const resolveHeld = { locationId: source.id, requestKey: 'browser-held-resume-001' }
+  assert.equal((await heldPost(heldPath + '/' + heldBill.id + '/resume', { ...resolveHeld, locationId: destination.id })).status(), 404)
+  const resumed = await heldPost(heldPath + '/' + heldBill.id + '/resume', resolveHeld)
+  assert.equal(resumed.status(), 200)
+  assert.equal((await resumed.json()).status, 'Resumed')
+  assert.equal((await heldPost(heldPath + '/' + heldBill.id + '/resume', resolveHeld)).status(), 200)
+  assert.equal((await heldPost(heldPath + '/' + heldBill.id + '/resume', { ...resolveHeld, requestKey: 'browser-held-other-resume' })).status(), 409)
+  const cancelHold = await heldPost(heldPath, { ...heldRequest, requestKey: 'browser-held-bill-002' })
+  assert.equal(cancelHold.status(), 200)
+  const cancelBill = await cancelHold.json()
+  const cancelHeld = await heldPost(heldPath + '/' + cancelBill.id + '/cancel', { locationId: source.id, requestKey: 'browser-held-cancel-001' })
+  assert.equal(cancelHeld.status(), 200)
+  assert.equal((await cancelHeld.json()).status, 'Cancelled')
+  assert.equal((await get(heldPath + '?locationId=' + source.id)).length, 0)
+  assert.equal((await stock(source.id)).quantity, heldStock)
+  assert.equal(cents((await get(ownerRegisterSummaryPath)).expectedCash), cents(heldRegister.expectedCash))
+  console.log('PASS SQL held bill lifecycle, idempotency, location scope and unchanged stock/register through authenticated API')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {
@@ -722,7 +761,7 @@ try {
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
       collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
-      purchaseReturnPath, supplierAccountPath, supplierLedgerPath
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }

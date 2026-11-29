@@ -451,6 +451,22 @@ public sealed class RetailSupplierDocument
     public DateTime PostedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
+public sealed class RetailHeldBill
+{
+    public long Id { get; set; }
+    public long BusinessId { get; set; }
+    public long LocationId { get; set; }
+    public long ActorUserId { get; set; }
+    public long? CustomerId { get; set; }
+    public string RequestKey { get; set; } = "";
+    public string Status { get; set; } = "Held";
+    public string ItemsJson { get; set; } = "";
+    public decimal Total { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public string? ResolutionKey { get; set; }
+    public DateTime? ResolvedAtUtc { get; set; }
+}
+
 public sealed class RetailStockTransfer
 {
     public long Id { get; set; }
@@ -516,6 +532,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<RetailCategory> RetailCategories => Set<RetailCategory>();
     public DbSet<RetailBrand> RetailBrands => Set<RetailBrand>();
     public DbSet<RetailUnit> RetailUnits => Set<RetailUnit>();
+    public DbSet<RetailHeldBill> RetailHeldBills => Set<RetailHeldBill>();
     public DbSet<RetailCashSale> RetailCashSales => Set<RetailCashSale>();
     public DbSet<RetailCashReturn> RetailCashReturns => Set<RetailCashReturn>();
     public DbSet<RetailCreditPayment> RetailCreditPayments => Set<RetailCreditPayment>();
@@ -943,6 +960,21 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 .HasForeignKey(x => x.ProductId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        builder.Entity<RetailHeldBill>(entity =>
+        {
+            entity.Property(x => x.RequestKey).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.ResolutionKey).HasMaxLength(80);
+            entity.Property(x => x.Status).HasMaxLength(12).IsRequired();
+            entity.Property(x => x.ItemsJson).HasMaxLength(40000).IsRequired();
+            entity.Property(x => x.Total).HasPrecision(18, 2);
+            entity.HasIndex(x => new { x.BusinessId, x.ActorUserId, x.RequestKey }).IsUnique();
+            entity.HasIndex(x => new { x.BusinessId, x.ActorUserId, x.LocationId, x.Status, x.Id });
+            entity.HasOne<Business>().WithMany().HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<BusinessLocation>().WithMany().HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.ActorUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<RetailCustomer>().WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailHeldBills_State", "[Total] > 0 AND (([Status] = 'Held' AND [ResolutionKey] IS NULL AND [ResolvedAtUtc] IS NULL) OR ([Status] IN ('Resumed','Cancelled') AND [ResolutionKey] IS NOT NULL AND [ResolvedAtUtc] IS NOT NULL))"));
+        });
         builder.Entity<RetailCashSale>(entity =>
         {
             entity.HasOne<RetailCashRegisterSession>().WithMany().HasForeignKey(x => x.RegisterSessionId)

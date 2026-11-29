@@ -1048,7 +1048,7 @@ public static class RetailCashSales
         PostSale(businessId, new CashRequest(request.LocationId, 0m, request.RequestKey,
             request.Lines, CustomerId: request.CustomerId), request.DueDate, user, db, context, config);
 
-    private static bool ValidSaleItems(List<Item> items) =>
+    internal static bool ValidSaleItems(List<Item> items) =>
         !(items.Count is < 1 or > 100 || items.Any(x => x is null || x.ProductId <= 0 || x.Quantity is < 0.001m or > 1000000m ||
             decimal.Round(x.Quantity, 3) != x.Quantity || x.UnitId is <= 0 ||
             x.ExpectedBaseUnitCode is { Length: < 1 or > 12 } ||
@@ -1058,7 +1058,7 @@ public static class RetailCashSales
             items.Select(x => x.ProductId).Distinct().Count() != items.Count);
 
     // Shared by checkout and exchange estimates. No database mutation.
-    private static async Task<IResult?> BuildSaleLines(AppDbContext db, long businessId,
+    internal static async Task<IResult?> BuildSaleLines(AppDbContext db, long businessId,
         List<Item> items, RetailCashSale sale, IConfiguration config)
     {
         if (items.Any(x => x.UnitId.HasValue) && !config.GetValue<bool>("RetailSales:AlternateUnitsEnabled"))

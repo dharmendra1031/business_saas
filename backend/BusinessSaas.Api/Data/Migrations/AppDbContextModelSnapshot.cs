@@ -2231,6 +2231,36 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasOne("BusinessSaas.Api.Data.AppUser", null).WithMany().HasForeignKey("ActorUserId")
                         .OnDelete(DeleteBehavior.Restrict).IsRequired();
                 });
+            modelBuilder.Entity("BusinessSaas.Api.Data.RetailHeldBill", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+                    b.Property<long>("BusinessId").HasColumnType("bigint");
+                    b.Property<long>("LocationId").HasColumnType("bigint");
+                    b.Property<long>("ActorUserId").HasColumnType("bigint");
+                    b.Property<long?>("CustomerId").HasColumnType("bigint");
+                    b.Property<string>("RequestKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("Status").IsRequired().HasMaxLength(12).HasColumnType("nvarchar(12)");
+                    b.Property<string>("ItemsJson").IsRequired().HasMaxLength(40000).HasColumnType("nvarchar(max)");
+                    b.Property<decimal>("Total").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
+                    b.Property<string>("ResolutionKey").HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<DateTime?>("ResolvedAtUtc").HasColumnType("datetime2");
+                    b.HasKey("Id");
+                    b.HasIndex("BusinessId", "ActorUserId", "RequestKey").IsUnique();
+                    b.HasIndex("BusinessId", "ActorUserId", "LocationId", "Status", "Id");
+                    b.HasIndex("ActorUserId");
+                    b.HasIndex("LocationId");
+                    b.HasIndex("CustomerId");
+                    b.ToTable("RetailHeldBills", t => t.HasCheckConstraint("CK_RetailHeldBills_State", "[Total] > 0 AND (([Status] = 'Held' AND [ResolutionKey] IS NULL AND [ResolvedAtUtc] IS NULL) OR ([Status] IN ('Resumed','Cancelled') AND [ResolutionKey] IS NOT NULL AND [ResolvedAtUtc] IS NOT NULL))"));
+                });
+            modelBuilder.Entity("BusinessSaas.Api.Data.RetailHeldBill", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.Business", null).WithMany().HasForeignKey("BusinessId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.BusinessLocation", null).WithMany().HasForeignKey("LocationId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.AppUser", null).WithMany().HasForeignKey("ActorUserId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.RetailCustomer", null).WithMany().HasForeignKey("CustomerId").OnDelete(DeleteBehavior.Restrict);
+                });
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailSupplierDocument", b =>
                 {
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
