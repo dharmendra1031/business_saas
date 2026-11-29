@@ -44,9 +44,40 @@ public static class GlobalProductEndpoints
         }).RequireAuthorization();
         app.MapPost("/api/businesses/{businessId:long}/global-products/{globalId:long}/adopt", Adopt).RequireAuthorization();
         app.MapPost("/api/businesses/{businessId:long}/global-products/bulk-adopt", BulkAdopt).RequireAuthorization();
+        app.MapPost("/api/businesses/{businessId:long}/global-products/match-barcodes", MatchBarcodes).RequireAuthorization();
     }
 
     private const int MaxBulkRows = 50;
+    private sealed record BarcodeMatchRequest(string?[]? Barcodes);
+
+    private static async Task<IResult> MatchBarcodes(long businessId, BarcodeMatchRequest request,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, false, ct);
+        if (denied is not null) return denied;
+        var input = request.Barcodes;
+        if (input is null || input.Length is < 1 or > MaxBulkRows ||
+            input.Any(x => x is { Length: > 32 }))
+            return Results.BadRequest(new { message = "Supply 1–50 barcode values." });
+        var codes = input.Select(CanonicalBarcode).ToArray();
+        var valid = codes.OfType<string>().Distinct().ToArray();
+        var products = await db.GlobalProducts.AsNoTracking()
+            .Where(x => x.Barcode != null && valid.Contains(x.Barcode))
+            .Select(x => new { x.Id, x.Name, x.Barcode, x.Brand, x.Category, x.PackSize, x.Unit, x.Revision, x.IsActive, x.ImageUrl,
+                Adopted = db.RetailProducts.Any(local => local.BusinessId == businessId && local.GlobalProductId == x.Id) })
+            .ToListAsync(ct);
+        var byCode = products.ToDictionary(x => x.Barcode!);
+        var seen = new HashSet<string>();
+        var items = codes.Select((code, index) =>
+        {
+            var product = code is null ? null : byCode.GetValueOrDefault(code);
+            var status = code is null ? "invalid" : !seen.Add(code) ? "duplicate" :
+                product is null ? "not-found" : !product.IsActive ? "inactive" : product.Adopted ? "already-adopted" : "matched";
+            return new { index, barcode = input[index], status, product = status == "matched" ? product : null };
+        });
+        return Results.Ok(new { items });
+    }
+
     private sealed record AdoptedRow(long Id, bool IsActive, decimal SalePrice);
     private sealed record AdoptionError(string Message);
     private sealed record BulkRow(long GlobalProductId, decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false);

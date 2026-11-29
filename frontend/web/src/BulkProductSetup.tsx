@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { api, post, ApiResponseError, UncertainWriteError } from './api'
 import { ActionButton } from './ActionFeedback'
+import BarcodeImport from './BarcodeImport'
 import { moneyCents } from './posMoney'
 import { CatalogueRows, CatalogueSearch, TemplateList, type CatalogueItem, type Template, type TemplateDetail } from './StarterCatalogue'
 
@@ -15,7 +16,7 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const lock = useRef(false)
-  const [mode, setMode] = useState<'templates' | 'search'>('templates')
+  const [mode, setMode] = useState<'templates' | 'search' | 'barcode'>('templates')
   const [template, setTemplate] = useState<TemplateDetail | null>(null)
   const [templateFilter, setTemplateFilter] = useState('')
   const [rows, setRows] = useState<Row[]>([])
@@ -84,6 +85,8 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
             disabled={busy || uncertain} onClick={() => setMode('templates')}>Starter Templates</button>
           <button type="button" className={'btn btn-sm ' + (mode === 'search' ? 'btn-primary' : 'btn-outline-secondary')}
             disabled={busy || uncertain} onClick={() => setMode('search')}>Search Catalogue</button>
+          <button type="button" className={'btn btn-sm ' + (mode === 'barcode' ? 'btn-primary' : 'btn-outline-secondary')}
+            disabled={busy || uncertain} onClick={() => setMode('barcode')}>Barcode / CSV</button>
         </div>
         {mode === 'templates' ? template ? <>
           <div className="d-flex justify-content-between align-items-center gap-2 mb-2"><strong>{template.name}</strong>
@@ -95,6 +98,9 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
             onToggle={toggle} onSelect={add} disabled={busy || uncertain}/></div>
           {!visible.length && <p>No matching products left to add.</p>}
         </> : <TemplateList path={base + '/starter-templates'} refresh={refresh} onOpen={item => void open(item)} disabled={busy || uncertain}/> :
+          mode === 'barcode' ? <BarcodeImport key={refresh} base={base} selected={selected} remaining={limit - rows.length}
+            disabled={busy || uncertain} onAdd={items => setRows(current => [...current, ...items.filter(row =>
+              !current.some(x => x.product.id === row.product.id))].slice(0, limit))}/> :
           <CatalogueSearch key={refresh} path={base + '/global-products'} availableOnly selected={selected} limit={limit} onToggle={toggle} onSelect={add} disabled={busy || uncertain}/>}
       </div>
       <div className="col-12 col-lg-6">

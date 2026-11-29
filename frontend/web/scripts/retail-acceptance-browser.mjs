@@ -901,8 +901,26 @@ try {
     assert.equal(detail.unitId, adoptedProduct.unitId)
   }
   await captureResponsive(page, 'quick-product-setup', setupDialog)
-  await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
   console.log('PASS real starter template selection, bulk price entry and shared master adoption')
+  await setupDialog.getByRole('button', { name: 'Barcode / CSV', exact: true }).click()
+  await setupDialog.getByLabel('Scan barcode', { exact: true }).fill('4006381333931')
+  await setupDialog.getByLabel('Scan barcode', { exact: true }).press('Enter')
+  await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).fill('18')
+  await setupDialog.locator('#catalogue-csv').setInputFiles({
+    name: 'catalogue.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457","19.50"\r\n"invalid","10"\r\n')
+  })
+  await setupDialog.getByText('Invalid GTIN', { exact: false }).waitFor()
+  await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
+  assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '19.50')
+  const scanSave = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
+  await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
+  const scanResponse = await scanSave
+  assert.equal(scanResponse.status(), 200)
+  assert.equal((await scanResponse.json()).created, 2)
+  await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
+  await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  console.log('PASS real barcode scan and CSV matching preview with bulk adoption')
 
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })

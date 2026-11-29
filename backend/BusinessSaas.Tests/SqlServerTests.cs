@@ -377,6 +377,19 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var templateDetail = await owner.GetFromJsonAsync<JsonElement>(tenantTemplates + "/" + templateId);
         Assert.Equal(2, templateDetail.GetProperty("items").GetArrayLength());
 
+        var barcodeMatchUrl = $"/api/businesses/{ids[0]}/global-products/match-barcodes";
+        var barcodeFixture = await Post(admin, catalogue, CatalogueItem("2900012345671", "QA Scan Product", unit: "BOX"));
+        Assert.Equal(HttpStatusCode.Created, barcodeFixture.StatusCode);
+        var barcodePayload = new { barcodes = new[] { "2900012345671", "02900012345671", "invalid", "2900012345688" } };
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, barcodeMatchUrl, barcodePayload)).StatusCode);
+        var barcodeResult = await Post(owner, barcodeMatchUrl, barcodePayload);
+        Assert.Equal(HttpStatusCode.OK, barcodeResult.StatusCode);
+        var barcodeRows = (await barcodeResult.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("items");
+        Assert.Equal("matched", barcodeRows[0].GetProperty("status").GetString());
+        Assert.Equal("duplicate", barcodeRows[1].GetProperty("status").GetString());
+        Assert.Equal("invalid", barcodeRows[2].GetProperty("status").GetString());
+        Assert.Equal("not-found", barcodeRows[3].GetProperty("status").GetString());
+
         var bulkUrl = $"/api/businesses/{ids[0]}/global-products/bulk-adopt";
         object BulkPayload(int secondRevision, decimal firstPrice = 11m) => new
         {
@@ -2204,7 +2217,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var bulkOne = BrowserCatalogueItem("Browser Bulk Product One");
             var bulkTwo = BrowserCatalogueItem("Browser Bulk Product Two");
             var template = new StarterTemplate { Name = "Browser Kirana Starter", NameKey = "BROWSER KIRANA STARTER", Revision = 1 };
-            db.GlobalProducts.AddRange(hierarchy, bulkOne, bulkTwo);
+            var scanProduct = BrowserCatalogueItem("Browser Scan Product");
+            scanProduct.Barcode = "04006381333931";
+            var csvProduct = BrowserCatalogueItem("Browser CSV Product");
+            csvProduct.Barcode = "05901234123457";
+            db.GlobalProducts.AddRange(hierarchy, bulkOne, bulkTwo, scanProduct, csvProduct);
             db.StarterTemplates.Add(template);
             await db.SaveChangesAsync();
             db.StarterTemplateProducts.AddRange(new StarterTemplateProduct { StarterTemplateId = template.Id, GlobalProductId = bulkOne.Id },
