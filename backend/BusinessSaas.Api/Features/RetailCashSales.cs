@@ -921,7 +921,7 @@ public static class RetailCashSales
     }
 
     private static async Task<IResult> DailyReport(long businessId, long locationId, DateOnly date,
-        ClaimsPrincipal user, AppDbContext db)
+        ClaimsPrincipal user, AppDbContext db, bool includeCredit = false)
     {
         // Explicit zero is the owner-only consolidated view, never a location identity.
         if (await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user) is null)
@@ -938,36 +938,55 @@ public static class RetailCashSales
         var end = LocalDateStart(date.AddDays(1), zone);
         var exchangeLinks = db.RetailCashReturns.AsNoTracking()
             .Where(x => x.BusinessId == businessId && x.ReplacementSaleId != null);
-        var sales = from sale in CashOnly(db)
-                    where sale.BusinessId == businessId && (locationId == 0 || sale.LocationId == locationId) &&
-                        authorizedLocations.Any(x => x.Id == sale.LocationId) &&
-                        sale.PostedAtUtc >= start && sale.PostedAtUtc < end
+        var scopedSales = db.RetailCashSales.AsNoTracking().Where(sale => sale.BusinessId == businessId &&
+            (locationId == 0 || sale.LocationId == locationId) && authorizedLocations.Any(x => x.Id == sale.LocationId));
+        var sales = from sale in scopedSales.Where(x => x.CreditDueDate == null)
+                    where sale.PostedAtUtc >= start && sale.PostedAtUtc < end
                     join link in exchangeLinks on (long?)sale.Id equals link.ReplacementSaleId into links
                     from link in links.DefaultIfEmpty()
-                    select new { sale.CurrencyCode, Amount = sale.Total, IsReturn = false,
+                    select new { sale.CurrencyCode, Amount = sale.Total, Kind = 0,
                         CashIn = link == null ? sale.Total : link.NetCashSettlement > 0 ? link.NetCashSettlement.Value : 0m,
                         CashOut = 0m };
         // Refunds belong to their own posting date, including returns of older sales.
         var refunds = from r in db.RetailCashReturns.AsNoTracking()
-                      join sale in CashOnly(db) on r.SaleId equals sale.Id
-                      where r.BusinessId == businessId && sale.BusinessId == businessId &&
-                          (locationId == 0 || sale.LocationId == locationId) &&
-                          authorizedLocations.Any(x => x.Id == sale.LocationId) &&
-                          r.PostedAtUtc >= start && r.PostedAtUtc < end
-                      select new { sale.CurrencyCode, Amount = r.Total, IsReturn = true,
+                      join sale in scopedSales.Where(x => x.CreditDueDate == null) on r.SaleId equals sale.Id
+                      where r.BusinessId == businessId && r.PostedAtUtc >= start && r.PostedAtUtc < end
+                      select new { sale.CurrencyCode, Amount = r.Total, Kind = 1,
                           CashIn = 0m, CashOut = r.ReplacementSaleId == null ? r.Total :
                               r.NetCashSettlement < 0 ? -r.NetCashSettlement.Value : 0m };
-        var totals = await sales.Concat(refunds)
+        // Collection events have their own posting date and must never inflate sales.
+        var events = sales.Concat(refunds);
+        if (includeCredit)
+        {
+            var creditSales = scopedSales.Where(x => x.CreditDueDate != null &&
+                x.PostedAtUtc >= start && x.PostedAtUtc < end)
+                .Select(sale => new { sale.CurrencyCode, Amount = sale.Total, Kind = 2, CashIn = 0m, CashOut = 0m });
+            var creditReturns = from r in db.RetailCashReturns.AsNoTracking()
+                                join sale in scopedSales.Where(x => x.CreditDueDate != null) on r.SaleId equals sale.Id
+                                where r.BusinessId == businessId && r.PostedAtUtc >= start && r.PostedAtUtc < end
+                                select new { sale.CurrencyCode, Amount = r.Total, Kind = 3, CashIn = 0m, CashOut = 0m };
+            var collections = from p in db.RetailCreditPayments.AsNoTracking()
+                              join sale in scopedSales.Where(x => x.CreditDueDate != null) on p.SaleId equals sale.Id
+                              where p.BusinessId == businessId && p.PostedAtUtc >= start && p.PostedAtUtc < end
+                              select new { sale.CurrencyCode, Amount = p.Amount, Kind = 4, CashIn = p.Amount, CashOut = 0m };
+            events = events.Concat(creditSales).Concat(creditReturns).Concat(collections);
+        }
+        var totals = await events
             .GroupBy(x => x.CurrencyCode).OrderBy(x => x.Key)
             .Select(x => new {
                 CurrencyCode = x.Key,
-                ReceiptCount = x.Sum(s => s.IsReturn ? 0 : 1),
-                ReturnCount = x.Sum(s => s.IsReturn ? 1 : 0),
-                SalesTotal = x.Sum(s => s.IsReturn ? 0m : s.Amount),
-                RefundTotal = x.Sum(s => s.IsReturn ? s.Amount : 0m),
-                NetSales = x.Sum(s => s.IsReturn ? -s.Amount : s.Amount),
+                ReceiptCount = x.Sum(s => s.Kind == 0 || s.Kind == 2 ? 1 : 0),
+                ReturnCount = x.Sum(s => s.Kind == 1 || s.Kind == 3 ? 1 : 0),
+                SalesTotal = x.Sum(s => s.Kind == 0 || s.Kind == 2 ? s.Amount : 0m),
+                RefundTotal = x.Sum(s => s.Kind == 1 || s.Kind == 3 ? s.Amount : 0m),
+                NetSales = x.Sum(s => s.Kind == 0 || s.Kind == 2 ? s.Amount : s.Kind == 1 || s.Kind == 3 ? -s.Amount : 0m),
                 CashCollected = x.Sum(s => s.CashIn),
-                CashRefunded = x.Sum(s => s.CashOut)
+                CashRefunded = x.Sum(s => s.CashOut),
+                CashSales = x.Sum(s => s.Kind == 0 ? s.Amount : 0m),
+                CashReturns = x.Sum(s => s.Kind == 1 ? s.Amount : 0m),
+                CreditSales = x.Sum(s => s.Kind == 2 ? s.Amount : 0m),
+                CreditReturns = x.Sum(s => s.Kind == 3 ? s.Amount : 0m),
+                CreditCollections = x.Sum(s => s.Kind == 4 ? s.Amount : 0m)
             }).ToListAsync();
         return Results.Ok(new { date, business.TimeZoneId, totals });
     }

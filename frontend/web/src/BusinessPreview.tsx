@@ -79,7 +79,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
 
     <section className="content-section business-preview-content" role="tabpanel">
       {!subscriptionSettings && <h3>{selected.title}</h3>}
-      {!subscriptionSettings && !postedSales && !postedReturns && <p className="business-preview-description">{dailySales ? 'Gross cash sales, refunds and net cash sales.' : selected.description}</p>}
+      {!subscriptionSettings && !postedSales && !postedReturns && <p className="business-preview-description">{dailySales ? 'Daily sales, returns and cash receipts by payment scope.' : selected.description}</p>}
       {subscriptionSettings ? <SubscriptionCheckout key={dashboard.business.id} businessId={dashboard.business.id} /> :
         postedSales ? <BusinessPostedSales dashboard={dashboard} userId={userId} /> :
         postedReturns ? <BusinessReturns dashboard={dashboard} /> :

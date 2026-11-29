@@ -220,6 +220,12 @@ try {
   assert.ok(ownerRegister.session, 'SQL fixture must retain the open owner register')
   const ownerRegisterSummaryPath = prefix + '/cash-register/' + ownerRegister.session.id + '/summary?locationId=' + source.id
   const beforeCreditRegister = await get(ownerRegisterSummaryPath)
+  const creditReportParts = new Intl.DateTimeFormat('en', { timeZone: dashboard.business.timeZoneId,
+    year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date())
+  const creditReportDate = ['year', 'month', 'day'].map(part => creditReportParts.find(x => x.type === part).value).join('-')
+  const creditDailyPath = prefix + '/cash-sales/daily-report?date=' + creditReportDate + '&locationId=' + source.id + '&includeCredit=true'
+  const creditReportBefore = (await get(creditDailyPath)).totals.find(x => x.currencyCode === 'INR') ?? { creditSales: 0, creditReturns: 0, creditCollections: 0, salesTotal: 0, refundTotal: 0, netSales: 0, cashCollected: 0, cashRefunded: 0 }
+
   await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
   await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
   await page.locator('#pos-location').click()
@@ -302,6 +308,11 @@ try {
   assert.equal((await stock(source.id)).quantity, 1.5)
   assert.equal((await stock(destination.id)).quantity, 2)
   await captureResponsive(page, 'credit-settled-ledger', page.getByRole('button', { name: 'Payments #' + credit.id, exact: true }))
+  const creditReportAfter = (await get(creditDailyPath)).totals.find(x => x.currencyCode === 'INR')
+  assert.ok(creditReportAfter)
+  for (const [field, delta] of Object.entries({ creditSales: 20, creditReturns: 10, creditCollections: 10, salesTotal: 20, refundTotal: 10, netSales: 10, cashCollected: 10, cashRefunded: 0 }))
+    assert.equal(Math.round((creditReportAfter[field] - creditReportBefore[field]) * 100), delta * 100, 'daily report ' + field)
+  console.log('PASS real daily credit sales, return and collection counted separately')
   console.log('PASS real browser purchase, unpaid credit sale, restocked return and settled customer ledger')
 
 
@@ -817,6 +828,27 @@ try {
   await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'INR', exact: true }) }).waitFor()
   await captureResponsive(page, 'daily-sales-all-locations', page.getByRole('heading', { name: 'Daily Sales Report' }))
   console.log('PASS real consolidated daily cash sales equals branch totals by currency')
+  const combinedDailyPath = dailyReportPath + '0&includeCredit=true'
+  const combinedByLocation = await Promise.all(dashboard.locations.map(location => get(dailyReportPath + location.id + '&includeCredit=true')))
+  const combinedDaily = await get(combinedDailyPath)
+  const combinedFields = [...reportFields, 'cashSales', 'cashReturns', 'creditSales', 'creditReturns', 'creditCollections']
+  for (const row of combinedDaily.totals) {
+    for (const field of combinedFields) {
+      assert.equal(cents(row[field]), combinedByLocation.flatMap(x => x.totals).filter(x => x.currencyCode === row.currencyCode)
+        .reduce((sum, x) => sum + cents(x[field]), 0), 'combined ' + field)
+    }
+    assert.equal(cents(row.salesTotal), cents(row.cashSales) + cents(row.creditSales))
+    assert.equal(cents(row.refundTotal), cents(row.cashReturns) + cents(row.creditReturns))
+    assert.equal(cents(row.netSales), cents(row.salesTotal) - cents(row.refundTotal))
+    const cashOnlyRow = consolidatedReport.totals.find(x => x.currencyCode === row.currencyCode)
+    assert.equal(cents(row.cashCollected), cents(cashOnlyRow?.cashCollected ?? 0) + cents(row.creditCollections))
+    assert.equal(cents(row.cashRefunded), cents(cashOnlyRow?.cashRefunded ?? 0))
+  }
+  await page.getByLabel('Sales scope').selectOption('all')
+  await page.getByRole('columnheader', { name: 'Credit collections', exact: true }).waitFor()
+  await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'INR', exact: true }) }).waitFor()
+  await captureResponsive(page, 'daily-sales-cash-credit', page.getByRole('heading', { name: 'Daily Sales Report' }))
+  console.log('PASS real consolidated cash and credit report, independent collection totals and responsive scope selection')
 
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
@@ -837,7 +869,7 @@ try {
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
       collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
-      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0'
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0', combinedDailyPath
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }

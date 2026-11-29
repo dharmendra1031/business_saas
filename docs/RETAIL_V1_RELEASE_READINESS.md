@@ -52,3 +52,8 @@ Do not change main, approved SRS or RDLC templates for this checkpoint.
 ## 29 November 2026 — held bill hardening verification and daily report scope
 
 [Build 46247297494](https://github.com/dharmendra1031/business_saas/actions/runs/46247297494) and [Auth Browser QA 46247297472](https://github.com/dharmendra1031/business_saas/actions/runs/46247297472) passed on `3eac554`, including real held bill reload, cancellation and list reopening. Cross-device recovery remains outside verified scope. The following report batch extends the existing owner-only daily cash report with an explicit all-location selection and currency-separated totals; new acceptance remains pending. Cash report excludes credit sales, credit collections, opening floats and other register adjustments. It is not a profit-and-loss or consolidated cash-flow statement. No costing policy is inferred. Release remains NO-GO.
+
+
+## 29 November 2026 — consolidated daily cash report verification
+
+[Build 46247837107](https://github.com/dharmendra1031/business_saas/actions/runs/46247837107) and [Auth Browser QA 46247837058](https://github.com/dharmendra1031/business_saas/actions/runs/46247837058) passed on `4ec145d`, including 10/10 SQL integration tests and actual browser all-location cash report equality to branch totals by currency. This batch extends the same daily report with opt-in cash + credit scope, separates unpaid credit returns from cash refunds and treats collections as cash receipts rather than additional sales. Current batch acceptance remains pending. Register opening balances, supplier payments and other drawer movements remain excluded; not a cash-flow or P&L report. NO-GO remains.
