@@ -31,6 +31,7 @@ public static class RetailPurchaseEndpoints
             if (currentPage is < 1 or > 100000)
                 return Results.BadRequest(new { message = "Invalid page." });
 
+            var accessible = StaffLocationAccess.Locations(db, businessId, user);
             var query = from order in db.RetailPurchaseOrders.AsNoTracking()
                         join supplier in db.RetailSuppliers.AsNoTracking()
                             on order.SupplierId equals supplier.Id
@@ -39,7 +40,7 @@ public static class RetailPurchaseEndpoints
                         where order.BusinessId == businessId && (draftOnly != true || order.Status == "Draft") &&
                               supplier.BusinessId == businessId &&
                               location.BusinessId == businessId &&
-                              (role == "Owner" || location.IsPrimary)
+                              accessible.Any(x => x.Id == location.Id)
                         select new
                         {
                             order.Id,

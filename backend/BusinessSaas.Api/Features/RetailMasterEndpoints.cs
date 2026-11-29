@@ -341,9 +341,8 @@ public static class RetailMasterEndpoints
             return Results.Problem("Subscription is not active. Editing is unavailable.",
                 statusCode: StatusCodes.Status403Forbidden);
 
-        if (locationId.HasValue && !await db.BusinessLocations.AsNoTracking().AnyAsync(x =>
-                x.BusinessId == businessId && x.Id == locationId.Value &&
-                (role == "Owner" || x.IsPrimary), cancellationToken))
+        if (locationId.HasValue && !await StaffLocationAccess.Locations(db, businessId, user)
+                .AnyAsync(x => x.Id == locationId.Value, cancellationToken))
             return Results.NotFound();
 
         return ownerOnly && role != "Owner" ? Results.NotFound() : null;

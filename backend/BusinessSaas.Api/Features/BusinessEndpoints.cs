@@ -93,8 +93,7 @@ public static class BusinessEndpoints
                                      TypeName = type.Name
                                  }).SingleAsync();
 
-            var locations = await db.BusinessLocations.AsNoTracking()
-                .Where(x => x.BusinessId == businessId && (roleCode == "Owner" || x.IsPrimary))
+            var locations = await StaffLocationAccess.Locations(db, businessId, userId)
                 .OrderBy(x => x.Id)
                 .Select(x => new { x.Id, x.Name, x.Code })
                 .ToListAsync();

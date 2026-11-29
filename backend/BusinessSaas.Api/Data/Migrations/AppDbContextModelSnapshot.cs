@@ -666,6 +666,22 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.ToTable("BusinessUsers");
                 });
 
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessUserLocation", b =>
+                {
+                    b.Property<long>("BusinessUserId").HasColumnType("bigint");
+                    b.Property<long>("LocationId").HasColumnType("bigint");
+                    b.HasKey("BusinessUserId", "LocationId");
+                    b.HasIndex("LocationId");
+                    b.ToTable("BusinessUserLocations");
+                });
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessUserLocation", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.BusinessUser", null).WithMany().HasForeignKey("BusinessUserId")
+                        .OnDelete(DeleteBehavior.Cascade).IsRequired();
+                    b.HasOne("BusinessSaas.Api.Data.BusinessLocation", null).WithMany().HasForeignKey("LocationId")
+                        .OnDelete(DeleteBehavior.Restrict).IsRequired();
+                });
+
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCategory", b =>
                 {
                     b.Property<long>("Id")

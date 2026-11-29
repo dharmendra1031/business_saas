@@ -57,7 +57,8 @@ public static class RetailCashSales
                       join loc in db.BusinessLocations on b.Id equals loc.BusinessId
                       where b.Id == businessId && t.Code == "RETAIL" && m.UserId == actor &&
                           loc.Id == locationId && (m.RoleCode == "Owner" ||
-                          (!ownerOnly && loc.IsPrimary && (m.RoleCode == "Cashier" || allowManager && m.RoleCode == "Manager")))
+                          (!ownerOnly && (m.RoleCode == "Cashier" || allowManager && m.RoleCode == "Manager") &&
+                           db.BusinessUserLocations.Any(grant => grant.BusinessUserId == m.Id && grant.LocationId == loc.Id)))
                       select b).SingleOrDefaultAsync(cancellationToken);
     }
 

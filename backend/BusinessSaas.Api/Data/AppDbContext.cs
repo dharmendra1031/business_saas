@@ -136,6 +136,12 @@ public sealed class BusinessUser
     public string RoleCode { get; set; } = "Owner";
 }
 
+public sealed class BusinessUserLocation
+{
+    public long BusinessUserId { get; set; }
+    public long LocationId { get; set; }
+}
+
 public sealed class SubscriptionPlanDraft
 {
     public long Id { get; set; }
@@ -517,6 +523,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<BusinessType> BusinessTypes => Set<BusinessType>();
     public DbSet<Business> Businesses => Set<Business>();
     public DbSet<BusinessUser> BusinessUsers => Set<BusinessUser>();
+    public DbSet<BusinessUserLocation> BusinessUserLocations => Set<BusinessUserLocation>();
     public DbSet<BusinessSubscription> BusinessSubscriptions => Set<BusinessSubscription>();
     public DbSet<SubscriptionPlanDraft> SubscriptionPlanDrafts => Set<SubscriptionPlanDraft>();
     public DbSet<PublishedPlanVersion> PublishedPlanVersions => Set<PublishedPlanVersion>();
@@ -653,6 +660,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 .HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<AppUser>().WithMany()
                 .HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<BusinessUserLocation>(entity =>
+        {
+            entity.HasKey(x => new { x.BusinessUserId, x.LocationId });
+            entity.HasOne<BusinessUser>().WithMany().HasForeignKey(x => x.BusinessUserId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<BusinessLocation>().WithMany().HasForeignKey(x => x.LocationId).OnDelete(DeleteBehavior.Restrict);
         });
 
         builder.Entity<SubscriptionPlanDraft>(entity =>

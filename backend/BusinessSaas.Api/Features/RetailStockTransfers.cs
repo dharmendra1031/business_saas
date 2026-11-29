@@ -26,12 +26,14 @@ internal static class RetailStockTransfers
         transfers.MapPost("/{id:long}/receive", Receive);
     }
 
-    private static IQueryable<RetailStockTransfer> Visible(AppDbContext db, long businessId, string role) =>
-        db.RetailStockTransfers.Where(x => x.BusinessId == businessId &&
+    private static IQueryable<RetailStockTransfer> Visible(AppDbContext db, long businessId, ClaimsPrincipal user)
+    {
+        var accessible = StaffLocationAccess.Locations(db, businessId, user);
+        return db.RetailStockTransfers.Where(x => x.BusinessId == businessId &&
             db.BusinessLocations.Any(l => l.Id == x.FromLocationId && l.BusinessId == businessId) &&
             db.BusinessLocations.Any(l => l.Id == x.ToLocationId && l.BusinessId == businessId) &&
-            (role == "Owner" || db.BusinessLocations.Any(l => l.BusinessId == businessId && l.IsPrimary &&
-                (l.Id == x.FromLocationId || l.Id == x.ToLocationId))));
+            accessible.Any(l => l.Id == x.FromLocationId || l.Id == x.ToLocationId));
+    }
 
     private static async Task<IResult?> WriteAccess(AppDbContext db, ClaimsPrincipal user, long businessId,
         IWebHostEnvironment environment, CancellationToken ct, long? locationId = null, bool ownerOnly = false)
@@ -50,8 +52,9 @@ internal static class RetailStockTransfers
     {
         var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
         if (role is null) return Results.NotFound();
+        var accessible = StaffLocationAccess.Locations(db, businessId, user);
         var locations = await db.BusinessLocations.AsNoTracking().Where(x => x.BusinessId == businessId)
-            .OrderBy(x => x.Name).Select(x => new { x.Id, x.Name, canAccess = role == "Owner" || x.IsPrimary }).ToListAsync(ct);
+            .OrderBy(x => x.Name).Select(x => new { x.Id, x.Name, canAccess = accessible.Any(l => l.Id == x.Id) }).ToListAsync(ct);
         var denied = await WriteAccess(db, user, businessId, environment, ct);
         return Results.Ok(new { locations, canWrite = denied is null, isOwner = role == "Owner" });
     }
@@ -61,7 +64,7 @@ internal static class RetailStockTransfers
         var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
         if (role is null) return Results.NotFound();
         if (page is < 1 or > 100000) return Results.BadRequest();
-        var query = Visible(db, businessId, role).AsNoTracking();
+        var query = Visible(db, businessId, user).AsNoTracking();
         if (pending == true) query = query.Where(x => x.Status != "Completed" && x.Status != "Cancelled");
         var rows = await query.OrderByDescending(x => x.Id).Skip(((page ?? 1) - 1) * 20).Take(21).ToListAsync(ct);
         return Results.Ok(new { items = rows.Take(20), hasMore = rows.Count > 20 });
@@ -73,7 +76,7 @@ internal static class RetailStockTransfers
         var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
         if (role is null) return Results.NotFound();
         if (page is < 1 or > 100000) return Results.BadRequest();
-        var transfers = Visible(db, businessId, role).AsNoTracking().Where(x => x.Status == "InTransit");
+        var transfers = Visible(db, businessId, user).AsNoTracking().Where(x => x.Status == "InTransit");
         var query = from transfer in transfers
                     join line in db.RetailStockTransferLines.AsNoTracking() on transfer.Id equals line.TransferId
                     join product in db.RetailProducts.AsNoTracking() on line.ProductId equals product.Id
@@ -94,7 +97,7 @@ internal static class RetailStockTransfers
         var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
         if (role is null) return Results.NotFound();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var transfer = await Visible(db, businessId, role).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        var transfer = await Visible(db, businessId, user).AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
         if (transfer is null) return Results.NotFound();
         var lines = await (from l in db.RetailStockTransferLines.AsNoTracking()
                            join p in db.RetailProducts.AsNoTracking() on l.ProductId equals p.Id
@@ -145,9 +148,10 @@ internal static class RetailStockTransfers
             if (request.DispatchNow && role != "Owner") return Results.NotFound();
             var locations = await db.BusinessLocations.AsNoTracking().Where(x => x.BusinessId == businessId &&
                 (x.Id == request.FromLocationId || x.Id == request.ToLocationId)).ToListAsync(ct);
-            if (locations.Count != 2 || (role != "Owner" && !locations.Any(x => x.IsPrimary))) return Results.NotFound();
+            if (locations.Count != 2 || !await StaffLocationAccess.Locations(db, businessId, user)
+                .AnyAsync(x => x.Id == request.FromLocationId || x.Id == request.ToLocationId, ct)) return Results.NotFound();
             var actor = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
-            var existing = await Visible(db, businessId, role).AsNoTracking().SingleOrDefaultAsync(x => x.RequestKey == key, ct);
+            var existing = await Visible(db, businessId, user).AsNoTracking().SingleOrDefaultAsync(x => x.RequestKey == key, ct);
             if (existing is not null)
             {
                 var lines = await db.RetailStockTransferLines.AsNoTracking().Where(x => x.TransferId == existing.Id).ToListAsync(ct);
@@ -224,7 +228,7 @@ internal static class RetailStockTransfers
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
             if (role is null) return Results.NotFound();
-            var transfer = await Visible(db, businessId, role).SingleOrDefaultAsync(x => x.Id == id, ct);
+            var transfer = await Visible(db, businessId, user).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (transfer is null) return Results.NotFound();
             var denied = await WriteAccess(db, user, businessId, environment, ct,
                 action == "dispatch" ? transfer.FromLocationId : null, ownerOnly: action is not ("dispatch" or "submit"));
@@ -273,7 +277,7 @@ internal static class RetailStockTransfers
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
             if (role is null) return Results.NotFound();
-            var transfer = await Visible(db, businessId, role).SingleOrDefaultAsync(x => x.Id == id, ct);
+            var transfer = await Visible(db, businessId, user).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (transfer is null) return Results.NotFound();
             var returnedToSource = request.Kind == "Returned";
             var postingLocation = returnedToSource ? transfer.FromLocationId : transfer.ToLocationId;
