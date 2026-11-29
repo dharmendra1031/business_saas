@@ -565,6 +565,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var clientOptions = new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") };
         using var owner = factory.CreateClient(clientOptions);
         using var cashier = factory.CreateClient(clientOptions);
+        using var manager = factory.CreateClient(clientOptions);
         using var stranger = factory.CreateClient(clientOptions);
         // Only test fixtures: apply reviewed migrations explicitly, as required by the acceptance host.
         using (var scope = factory.Services.CreateScope())
@@ -582,7 +583,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         }
         Assert.False((await owner.GetFromJsonAsync<JsonElement>("/api/auth/options")).GetProperty("canRegister").GetBoolean());
         foreach (var (client, email) in new[] { (owner, "sql-retail-flow-owner@example.test"),
-            (cashier, "sql-retail-flow-cashier@example.test"), (stranger, "sql-retail-flow-stranger@example.test") })
+            (cashier, "sql-retail-flow-cashier@example.test"), (stranger, "sql-retail-flow-stranger@example.test"),
+            (manager, "sql-retail-flow-manager@example.test") })
         {
             using var login = await Post(client, "/api/auth/login", new { email, password = "TestPassword123!" });
             Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
@@ -2006,11 +2008,34 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var branch = new BusinessLocation { BusinessId = businessId, Name = "Acceptance Branch", Code = "ACC2" };
+            var branch = new BusinessLocation
+            {
+                BusinessId = businessId, Name = "Acceptance Branch", Code = "ACC2", IsPrimary = false
+            };
             db.BusinessLocations.Add(branch);
             await db.SaveChangesAsync();
             branchId = branch.Id;
         }
+        // The acceptance fixture must have exactly one primary branch. Verify the same
+        // SQL-backed role and location contract before running the external browser suite.
+        foreach (var (client, role, expectedLocations) in new[]
+        {
+            (owner, "Owner", new[] { locationId, branchId }),
+            (manager, "Manager", new[] { locationId }),
+            (cashier, "Cashier", new[] { locationId })
+        })
+        {
+            var roleDashboard = await client.GetFromJsonAsync<JsonElement>(prefix + "/dashboard");
+            Assert.Equal(role, roleDashboard.GetProperty("roleCode").GetString());
+            Assert.Equal(expectedLocations, roleDashboard.GetProperty("locations").EnumerateArray()
+                .Select(x => x.GetProperty("id").GetInt64()).ToArray());
+        }
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(prefix + "/stock/locations/" + branchId)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync(prefix + "/stock/locations/" + locationId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(prefix + "/stock/locations/" + branchId)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await cashier.GetAsync(prefix + "/cash-sales/products?locationId=" + locationId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(prefix + "/cash-sales/products?locationId=" + branchId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(prefix + "/dashboard")).StatusCode);
         var transferPath = prefix + "/stock/transfers";
         var dispatched = await Post(owner, transferPath, new
         {
