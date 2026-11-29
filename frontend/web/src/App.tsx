@@ -9,6 +9,7 @@ import BusinessPreview, { type BusinessPreviewModule } from './BusinessPreview'
 import PlatformAdmin, { type PlatformSection } from './PlatformAdmin'
 import PlatformMfaSetup from './PlatformMfaSetup'
 import AuthPage from './AuthPage'
+import { LanguageSelect, useLocalization } from './Localization'
 
 type Page = 'loading' | 'unavailable' | 'login' | 'register' | 'mfa-setup' | 'businesses' | 'retail' | 'platform'
 
@@ -19,6 +20,7 @@ function isRetailSection(value: RetailPage): value is RetailSection {
 }
 
 export default function App() {
+  const { t } = useLocalization()
   const [page, setPage] = useState<Page>('loading')
   const [user, setUser] = useState<User | null>(null)
   const [businesses, setBusinesses] = useState<Business[]>([])
@@ -296,7 +298,7 @@ export default function App() {
 
   return (
     <div className={`app-shell${page === 'platform' ? ' platform-shell' : ''}${isPosView ? ' pos-shell' : ''}${page === 'retail' && dashboard?.roleCode !== 'Cashier' ? ' business-shell' : ''}`}>
-      {!isPosView && menuOpen && <button type="button" className="sidebar-scrim" aria-label="Close navigation"
+      {!isPosView && menuOpen && <button type="button" className="sidebar-scrim" aria-label={t('nav.close')}
         onClick={() => { setMenuOpen(false); menuToggle.current?.focus() }} />}
       {!isPosView && <aside id="main-navigation" className={`app-sidebar${menuOpen ? ' is-open' : ''}`}>
         <div className="brand"><span className="brand-mark">B</span>
@@ -311,7 +313,7 @@ export default function App() {
             ? `${dashboard.locations.length} locations`
             : dashboard.locations[0]?.name ?? 'No location assigned'}</small>
         </div>}
-        {!user?.isPlatformOwner && page !== 'platform' && (page === 'businesses' || businesses.length > 1) && <div className="sidebar-heading">ACCOUNT</div>}
+        {!user?.isPlatformOwner && page !== 'platform' && (page === 'businesses' || businesses.length > 1) && <div className="sidebar-heading">{t('nav.account')}</div>}
         {!user?.isPlatformOwner && page !== 'platform' && (page === 'businesses' || businesses.length > 1) && <button type="button" ref={businessNav}
           className={`nav-entry${page === 'businesses' ? ' active' : ''}`}
           aria-current={page === 'businesses' ? 'page' : undefined}
@@ -321,16 +323,16 @@ export default function App() {
             setError('')
             void loadBusinesses()
           }}>
-          <Building2 size={18} /> {page === 'retail' ? 'Switch Business' : 'My Businesses'}
+          <Building2 size={18} /> {page === 'retail' ? t('nav.switch') : t('nav.myBusinesses')}
         </button>}
         {page === 'retail' && dashboard && <>
-          <div className="sidebar-heading">{dashboard.roleCode === 'Cashier' ? 'CHECKOUT' : 'BUSINESS OPERATIONS'}</div>
+          <div className="sidebar-heading">{dashboard.roleCode === 'Cashier' ? t('nav.checkout') : t('nav.businessOps')}</div>
           {([
-            ['overview', 'Dashboard', LayoutDashboard],
-            ['products', 'Products', Package],
-            ['purchases', 'Purchase Orders', ShoppingCart],
-            ['stock', 'Inventory', Boxes],
-            ['cash', 'Open POS Checkout', ShoppingCart]
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['products', 'nav.products', Package],
+            ['purchases', 'nav.purchases', ShoppingCart],
+            ['stock', 'nav.stock', Boxes],
+            ['cash', 'nav.pos', ShoppingCart]
           ] as const).filter(([section]) => dashboard.roleCode === 'Cashier'
             ? (section === 'cash' ? dashboard.cashSaleEnabled : section === 'overview' && !dashboard.cashSaleEnabled)
             : (section !== 'cash' || dashboard.cashSaleEnabled))
@@ -338,48 +340,48 @@ export default function App() {
               ref={section === 'overview' && businesses.length <= 1 ? businessNav : undefined}
               className={`nav-entry${section === 'cash' ? ' pos-nav-entry' : ''}${retailPage === section ? ' active' : ''}`}
               aria-current={retailPage === section ? 'page' : undefined}
-              onClick={() => navigateRetail(section)}><Icon size={18} /> {label}</button>)}
+              onClick={() => navigateRetail(section)}><Icon size={18} /> {t(label)}</button>)}
           {dashboard.roleCode !== 'Cashier' && <>
-            <div className="sidebar-heading">SHOP SETUP</div>
+            <div className="sidebar-heading">{t('nav.shopSetup')}</div>
             {([
-              ['masters', 'Product Masters', Tags],
-              ['suppliers', 'Suppliers', Truck],
-              ['customers', 'Customers', Users]
+              ['masters', 'nav.masters', Tags],
+              ['suppliers', 'nav.suppliers', Truck],
+              ['customers', 'nav.customers', Users]
             ] as const).map(([section, label, Icon]) => <button key={section} type="button"
               className={`nav-entry${retailPage === section ? ' active' : ''}`}
               aria-current={retailPage === section ? 'page' : undefined}
-              onClick={() => navigateRetail(section)}><Icon size={18} /> {label}</button>)}
+              onClick={() => navigateRetail(section)}><Icon size={18} /> {t(label)}</button>)}
           </>}
           {dashboard.roleCode === 'Owner' && <>
-            <div className="sidebar-heading">SALES & REPORTING</div>
+            <div className="sidebar-heading">{t('nav.salesReports')}</div>
             {([
-              ['sales', 'Sales & Returns', ReceiptText],
-              ['reports', 'Reports', BarChart3]
+              ['sales', 'nav.sales', ReceiptText],
+              ['reports', 'nav.reports', BarChart3]
             ] as const).map(([section, label, Icon]) => <button key={section} type="button"
               className={`nav-entry business-preview-nav${retailPage === section ? ' active' : ''}`}
               aria-current={retailPage === section ? 'page' : undefined}
-              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{label}</span></button>)}
+              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{t(label)}</span></button>)}
           </>}
           {dashboard.roleCode === 'Owner' && <button type="button"
             className={`nav-entry${retailPage === 'team' ? ' active' : ''}`}
             aria-current={retailPage === 'team' ? 'page' : undefined}
-            onClick={() => navigateRetail('team')}><UserRound size={18} /> Staff & Access</button>}
+            onClick={() => navigateRetail('team')}><UserRound size={18} /> {t('nav.staff')}</button>}
           {dashboard.roleCode === 'Owner' && <button type="button"
             className={`nav-entry business-preview-nav${retailPage === 'settings' ? ' active' : ''}`}
             aria-current={retailPage === 'settings' ? 'page' : undefined}
-            onClick={() => navigateRetail('settings')}><Settings2 size={18} /> <span>Business Settings</span></button>}
+            onClick={() => navigateRetail('settings')}><Settings2 size={18} /> <span>{t('nav.settings')}</span></button>}
         </>}
         {canViewPlatform && page === 'platform' && <>
-          <div className="sidebar-heading">SUPER ADMIN MODULES</div>
+          <div className="sidebar-heading">{t('nav.superAdmin')}</div>
           {([
-            ['overview', 'Dashboard', LayoutDashboard],
-            ['customers', 'Customers', Users],
-            ['businesses', 'Businesses', Building2],
-            ['global-products', 'Global Products', Package],
-            ['plans', 'Plans & Billing', CreditCard],
-            ['settings', 'Platform Settings', Settings2],
-            ['audit', 'Security & Audit', ShieldCheck],
-            ['operations', 'Operations', Activity]
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['customers', 'nav.customers', Users],
+            ['businesses', 'nav.businesses', Building2],
+            ['global-products', 'nav.global', Package],
+            ['plans', 'nav.plans', CreditCard],
+            ['settings', 'nav.platformSettings', Settings2],
+            ['audit', 'nav.audit', ShieldCheck],
+            ['operations', 'nav.operations', Activity]
           ] as const).filter(([section]) => section !== 'global-products' || user?.globalCatalogueEnabled)
             .map(([section, label, Icon]) => <button key={section}
                 ref={section === 'overview' && user?.isPlatformOwner ? businessNav : undefined}
@@ -399,7 +401,7 @@ export default function App() {
                   setPlatformAuditEventId(null)
                   setPlatformSection(section)
                   setPage('platform')
-                }}><Icon size={18} /> {label}</button>)}
+                }}><Icon size={18} /> {t(label)}</button>)}
         </>}
       </aside>}
 
@@ -414,9 +416,10 @@ export default function App() {
                 <small>{dashboard.locations.length === 1 ? dashboard.locations[0].name : 'Location selected below'} · {dashboard.roleCode}</small></span>
             </div>
             <div className="pos-topbar-account">
+              <LanguageSelect />
               <span className="pos-topbar-email">{user?.email}</span>
               <button type="button" className="btn btn-outline-secondary btn-sm"
-                onClick={() => void logout()}><LogOut size={15} /> Sign out</button>
+                onClick={() => void logout()}><LogOut size={15} /> {t('common.signOut')}</button>
             </div>
           </> : <>
           {page === 'platform' && <div className="platform-topbar-brand">
@@ -425,14 +428,14 @@ export default function App() {
             <span className="platform-topbar-badge">Super Admin</span>
           </div>}
           <div className="topbar-title">
-            <button type="button" ref={menuToggle} className="mobile-menu-toggle" aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
+            <button type="button" ref={menuToggle} className="mobile-menu-toggle" aria-label={menuOpen ? t('nav.close') : t('nav.open')}
               aria-controls="main-navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>
               <Menu size={20} />
             </button>
             <span className="topbar-workspace">
               {page !== 'retail' && <small>{page === 'platform' ? 'PLATFORM SUPER ADMIN' : 'BUSINESS ACCOUNT'}</small>}
-              <strong>{page === 'retail' ? (isBusinessOverview ? 'Dashboard' : dashboard?.business.name) :
-                page === 'platform' ? 'Platform Management' : 'My Businesses'}</strong>
+              <strong>{page === 'retail' ? (isBusinessOverview ? t('nav.dashboard') : dashboard?.business.name) :
+                page === 'platform' ? 'Platform Management' : t('nav.myBusinesses')}</strong>
             </span>
           </div>
           {page === 'platform' && <form className="platform-global-search" role="search" onSubmit={event => {
@@ -449,8 +452,9 @@ export default function App() {
             <button type="submit" aria-label="Run business search">Search</button>
           </form>}
           <div className="topbar-account">
+            <LanguageSelect />
             <span className="account-email">{user?.isPlatformOwner ? 'Platform Owner · ' : ''}{user?.email}</span>
-            <button className="btn btn-outline-secondary btn-sm" onClick={() => void logout()}><LogOut size={15} /> Sign out</button>
+            <button className="btn btn-outline-secondary btn-sm" onClick={() => void logout()}><LogOut size={15} /> {t('common.signOut')}</button>
           </div>
           </>}
         </header>

@@ -3993,6 +3993,34 @@ try {
     console.log('PASS SA-07 provisioning eligibility block and recovery at ' + width + 'px')
   }
 
+  // Built-in locale smoke test: no login or API data is required to switch languages.
+  {
+    const context = await browser.newContext({ viewport: { width: 360, height: 780 } })
+    try {
+      const page = await context.newPage()
+      await page.route('**/api/**', route => {
+        const path = new URL(route.request().url()).pathname
+        return path.endsWith('/auth/options') ? response(route, 200, { canRegister: false }) : response(route, 401, {})
+      })
+      await page.goto(base)
+      await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor()
+      await page.getByRole('combobox', { name: 'Language' }).selectOption('hi')
+      await page.getByRole('heading', { name: 'साइन इन', exact: true }).waitFor()
+      assert.equal(await page.locator('html').getAttribute('lang'), 'hi')
+      assert.equal(await page.locator('html').getAttribute('dir'), 'ltr')
+      await page.reload()
+      await page.getByRole('heading', { name: 'साइन इन', exact: true }).waitFor()
+      await page.getByRole('combobox', { name: 'भाषा' }).selectOption('ar')
+      await page.getByRole('heading', { name: 'تسجيل الدخول', exact: true }).waitFor()
+      assert.equal(await page.locator('html').getAttribute('dir'), 'rtl')
+      await page.screenshot({ path: resolve(output, 'auth-language-ar-360.png'), fullPage: true })
+      await page.getByRole('combobox', { name: 'اللغة' }).selectOption('en')
+      await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor()
+      assert.equal(await page.locator('html').getAttribute('dir'), 'ltr')
+    } finally { await context.close() }
+    console.log('PASS built-in login locale switching, persistence and document direction')
+  }
+
   console.log('PASS all first-screen browser QA scenarios')
 } finally {
   await browser.close()

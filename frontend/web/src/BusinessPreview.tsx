@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { LanguageSelect, useLocalization } from './Localization'
 import {
   CreditCard, FileText, ReceiptText, RotateCcw, Store
 } from 'lucide-react'
@@ -47,6 +48,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
   userId: number
   onBillingUpdated?: () => void
 }) {
+  const { t } = useLocalization()
   const item = modules[module]
   const [tab, setTab] = useState(0)
   const selected = item.tabs[tab]
@@ -96,6 +98,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
         <div><dt>Timezone</dt><dd>{dashboard.business.timeZoneId}</dd></div>
         <div><dt>Authorized locations</dt><dd>{dashboard.locations.length.toLocaleString()}</dd></div>
       </dl> : null}
+      {generalSettings && <div className="mt-3"><p>{t('settings.languageHint')}</p><LanguageSelect /></div>}
     </section>
   </div>
 }

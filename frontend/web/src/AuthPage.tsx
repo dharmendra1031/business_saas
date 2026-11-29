@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowRight } from 'lucide-react'
+import { LanguageSelect, useLocalization } from './Localization'
 import { api, post, resetCsrf } from './api'
 
 export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpired, authNotice, onRegistered }: {
@@ -10,6 +11,7 @@ export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpir
   authNotice: string
   onRegistered: (notice: string) => void
 }) {
+  const { t } = useLocalization()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [secondFactor, setSecondFactor] = useState(false)
@@ -33,7 +35,7 @@ export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpir
       if (mode === 'register') {
         await post('/auth/register', { email, password })
         setPassword('')
-        onRegistered('Account created. Sign in to continue.')
+        onRegistered(t('auth.created'))
         onChange('login')
       } else {
         if (secondFactor) {
@@ -55,7 +57,7 @@ export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpir
         onAuthenticated()
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Something went wrong. Please try again.')
+      setError(cause instanceof Error ? cause.message : t('auth.error'))
     } finally {
       setBusy(false)
     }
@@ -66,20 +68,21 @@ export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpir
       <div className="auth-form-container">
         <div className="auth-brand">
           <span className="auth-brand-mark" aria-hidden="true">B</span>
-          <div><strong>Business SaaS</strong><small>Secure account access</small></div>
+          <div><strong>Business SaaS</strong><small>{t('auth.secure')}</small></div>
         </div>
+        <div className="d-flex justify-content-end mb-2"><LanguageSelect /></div>
         <form className="auth-card" onSubmit={event => void submit(event)}>
-          <h1>{secondFactor ? 'Verify your sign in' : mode === 'register' ? 'Create your account' : 'Sign in'}</h1>
+          <h1>{secondFactor ? t('auth.verify') : mode === 'register' ? t('auth.createTitle') : t('auth.signIn')}</h1>
           <p className="form-hint">{secondFactor
-            ? 'Enter your authenticator code or a recovery code.'
-            : mode === 'register' ? 'Create an account to request business access.'
-              : 'Use your assigned email and password.'}</p>
+            ? t('auth.verifyHint')
+            : mode === 'register' ? t('auth.registerHint')
+              : t('auth.loginHint')}</p>
           {error && <div className="alert alert-danger" role="alert">{error}</div>}
-          {sessionExpired && mode === 'login' && !secondFactor && <div className="alert alert-warning" role="status">Your session expired. Please sign in again.</div>}
+          {sessionExpired && mode === 'login' && !secondFactor && <div className="alert alert-warning" role="status">{t('auth.expired')}</div>}
           {authNotice && mode === 'login' && <div className="alert alert-success" role="status">{authNotice}</div>}
           {secondFactor ? <>
             <label className="form-label" htmlFor="verification-code">
-              {usingRecovery ? 'Recovery code' : '6-digit authenticator code'}
+              {usingRecovery ? t('auth.recovery') : t('auth.code')}
             </label>
             <input className="form-control" id="verification-code" type={usingRecovery ? 'password' : 'text'}
               inputMode={usingRecovery ? 'text' : 'numeric'} autoComplete={usingRecovery ? 'off' : 'one-time-code'}
@@ -88,28 +91,28 @@ export default function AuthPage({ mode, onChange, onAuthenticated, sessionExpir
               onChange={event => { setVerificationCode(event.target.value); setError('') }} required autoFocus />
             <button type="button" className="btn btn-link btn-sm ps-0 mt-2"
               onClick={() => { setUsingRecovery(value => !value); setVerificationCode(''); setError('') }}>
-              {usingRecovery ? 'Use authenticator app instead' : 'Use a recovery code'}
+              {usingRecovery ? t('auth.useApp') : t('auth.useRecovery')}
             </button>
           </> : <>
-            <label className="form-label" htmlFor="email">Email address</label>
+            <label className="form-label" htmlFor="email">{t('auth.email')}</label>
             <input className="form-control" id="email" type="email" autoComplete="email" value={email}
               onChange={event => { setEmail(event.target.value); setError('') }} required autoFocus />
-            <label className="form-label mt-3" htmlFor="password">Password</label>
+            <label className="form-label mt-3" htmlFor="password">{t('auth.password')}</label>
             <input className="form-control" id="password" type="password"
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={8}
               value={password} onChange={event => { setPassword(event.target.value); setError('') }} required />
           </>}
           <button className="btn btn-primary w-100 mt-4" type="submit" disabled={busy}>
-            {busy ? 'Please wait…' : secondFactor ? 'Verify and sign in' : mode === 'login' ? 'Sign in' : 'Create account'} <ArrowRight size={16} />
+            {busy ? t('auth.wait') : secondFactor ? t('auth.verifySignIn') : mode === 'login' ? t('auth.signIn') : t('auth.create')} <ArrowRight size={16} />
           </button>
           {secondFactor && <button type="button" className="btn btn-link w-100 mt-2"
             onClick={() => { setSecondFactor(false); setUsingRecovery(false); setVerificationCode(''); setError('') }}>
-            Back to password sign in
+            {t('auth.back')}
           </button>}
           {!secondFactor && registrationEnabled && (
-            <p className="auth-switch">{mode === 'login' ? 'Need an account?' : 'Already have an account?'}{' '}
+            <p className="auth-switch">{mode === 'login' ? t('auth.needAccount') : t('auth.haveAccount')}{' '}
               <button type="button" onClick={() => { setError(''); onChange(mode === 'login' ? 'register' : 'login') }}>
-                {mode === 'login' ? 'Create account' : 'Sign in'}
+                {mode === 'login' ? t('auth.create') : t('auth.signIn')}
               </button>
             </p>
           )}

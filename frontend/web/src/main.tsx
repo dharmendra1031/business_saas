@@ -8,6 +8,7 @@ import './styles.business.css'
 import './styles.release.css'
 import './styles.pos.css'
 import App from './App'
+import { LocalizationProvider } from './Localization'
 import PlatformNoticeBanner from './PlatformNoticeBanner'
 import OwnerInviteAcceptance from './OwnerInviteAcceptance'
 import { ActionFeedbackProvider } from './ActionFeedback'
@@ -18,9 +19,11 @@ if (invitationToken) window.history.replaceState(null, '', window.location.pathn
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
+    <LocalizationProvider>
     <ActionFeedbackProvider>
       <PlatformNoticeBanner />
       {invitationToken ? <OwnerInviteAcceptance token={invitationToken} /> : <App />}
     </ActionFeedbackProvider>
+    </LocalizationProvider>
   </React.StrictMode>
 )
