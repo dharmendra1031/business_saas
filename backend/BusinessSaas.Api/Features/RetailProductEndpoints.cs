@@ -281,7 +281,8 @@ public static class RetailProductEndpoints
                     x.SalePrice)).ToList(),
              locationId.HasValue ? (db.RetailStockBalances.Where(balance =>
                  balance.BusinessId == businessId && balance.LocationId == locationId &&
-                 balance.ProductId == product.Id).Select(balance => (decimal?)balance.Quantity).FirstOrDefault() ?? 0m) : null, product.GlobalProductId);
+                 balance.ProductId == product.Id).Select(balance => (decimal?)balance.Quantity).FirstOrDefault() ?? 0m) : null,
+            product.GlobalProductId, product.ImageUrl);
 
     private static async Task<bool> ValidReferences(AppDbContext db, long businessId,
         long categoryId, long unitId, long? brandId, bool requireActive,
@@ -389,7 +390,8 @@ public static class RetailProductEndpoints
     private sealed record ProductItem(long Id, string Name, string Sku, string? Barcode,
         long CategoryId, string CategoryName, long UnitId, string UnitCode,
         decimal SalePrice, string TaxClassification, bool IsActive, decimal? ReorderLevel,
-        long? BrandId, string? BrandName, List<ConversionItem> Conversions, decimal? AvailableStock, long? GlobalProductId);
+        long? BrandId, string? BrandName, List<ConversionItem> Conversions, decimal? AvailableStock,
+        long? GlobalProductId, string? ImageUrl);
 
     private sealed record ConversionItem(long UnitId, decimal Factor, string? UnitCode, bool IsActive, decimal? SalePrice);
 }

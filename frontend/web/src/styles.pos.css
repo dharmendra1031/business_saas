@@ -69,6 +69,7 @@
 .pos-product-card:hover:not(:disabled) { transform: translateY(-2px); border-color: #a6a0ee;
   box-shadow: 0 7px 20px #1e30691b; }
 .pos-product-card:focus-visible { outline: 3px solid #7766df; outline-offset: 2px; }
+.pos-product-image { align-self: center; margin-top: .5rem; object-fit: contain; border-radius: .25rem; }
 .pos-product-card:disabled { opacity: 1; background: #f0f1f3; border-color: #aeb3bd; cursor: not-allowed; }
 .pos-product-in-cart { align-self: start; justify-self: start; border-radius: 4px;
   background: #5341c4; color: #fff; font-size: .64rem; font-weight: 750; padding: 4px 7px; }

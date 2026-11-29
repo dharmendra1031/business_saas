@@ -3,7 +3,7 @@ import { api, post } from './api'
 import { ActionButton } from './ActionFeedback'
 import { moneyCents } from './posMoney'
 
-interface Item { id: number; name: string; barcode: string | null; brand: string; packSize: string; unit: string; revision: number }
+interface Item { id: number; name: string; barcode: string | null; brand: string; packSize: string; unit: string; revision: number; imageUrl?: string | null }
 interface Page { items: Item[]; nextAfterId: number | null }
 export interface AdoptedProduct { id: number; name: string; sku: string; unitCode: string; isActive: boolean; conversions?: { unitId: number; factor: number; unitCode?: string; isActive?: boolean }[] }
 
@@ -71,6 +71,8 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
         {page.items.length === 0 && onPrivateProduct && <button type="button" className="btn btn-outline-secondary" onClick={onPrivateProduct}>Create private product</button>}
         {page.items.map(item => <button type="button" key={item.id} className="btn btn-outline-secondary text-start w-100 mb-2"
           disabled={busy} onClick={() => { setSelected(item); setPrice(''); setLinkExisting(false); setSavedId(null); setError('') }}>
+          {item.imageUrl && <img src={item.imageUrl} alt="" width={48} height={48} loading="lazy"
+            referrerPolicy="no-referrer" className="float-start me-2 object-fit-contain rounded border bg-white" />}
           <strong>{item.name}</strong><span className="d-block small">{[item.brand, item.packSize, item.unit, item.barcode].filter(Boolean).join(' · ')}</span>
         </button>)}
         {page.nextAfterId != null && <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy}

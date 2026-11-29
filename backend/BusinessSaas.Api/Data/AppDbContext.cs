@@ -299,6 +299,7 @@ public sealed class RetailProduct
     public string Name { get; set; } = "";
     public string Sku { get; set; } = "";
     public string? Barcode { get; set; }
+    public string? ImageUrl { get; set; }
     public decimal SalePrice { get; set; }
     public decimal? ReorderLevel { get; set; }
     public string TaxClassification { get; set; } = "";
@@ -884,6 +885,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
             entity.Property(x => x.NameKey).HasMaxLength(150).IsRequired();
             entity.Property(x => x.Barcode).HasMaxLength(14);
+            entity.Property(x => x.ImageUrl).HasMaxLength(2048);
             entity.Property(x => x.Brand).HasMaxLength(80).IsRequired();
             entity.Property(x => x.Category).HasMaxLength(80).IsRequired();
             entity.Property(x => x.PackSize).HasMaxLength(40).IsRequired();
@@ -905,6 +907,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.ReorderLevel).HasPrecision(18, 3);
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
             entity.Property(x => x.Sku).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.ImageUrl).HasMaxLength(2048);
             entity.Property(x => x.Barcode).HasMaxLength(64);
             entity.Property(x => x.SalePrice).HasPrecision(18, 2);
             entity.Property(x => x.TaxClassification).HasMaxLength(30).IsRequired();

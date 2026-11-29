@@ -6,6 +6,7 @@ interface Product {
   id: number
   name: string
   barcode: string | null
+  imageUrl?: string | null
   brand: string
   category: string
   packSize: string
@@ -14,7 +15,7 @@ interface Product {
   revision: number
 }
 interface ProductPage { items: Product[]; nextAfterId: number | null }
-type ProductForm = Omit<Product, 'id' | 'barcode' | 'revision'> & { barcode: string; expectedRevision?: number }
+type ProductForm = Omit<Product, 'id' | 'barcode' | 'revision' | 'imageUrl'> & { barcode: string; expectedRevision?: number }
 const empty: ProductForm = { name: '', barcode: '', brand: '', category: '', packSize: '', unit: 'PCS', isActive: true }
 const fields = [
   ['name', 'Product name', 150], ['barcode', 'Manufacturer barcode (optional)', 14],
@@ -130,7 +131,11 @@ export default function PlatformGlobalProducts() {
         {result && <><div className="table-responsive"><table className="table table-sm align-middle">
           <thead><tr><th>Product</th><th>Barcode</th><th>Brand</th><th>Pack / Unit</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>{result.items.map(product => <tr key={product.id}>
-            <td>{product.name}<small className="d-block">{product.category}</small></td>
+            <td>{product.imageUrl && <a href={product.imageUrl} target="_blank" rel="noreferrer"
+              aria-label={`Open photo of ${product.name}`} className="float-start me-2">
+              <img src={product.imageUrl} alt="" width={48} height={48} loading="lazy" referrerPolicy="no-referrer"
+                className="object-fit-contain rounded border bg-white" />
+            </a>}{product.name}<small className="d-block">{product.category}</small></td>
             <td>{product.barcode ?? '—'}</td><td>{product.brand || '—'}</td>
             <td>{[product.packSize, product.unit].filter(Boolean).join(' / ')}</td>
             <td>{product.isActive ? 'Active' : 'Inactive'}</td>

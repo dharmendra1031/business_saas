@@ -74,6 +74,7 @@ public static class GlobalProductEndpoints
                         x.IsActive && x.Code == global.Unit, ct))
                     return Results.Conflict(new { message = "Local code already exists. Review barcode and unit before linking." });
                 local.GlobalProductId = globalId;
+                local.ImageUrl ??= global.ImageUrl;
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
                 return Results.Ok(new { local.Id, local.IsActive, local.SalePrice });
@@ -116,6 +117,7 @@ public static class GlobalProductEndpoints
             var product = new RetailProduct
             {
                 BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
+                ImageUrl = global.ImageUrl,
                 Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category.Id,
                 BrandId = brand?.Id, SalePrice = request.SalePrice.Value
             };
@@ -236,7 +238,7 @@ public static class GlobalProductEndpoints
         if (term.Length > 0) query = query.Where(x => x.NameKey.StartsWith(term));
         if (afterId.HasValue) query = query.Where(x => x.Id > afterId.Value);
         var items = await query.OrderBy(x => x.Id).Take(21)
-            .Select(x => new { x.Id, x.Name, x.Barcode, x.Brand, x.Category, x.PackSize, x.Unit, x.IsActive, x.Revision })
+            .Select(x => new { x.Id, x.Name, x.Barcode, x.Brand, x.Category, x.PackSize, x.Unit, x.IsActive, x.Revision, x.ImageUrl })
             .ToListAsync(ct);
         var hasMore = items.Count > 20;
         if (hasMore) items.RemoveAt(20);

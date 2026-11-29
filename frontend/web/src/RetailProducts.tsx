@@ -13,6 +13,7 @@ interface Product {
   name: string
   sku: string
   barcode: string | null
+  imageUrl?: string | null
   categoryId: number
   categoryName: string
   brandId?: number | null
@@ -652,7 +653,11 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
                 <th scope="col" className="product-detail-column">Category / unit</th><th scope="col" className="text-end">Sale price</th>
                 <th scope="col" className="product-status-column">Status</th>{canOperate && <th scope="col" className="text-end">Action</th>}</tr></thead>
               <tbody>{products.map(item => <tr key={item.id}>
-                <td><strong>{item.name}</strong>
+                <td>{item.imageUrl && <a href={item.imageUrl} target="_blank" rel="noreferrer"
+                  aria-label={`Open photo of ${item.name}`} className="float-start me-2">
+                  <img src={item.imageUrl} alt="" width={48} height={48} loading="lazy" referrerPolicy="no-referrer"
+                    className="object-fit-contain rounded border bg-white" />
+                </a>}<strong>{item.name}</strong>
                   {item.brandName && <small className="product-secondary">{item.brandName}</small>}
                   <small className="product-mobile-meta">
                     <span>{item.sku}</span>

@@ -12,6 +12,7 @@ import { api, ApiResponseError, operationKey, post, SessionExpiredError, Uncerta
 interface SaleUnit { unitId: number; unitCode: string; factor: number; salePrice: number }
 interface Product {
   id: number; name: string; sku: string; barcode: string | null; salePrice: number; available: number;
+  imageUrl?: string | null
   unitCode?: string | null
   conversions?: SaleUnit[]
 }
@@ -877,6 +878,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               return <button key={item.id} type="button" className="pos-product-card" disabled={!canAdd}
                 aria-label={`Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
                 onClick={() => addProduct(item)}>
+                {item.imageUrl && <img className="pos-product-image" src={item.imageUrl} alt="" width={64} height={64}
+                  loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
                 <span className="pos-product-meta">
                   {inBasket > 0 && <span className="pos-product-in-cart">{inBasket} {basketLine?.unitId != null ? (item.unitCode ?? 'base units') + ' ' : ''}in cart</span>}
                   <strong>{item.name}</strong>

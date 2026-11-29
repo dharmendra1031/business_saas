@@ -1024,7 +1024,7 @@ public static class RetailCashSales
         long businessId, long locationId, IConfiguration config, CancellationToken cancellationToken)
     {
         var allowAlternates = config.GetValue<bool>("RetailSales:AlternateUnitsEnabled");
-        var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.SalePrice,
+        var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice,
                 UnitCode = db.RetailUnits.Where(unit =>
                     unit.Id == x.UnitId && unit.BusinessId == businessId)
                     .Select(unit => unit.Code).FirstOrDefault(),
@@ -1039,7 +1039,7 @@ public static class RetailCashSales
                             .Select(unit => unit.Code).FirstOrDefault() }).ToList()
             }).ToListAsync(cancellationToken);
         return products.Select(x => new {
-            x.Id, x.Name, x.Sku, x.Barcode, x.SalePrice, x.UnitCode, x.Available,
+            x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.UnitCode, x.Available,
             Conversions = x.Conversions.Select(unit => new { unit.UnitId, unit.Factor, unit.UnitCode,
                 SalePrice = SaleUnitPrice(x.SalePrice, unit.Factor, unit.SalePrice) })
                 .Where(unit => unit.SalePrice > 0 && unit.SalePrice <= 9999999999999999.99m)

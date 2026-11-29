@@ -6,6 +6,7 @@ public sealed class GlobalProduct
     public string Name { get; set; } = "";
     public string NameKey { get; set; } = "";
     public string? Barcode { get; set; }
+    public string? ImageUrl { get; set; }
     public string Brand { get; set; } = "";
     public string Category { get; set; } = "";
     public string PackSize { get; set; } = "";
