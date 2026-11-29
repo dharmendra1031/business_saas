@@ -412,7 +412,15 @@ try {
   await page.locator('#product-price').fill('12')
   await page.locator('#product-sku').fill('BROWSER-ACC-001')
   await page.locator('#product-barcode').fill('890000019876')
-  assert.equal(await page.getByRole('button', { name: 'Save product' }).isEnabled(), false)
+  // Provisioning supplies valid General and ITEM defaults; verify the actual selections
+  // rather than requiring an unnecessary manual choice before saving.
+  const defaultOptions = await get(prefix + '/products/options')
+  const defaultGroup = defaultOptions.categories.find(x => x.parentId == null && x.isActive && x.name === 'General')
+  const defaultUnit = defaultOptions.units.find(x => x.code === 'ITEM')
+  assert.ok(defaultGroup && defaultUnit, 'Provisioned classification defaults must exist')
+  assert.equal(await page.locator('#product-group').getAttribute('data-selected-id'), String(defaultGroup.id))
+  assert.equal(await page.locator('#product-unit').getAttribute('data-selected-id'), String(defaultUnit.id))
+  assert.equal(await page.getByRole('button', { name: 'Save product' }).isEnabled(), true)
   async function inlineMaster(label, name, endpoint, code) {
     await page.getByRole('button', { name: '+ Add ' + label, exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Add ' + label })
