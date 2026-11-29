@@ -18,7 +18,7 @@ public static class RetailStockEndpoints
         RetailStockTransfers.Map(group);
 
         group.MapGet("/locations/{locationId:long}", async (long businessId, long locationId,
-            string? search, int? page, bool? alertsOnly, ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken) =>
+            string? search, int? page, bool? alertsOnly, bool? openingOnly, ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken) =>
         {
             var denied = await CheckLocation(db, user, businessId, locationId, false, cancellationToken);
             if (denied is not null) return denied;
@@ -33,6 +33,9 @@ public static class RetailStockEndpoints
             if (term.Length > 0)
                 products = products.Where(x => x.Name.ToUpper().Contains(term) ||
                     x.Sku.Contains(term) || x.Barcode != null && x.Barcode.Contains(term));
+            if (openingOnly is true)
+                products = products.Where(product => product.IsActive && !db.RetailStockBalances.Any(balance =>
+                    balance.BusinessId == businessId && balance.LocationId == locationId && balance.ProductId == product.Id));
             if (alertsOnly is true)
                 products = products.Where(product => product.IsActive &&
                     product.ReorderLevel.HasValue &&
@@ -99,6 +102,7 @@ public static class RetailStockEndpoints
                             movement.SourceType,
                             movement.SourceId,
                             movement.Reason,
+                            movement.OpeningUnitCost,
                             movement.PostedAtUtc,
                             Actor = actor.Email
                         };
@@ -153,63 +157,95 @@ public static class RetailStockEndpoints
         });
 
         group.MapPost("/locations/{locationId:long}/opening", async (long businessId,
-            long locationId, OpeningStockRequest request, ClaimsPrincipal user, AppDbContext db) =>
+            long locationId, OpeningStockRequest request, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) =>
+            await PostOpening(db, user, businessId, locationId, [request], false, ct));
+
+        group.MapPost("/locations/{locationId:long}/opening/bulk", async (long businessId,
+            long locationId, BulkOpeningRequest request, ClaimsPrincipal user, AppDbContext db, CancellationToken ct) =>
+            await PostOpening(db, user, businessId, locationId, request.Items, true, ct));
+    }
+
+    private static decimal? OpeningValue(RetailStockMovement movement) => movement.OpeningUnitCost.HasValue
+        ? decimal.Round(movement.QuantityChange * movement.OpeningUnitCost.Value, 2, MidpointRounding.AwayFromZero) : null;
+
+    private static async Task<IResult> PostOpening(AppDbContext db, ClaimsPrincipal user, long businessId,
+        long locationId, OpeningStockRequest?[]? requests, bool bulk, CancellationToken ct)
+    {
+        var denied = await CheckLocation(db, user, businessId, locationId, true, ct);
+        if (denied is not null) return denied;
+        if (requests is null || requests.Length is < 1 or > 50 ||
+            requests.Any(x => x is null || x.ProductId <= 0 || x.Quantity is < 0 or > 9999999999.999m ||
+                decimal.Round(x.Quantity, 3) != x.Quantity ||
+                (bulk && x.OpeningUnitCost is null) ||
+                (x.OpeningUnitCost.HasValue && (x.OpeningUnitCost.Value is < 0 or > 9999999999.99m ||
+                    decimal.Round(x.OpeningUnitCost.Value, 2) != x.OpeningUnitCost.Value ||
+                    decimal.Round(x.Quantity * x.OpeningUnitCost.Value, 2, MidpointRounding.AwayFromZero) > 9999999999.99m))) ||
+            requests.Select(x => x!.ProductId).Distinct().Count() != requests.Length)
+            return Results.BadRequest(new { message = "Select 1–50 distinct products. Enter valid quantities and opening unit costs; maximum value per line is 9999999999.99." });
+
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        try
         {
-            var denied = await CheckLocation(db, user, businessId, locationId, true);
-            if (denied is not null) return denied;
-
-            if (request.ProductId <= 0 || request.Quantity is < 0 or > 9999999999.999m ||
-                decimal.Round(request.Quantity, 3) != request.Quantity)
-                return Results.BadRequest(new { message = "Quantity must be 0 or more, with at most 3 decimal places." });
-
-            await using var transaction = await db.Database.BeginTransactionAsync(
-                db.Database.IsSqlServer() ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable);
-            try
+            var rows = requests.Select(x => x!).OrderBy(x => x.ProductId).ToArray();
+            var ids = rows.Select(x => x.ProductId).ToArray();
+            var activeIds = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.IsActive && ids.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
+            var initialized = await db.RetailStockBalances.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && ids.Contains(x.ProductId)).Select(x => x.ProductId).ToListAsync(ct);
+            var previous = await db.RetailStockMovements.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && ids.Contains(x.ProductId) && x.SourceType == "Opening").ToDictionaryAsync(x => x.ProductId, ct);
+            var actor = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
+            var saved = new List<RetailStockMovement>(rows.Length);
+            var created = 0;
+            foreach (var row in rows)
             {
-                if (!await db.RetailProducts.AnyAsync(x =>
-                        x.BusinessId == businessId && x.Id == request.ProductId && x.IsActive))
-                    return Results.NotFound();
-
-                if (await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId &&
-                    x.LocationId == locationId && x.ProductId == request.ProductId))
-                    return Results.Conflict(new { message = "Stock already exists. Use a reviewed adjustment workflow." });
-
-                var actorUserId = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
-                var balance = new RetailStockBalance
+                if (!activeIds.Contains(row.ProductId)) return Results.NotFound();
+                if (initialized.Contains(row.ProductId) || previous.ContainsKey(row.ProductId))
                 {
-                    BusinessId = businessId, LocationId = locationId,
-                    ProductId = request.ProductId, Quantity = request.Quantity
-                };
+                    // A replay confirms the original opening, not the current stock balance.
+                    if (bulk && initialized.Contains(row.ProductId) && previous.TryGetValue(row.ProductId, out var existing) &&
+                        existing.QuantityChange == row.Quantity && existing.OpeningUnitCost == row.OpeningUnitCost)
+                    {
+                        saved.Add(existing);
+                        continue;
+                    }
+                    return Results.Conflict(new { productId = row.ProductId, message = "Stock already initialized. Review its history; no new rows in this batch were posted." });
+                }
+                db.RetailStockBalances.Add(new RetailStockBalance
+                {
+                    BusinessId = businessId, LocationId = locationId, ProductId = row.ProductId, Quantity = row.Quantity
+                });
                 var movement = new RetailStockMovement
                 {
-                    BusinessId = businessId, LocationId = locationId,
-                    ProductId = request.ProductId, ActorUserId = actorUserId,
-                    SourceType = "Opening", QuantityChange = request.Quantity,
-                    BalanceAfter = request.Quantity
+                    BusinessId = businessId, LocationId = locationId, ProductId = row.ProductId, ActorUserId = actor,
+                    SourceType = "Opening", QuantityChange = row.Quantity, BalanceAfter = row.Quantity, OpeningUnitCost = row.OpeningUnitCost
                 };
-
-                db.RetailStockBalances.Add(balance);
                 db.RetailStockMovements.Add(movement);
-                await db.SaveChangesAsync();
-                await transaction.CommitAsync();
-                return Results.Created(
-                    $"/api/businesses/{businessId}/stock/locations/{locationId}/movements?productId={request.ProductId}",
-                    new { movement.Id, movement.ProductId, movement.QuantityChange, movement.BalanceAfter });
+                saved.Add(movement);
+                created++;
             }
-            catch (DbUpdateException ex) when (RetailModule.IsDuplicateKey(ex) || ex.InnerException is DbException { ErrorCode: 19 })
-            {
-                return Results.Conflict(new { message = "Opening stock already posted." });
-            }
-            catch (Exception ex) when (StockPosting.IsSqlConflict(ex))
-            {
-                return Results.Conflict(new { message = "Product or stock is being updated. Refresh and retry." });
-            }
-        });
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            var items = saved.Select(m => new { m.Id, m.ProductId, m.QuantityChange, m.BalanceAfter,
+                m.OpeningUnitCost, openingValue = OpeningValue(m) }).ToArray();
+            if (bulk) return Results.Ok(new { items, created, retained = items.Length - created,
+                totalOpeningValue = items.Sum(x => x.openingValue) });
+            return Results.Created($"/api/businesses/{businessId}/stock/locations/{locationId}/movements?productId={items[0].ProductId}", items[0]);
+        }
+        catch (DbUpdateException ex) when (RetailModule.IsDuplicateKey(ex) || ex.InnerException is DbException { ErrorCode: 19 })
+        {
+            return Results.Conflict(new { message = "Opening stock already posted. Review and retry." });
+        }
+        catch (Exception ex) when (StockPosting.IsSqlConflict(ex))
+        {
+            return Results.Conflict(new { message = "Product or stock is being updated. Refresh and retry." });
+        }
     }
 
     internal static Task<IResult?> CheckLocation(AppDbContext db,
         ClaimsPrincipal user, long businessId, long locationId, bool write, CancellationToken cancellationToken = default) =>
         RetailMasterEndpoints.CheckAccess(db, user, businessId, write, cancellationToken, locationId);
 
-    private sealed record OpeningStockRequest(long ProductId, decimal Quantity);
+    private sealed record OpeningStockRequest(long ProductId, decimal Quantity, decimal? OpeningUnitCost = null);
+    private sealed record BulkOpeningRequest(OpeningStockRequest?[]? Items);
 }

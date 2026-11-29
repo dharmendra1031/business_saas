@@ -3,6 +3,7 @@ import { MasterLookup } from './LookupDialog'
 import { api, post, SessionExpiredError } from './api'
 import RetailStockAdjustments from './RetailStockAdjustments'
 import RetailStockTransfers from './RetailStockTransfers'
+import QuickOpeningStock from './QuickOpeningStock'
 import { Boxes, MapPin, Search } from 'lucide-react'
 
 interface Location {
@@ -37,6 +38,7 @@ interface StockMovement {
   unitCode?: string | null
   quantityChange: number
   balanceAfter: number
+  openingUnitCost?: number | null
   sourceType: string
   sourceId: number
   reason: string | null
@@ -124,6 +126,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const [opening, setOpening] = useState<StockItem | null>(null)
+  const [quickOpening, setQuickOpening] = useState(false)
   const [adjusting, setAdjusting] = useState<StockItem | null>(null)
   const [adjustmentsOpen, setAdjustmentsOpen] = useState(false)
   const [transfersOpen, setTransfersOpen] = useState(false)
@@ -146,6 +149,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
     setSearch('')
     setQuery('')
     setOpening(null)
+    setQuickOpening(false)
     setAdjusting(null)
     setAdjustmentsOpen(false)
     setHistoryProductId(null)
@@ -281,6 +285,10 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
           onClick={() => setReload(value => value + 1)}>Retry</button>
       </div>}
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
+      {quickOpening && canOperate && <QuickOpeningStock key={basePath} path={basePath}
+        locationName={locations.find(x => x.id === locationId)?.name ?? ''}
+        onClose={() => { setQuickOpening(false); setReload(v => v + 1) }}
+        onPosted={() => setReload(v => v + 1)}/>}
 
       {opening && canOperate && <form className="product-form" onSubmit={event => void postOpening(event)}>
         <h3>Opening stock — {opening.name}</h3>
@@ -306,7 +314,9 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       </form>}
 
       {!opening && !adjustmentsOpen && historyProductId === null && <>
-      <div className="d-flex justify-content-end px-3 mt-2"><button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => { setAdjusting(null); setAdjustmentsOpen(true) }}>Stock adjustments</button></div>
+      <div className="d-flex flex-wrap justify-content-end gap-2 px-3 mt-2">
+        {canOperate && <button type="button" className="btn btn-outline-primary btn-sm" onClick={() => setQuickOpening(true)}>Quick Opening Stock</button>}
+        <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => { setAdjusting(null); setAdjustmentsOpen(true) }}>Stock adjustments</button></div>
       <form className="masters-search business-stock-search" onSubmit={event => {
         event.preventDefault()
         setPage(1)
@@ -427,6 +437,9 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
                           ? `Source line #${entry.sourceId}` : `Source #${entry.sourceId}`}
                       </small>}
                       {entry.reason && <small className="product-secondary">{entry.reason}</small>}
+                      {entry.sourceType === 'Opening' && <small className="product-secondary">
+                        Opening unit cost: {entry.openingUnitCost == null ? 'Not recorded' : entry.openingUnitCost.toFixed(2)}
+                      </small>}
                     </td>
                     <td className="text-end">{entry.quantityChange.toFixed(3)}</td>
                     <td className="text-end">{entry.balanceAfter.toFixed(3)}</td>

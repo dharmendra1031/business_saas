@@ -944,6 +944,38 @@ try {
   console.log('PASS real 100-row CSV import with cross-chunk duplicate detection, elapsed ms=' + Math.round(performance.now() - importStart))
   await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.getByRole('button', { name: 'Quick Opening Stock', exact: true }).click()
+  const openingDialog = page.getByRole('dialog', { name: 'Quick opening stock' })
+  await openingDialog.getByLabel('Search uninitialized products').fill('Browser Bulk Product')
+  await openingDialog.getByRole('button', { name: 'Search', exact: true }).click()
+  await openingDialog.getByRole('checkbox', { name: 'Select opening Browser Bulk Product One', exact: true }).check()
+  await openingDialog.getByRole('checkbox', { name: 'Select opening Browser Bulk Product Two', exact: true }).check()
+  await openingDialog.getByLabel('quantity for Browser Bulk Product One', { exact: true }).fill('2.125')
+  await openingDialog.getByLabel('cost for Browser Bulk Product One', { exact: true }).fill('4.20')
+  await openingDialog.getByLabel('quantity for Browser Bulk Product Two', { exact: true }).fill('3')
+  await openingDialog.getByLabel('cost for Browser Bulk Product Two', { exact: true }).fill('10')
+  await openingDialog.getByText('Total opening value: 38.93', { exact: true }).waitFor()
+  const openingPosted = page.waitForResponse(r => r.url().endsWith('/opening/bulk') && r.request().method() === 'POST')
+  await openingDialog.getByRole('button', { name: 'Post opening batch', exact: true }).click()
+  const openingResponse = await openingPosted
+  assert.equal(openingResponse.status(), 200)
+  const openingResult = await openingResponse.json()
+  assert.equal(openingResult.created, 2)
+  assert.equal(openingResult.totalOpeningValue, 38.93)
+  const openingPath = new URL(openingResponse.url()).pathname.replace(/^\/api/, '').replace(/\/opening\/bulk$/, '')
+  for (const item of openingResult.items) {
+    const history = await get(openingPath + '/movements?productId=' + item.productId)
+    assert.equal(history.total, 1)
+    assert.equal(history.items[0].openingUnitCost, item.openingUnitCost)
+    assert.equal(history.items[0].quantityChange, item.quantityChange)
+    const reconciliation = await get(openingPath + '/reconciliation/' + item.productId)
+    assert.equal(reconciliation.status, 'Matched')
+  }
+  await openingDialog.getByText('2 posted; 0 previously posted; opening value 38.93.', { exact: true }).waitFor()
+  await openingDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  console.log('PASS real bulk opening stock, historical purchase cost and quantity reconciliation')
+
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })
   try {

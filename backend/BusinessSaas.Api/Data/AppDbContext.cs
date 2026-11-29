@@ -363,6 +363,7 @@ public sealed class RetailStockMovement
     public string? Reason { get; set; }
     public decimal QuantityChange { get; set; }
     public decimal BalanceAfter { get; set; }
+    public decimal? OpeningUnitCost { get; set; }
     public DateTime PostedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -1231,6 +1232,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.Reason).HasMaxLength(200);
             entity.Property(x => x.QuantityChange).HasPrecision(18, 3);
             entity.Property(x => x.BalanceAfter).HasPrecision(18, 3);
+            entity.Property(x => x.OpeningUnitCost).HasPrecision(18, 2);
             entity.HasIndex(x => new { x.BusinessId, x.LocationId, x.ProductId, x.Id });
             entity.HasIndex(x => new { x.BusinessId, x.LocationId, x.ProductId, x.SourceType })
                 .IsUnique().HasFilter("[SourceType] = 'Opening'");

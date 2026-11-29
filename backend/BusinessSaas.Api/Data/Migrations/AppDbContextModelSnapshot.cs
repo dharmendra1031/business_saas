@@ -1175,6 +1175,8 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasPrecision(18, 3)
                         .HasColumnType("decimal(18,3)");
 
+                    b.Property<decimal?>("OpeningUnitCost").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+
                     b.Property<DateTime>("PostedAtUtc").HasColumnType("datetime2");
 
                     b.Property<decimal>("QuantityChange")

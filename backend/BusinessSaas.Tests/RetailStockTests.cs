@@ -357,6 +357,40 @@ public sealed class RetailStockTests
         Assert.Equal(beforeTransfer - 1m, (await owner.GetFromJsonAsync<JsonElement>(path + "?search=stock-100")).GetProperty("items")[0].GetProperty("quantity").GetDecimal());
         Assert.Equal(1m, (await owner.GetFromJsonAsync<JsonElement>($"/api/businesses/{businessId}/stock/locations/{secondLocationId}?search=stock-100")).GetProperty("items")[0].GetProperty("quantity").GetDecimal());
 
+        var bulkProduct = await CreateId(owner, $"/api/businesses/{businessId}/products",
+            new { name = "ZZ Bulk opening test", sku = "STOCK-BULK", categoryId = category, unitId = unit, salePrice = 30m, taxClassification = "" });
+        var otherBulkProduct = await CreateId(owner, $"/api/businesses/{businessId}/products",
+            new { name = "ZZ Bulk opening second", sku = "STOCK-BULK-2", categoryId = category, unitId = unit, salePrice = 30m, taxClassification = "" });
+        var secondPath = $"/api/businesses/{businessId}/stock/locations/{secondLocationId}";
+        var bulkPath = secondPath + "/opening/bulk";
+        var bulkPayload = new { items = new[] {
+            new { productId = otherBulkProduct, quantity = 2.125m, openingUnitCost = 4.20m },
+            new { productId = bulkProduct, quantity = 3m, openingUnitCost = 10m }
+        }};
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, HttpMethod.Post, bulkPath, bulkPayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(other, HttpMethod.Post, bulkPath, bulkPayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(cashier, HttpMethod.Post, bulkPath, bulkPayload)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, HttpMethod.Post, bulkPath,
+            new { items = new[] { new { productId = bulkProduct, quantity = 1m, openingUnitCost = -1m } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, HttpMethod.Post, bulkPath,
+            new { items = new[] { new { productId = bulkProduct, quantity = 3m, openingUnitCost = 10m },
+                new { productId = foreignProduct, quantity = 1m, openingUnitCost = 1m } } })).StatusCode);
+        var uninitialized = await owner.GetFromJsonAsync<JsonElement>(secondPath + "?openingOnly=true&search=STOCK-BULK");
+        Assert.Equal(2, uninitialized.GetProperty("total").GetInt32());
+        var bulkPosted = await Send(owner, HttpMethod.Post, bulkPath, bulkPayload);
+        Assert.Equal(HttpStatusCode.OK, bulkPosted.StatusCode);
+        var bulkBody = await bulkPosted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, bulkBody.GetProperty("created").GetInt32());
+        Assert.Equal(38.93m, bulkBody.GetProperty("totalOpeningValue").GetDecimal());
+        var bulkReplay = await Send(owner, HttpMethod.Post, bulkPath, bulkPayload);
+        Assert.Equal(HttpStatusCode.OK, bulkReplay.StatusCode);
+        Assert.Equal(0, (await bulkReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("created").GetInt32());
+        var bulkHistory = await owner.GetFromJsonAsync<JsonElement>(secondPath + $"/movements?productId={bulkProduct}");
+        Assert.Equal(1, bulkHistory.GetProperty("total").GetInt32());
+        Assert.Equal(10m, bulkHistory.GetProperty("items")[0].GetProperty("openingUnitCost").GetDecimal());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, HttpMethod.Post, bulkPath,
+            new { items = new[] { new { productId = bulkProduct, quantity = 3m, openingUnitCost = 99m } } })).StatusCode);
+
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
