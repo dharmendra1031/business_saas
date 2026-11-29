@@ -9,6 +9,12 @@
 - Existing production defaults deliberately disable live payment and do not expose the development-only POS, cash-register and global catalogue routes. Do not set a live environment to Development as a workaround.
 - No merchant deployment, live payment, real backup restore, hardware acceptance, or full bilingual/responsive audit is certified by these runs.
 
+## 29 November 2026 — current acceptance update
+
+Baseline: [`1479a1c`](https://github.com/dharmendra1031/business_saas/commit/1479a1c0d59a5b34898fada4c82b234751985c84). [Financial Build](https://github.com/dharmendra1031/business_saas/actions/runs/46167509697) and [Auth QA](https://github.com/dharmendra1031/business_saas/actions/runs/46167509823) passed on `ae3e57b`; [backup/restore CI](https://github.com/dharmendra1031/business_saas/actions/runs/46166804525) passed on `7f3bdb2`. [Latest failing run](https://github.com/dharmendra1031/business_saas/actions/runs/46168069604) passed frontend/backend/Windows RDLC jobs and logged real HTTPS browser transfer, cashier billing/shortage closing, purchase receiving and unpaid-credit return/collection before the Manager assertion failed. The `ACC2` fixture omitted `IsPrimary=false` although the entity defaults to true. [`a35d6d8`](https://github.com/dharmendra1031/business_saas/commit/a35d6d89c57add962c6e275a32a053809f4e50a6) corrects the fixture and adds SQL role/location assertions without changing authorization or browser expectations; [new Build CI](https://github.com/dharmendra1031/business_saas/actions/runs/46235371896) is not yet certified green in this checkpoint. Arbitrary staff-to-location assignment remains pending.
+
+Earlier CI backup/restore evidence is for an isolated SQL database, not independent production/off-host restoration. Subsequent Manager purchase, master creation, refund and exchange browser scenarios are not certified by the failed run. The new test-only fix does not change production routes. **NO-GO remains**; no live merchant deployment or physical hardware acceptance has been demonstrated.
+
 ## Release blockers and required evidence
 
 | Priority | Blocker | Acceptance before release |

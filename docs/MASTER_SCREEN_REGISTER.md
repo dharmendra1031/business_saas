@@ -11,6 +11,20 @@ Source baseline: [`fff47ff`](https://github.com/dharmendra1031/business_saas/com
 
 Counts: {"Partial":89,"Pending":42,"Deferred":14}.
 
+## 29 November 2026 — targeted source / CI reconciliation
+
+Baseline: [`1479a1c`](https://github.com/dharmendra1031/business_saas/commit/1479a1c0d59a5b34898fada4c82b234751985c84). [Financial Build](https://github.com/dharmendra1031/business_saas/actions/runs/46167509697) and [Auth QA](https://github.com/dharmendra1031/business_saas/actions/runs/46167509823) passed on `ae3e57b`; [backup/restore CI](https://github.com/dharmendra1031/business_saas/actions/runs/46166804525) passed on `7f3bdb2`. [Latest failing run](https://github.com/dharmendra1031/business_saas/actions/runs/46168069604) passed frontend/backend/Windows RDLC jobs and logged real HTTPS browser transfer, cashier billing/shortage closing, purchase receiving and unpaid-credit return/collection before the Manager assertion failed. The `ACC2` fixture omitted `IsPrimary=false` although the entity defaults to true. [`a35d6d8`](https://github.com/dharmendra1031/business_saas/commit/a35d6d89c57add962c6e275a32a053809f4e50a6) corrects the fixture and adds SQL role/location assertions without changing authorization or browser expectations; [new Build CI](https://github.com/dharmendra1031/business_saas/actions/runs/46235371896) is not yet certified green in this checkpoint. Arbitrary staff-to-location assignment remains pending.
+
+Current row counts: {"Partial":95,"Pending":37,"Deferred":13}, Complete: 0. All rows were enumerated; only the following statuses were changed on specific implementation evidence. Other classifications carry forward, not individually re-certified. No item is Complete without all applicable acceptance evidence. Production and full visual/hardware/merchant acceptance remain pending.
+
+- BUS-26: PurchaseReturn.tsx / RetailPurchaseReturns.cs implement controlled receiving return, not every reversal policy.
+- BUS-34: RetailStockTransfers.tsx / RetailStockTransfers.cs; real dispatch and receipt logged PASS.
+- BUS-41: BusinessRegisterClosing.tsx / RetailCashRegister.cs; Owner session listing and expected cash summary exist.
+- BUS-42: Owner count/close with reason and shortage passed in isolated browser; approval policy and production sign-off pending.
+- BUS-47: Day Closing session list and variance implemented; consolidated report pending.
+- POS-14: CashRegisterOpening.tsx; real cashier opening logged PASS.
+
+
 ## Frontend-first design phase (owner update: 22 Nov 2026)
 
 The owner approved designing and visually accepting all released screens **before building their missing backend features**. The per-screen source of truth is still this stable 145-item register; the separate [Frontend-First Design & Visual QA Tracker](./FRONTEND_FIRST_DESIGN_TRACKER.md) tracks frontend-only visual implementation versus API-integrated readiness.
@@ -99,9 +113,10 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 
 | Current evidence status | Count |
 | --- | ---: |
-| Missing | 50 |
-| Partial | 81 |
-| Deferred | 14 |
+| Pending | 37 |
+| Partial | 95 |
+| Deferred | 13 |
+| Complete | 0 |
 
 ### A. Entry, authentication and cross-workspace navigation
 
@@ -208,7 +223,7 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 | BUS-23 | Purchases — goods receipt draft | Form | Partial | P1 | Receive against remaining quantities; reject over-receive. |
 | BUS-24 | Purchases — receipt review/post | State | Partial | P1 | Explicit post action updates stock exactly once, retry-safe. |
 | BUS-25 | Purchases — receiving history | Tab | Partial | P1 | Real posted/pending receipts and outstanding balance. |
-| BUS-26 | Purchases — reversal / correction | Form | Pending | P2 | Compensating transaction with actor/reason; no silent stock overwrite. |
+| BUS-26 | Purchases — reversal / correction | Form | Partial | P2 | Compensating transaction with actor/reason; no silent stock overwrite. **29 Nov checkpoint:** PurchaseReturn.tsx / RetailPurchaseReturns.cs implement controlled receiving return, not every reversal policy. |
 | BUS-27 | Inventory — stock by location | Page | Partial | P1 | Server-paged Alerts Only filter for the selected authorized location; product needs an explicit reorder threshold and initialized balance. Dashboard deep-link selects the first alert location and enables filter. Switching locations preserves filter, normal Inventory remains one-click accessible. Real hosted acceptance pending. |
 | BUS-28 | Inventory — stock movement ledger | Tab | Partial | P1 | Origin, actor, time and quantity delta; correct tenant/branch filter. |
 | BUS-29 | Inventory — opening stock | Form | Partial | P1 | Authorized one-time posting and duplicate prevention. |
@@ -216,20 +231,20 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 | BUS-31 | Inventory — approval queue | Tab | Partial | P1 | Location/role-specific approvals, no unauthorized posting. |
 | BUS-32 | Inventory — adjustment detail/history | Panel | Partial | P1 | Full before/after and posting outcome with audit. |
 | BUS-33 | Inventory — low stock / reorder | Page | Pending | P2 | Configured reorder points and real counts, no invented thresholds. |
-| BUS-34 | Inventory — branch transfer | Flow | Deferred | P3 | Optional V1: source issue, in-transit, destination receive and audit. |
+| BUS-34 | Inventory — branch transfer | Flow | Partial | P3 | Optional V1: source issue, in-transit, destination receive and audit. **29 Nov checkpoint:** RetailStockTransfers.tsx / RetailStockTransfers.cs; real dispatch and receipt logged PASS. |
 | BUS-35 | Sales — posted invoice list | Page | Partial | P1 |Owners can browse posted cash receipts by location and filter by receipt number and date in the business timezone. Backend and Chromium fixtures verified access and filtering. Hosted acceptance remains pending. **25 Nov audit:** BusinessPostedSales.tsx + RetailCashSales; cash/credit register; reconciliation and load test pending. |
 | BUS-36 | Sales — invoice detail / reprint | Page | Partial | P1 |Owner can open and print a committed receipt from the location-scoped sales list. Integration tests verified access boundaries, and Chromium verified receipt details, print and returning to the same filter. Hosted and printer acceptance remain pending. **25 Nov audit:** CashReceipt.tsx + cash/credit PDF endpoints; physical print pending. |
 | BUS-37 | Sales — return / refund list | Page | Partial | P1 |Search original sale and return status without over-refund. **25 Nov audit:** BusinessReturns.tsx + RetailCashSales.BusinessReturnRegister; return register browser regression. |
 | BUS-38 | Sales — return eligibility and lines | Form | Partial | P1 |Original quantities, already returned, reason and allowed amount; immutable history. **25 Nov audit:** RetailCashSales.EstimateReturn + CashReceipt.tsx; quantity and eligibility review. |
 | BUS-39 | Sales — return/refund confirmation | Modal | Partial | P1 |Role, stock reversal and settlement verification, idempotency. **25 Nov audit:** RetailCashSales.PostReturn + CashReceipt.tsx; refund recovery browser regression. |
 | BUS-40 | Sales — exchange | Flow | Partial | P2 |Linked return + new sale; difference explicit, no editing posted invoice. **25 Nov audit:** RetailCashSales exchange estimate exists; linked posting and UI not certified. |
-| BUS-41 | Cash Register — sessions and drawer summary | Page | Pending | P1 | Cashier/location sessions, posted movements and opening float. |
-| BUS-42 | Cash Register — variance approval | Modal | Pending | P1 | Counted vs expected, approval threshold, reason and immutable close. |
+| BUS-41 | Cash Register — sessions and drawer summary | Page | Partial | P1 | Cashier/location sessions, posted movements and opening float. **29 Nov checkpoint:** BusinessRegisterClosing.tsx / RetailCashRegister.cs; Owner session listing and expected cash summary exist. |
+| BUS-42 | Cash Register — variance approval | Modal | Partial | P1 | Counted vs expected, approval threshold, reason and immutable close. **29 Nov checkpoint:** Owner count/close with reason and shortage passed in isolated browser; approval policy and production sign-off pending. |
 | BUS-43 | Reports — reports hub | Page | Partial | P1 | Owner can open a daily cash sales report by business date and location. Inventory, purchasing and register reports remain pending. |
 | BUS-44 | Reports — daily sales | Page | Partial | P1 |Posted cash receipt count and total by currency. Backend and Chromium fixtures verified the cash report. Discounts, tax, refunds, other tenders and hosted acceptance remain pending. **25 Nov audit:** BusinessDailySales.tsx + daily-report endpoint; ledger reconciliation pending. |
 | BUS-45 | Reports — stock balances/movements | Page | Pending | P1 | Current balances from movement ledger, valuation only when approved. |
 | BUS-46 | Reports — purchase/receiving | Page | Pending | P2 | Ordered vs actually received and outstanding. |
-| BUS-47 | Reports — cash and register | Page | Pending | P2 | Tender, refunds and variance by authorized shift, no SaaS revenue leakage. |
+| BUS-47 | Reports — cash and register | Page | Partial | P2 | Tender, refunds and variance by authorized shift, no SaaS revenue leakage. **29 Nov checkpoint:** Day Closing session list and variance implemented; consolidated report pending. |
 | BUS-48 | Staff & Access — team list | Page | Partial | P1 | Business memberships and roles from server, not platform accounts. |
 | BUS-49 | Staff & Access — invite/add/revoke | Form | Partial | P1 | Verified identity/eligibility, audit, scoped role and safe revocation. |
 | BUS-50 | Staff & Access — location assignment | Form | Pending | P1 | Manager/cashier access only to assigned location(s). |
@@ -258,7 +273,7 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 | POS-11 | Find invoice / sale history | Page | Partial | P1 | POS supports receipt number lookup and paginated cash receipt history for the signed-in account and selected location. Chromium verified paging, opening a receipt and returning to the unchanged basket. Hosted acceptance remains pending. |
 | POS-12 | Held bills — list / resume / cancel | Page | Pending | P2 | Draft only; no stock posting/payment until later real completed sale. |
 | POS-13 | Return/refund lookup | Flow | Pending | P1 | Read eligibility against posted invoice; show actions only to permitted role. |
-| POS-14 | Cash Register — open shift | Modal | Pending | P1 | Authorized location, opening float and drawer rules; audit. |
+| POS-14 | Cash Register — open shift | Modal | Partial | P1 | Authorized location, opening float and drawer rules; audit. **29 Nov checkpoint:** CashRegisterOpening.tsx; real cashier opening logged PASS. |
 | POS-15 | Cash Register — shift summary | Page | Pending | P1 | Posted cash movements, expected vs counted, business date. |
 | POS-16 | Cash Register — close shift | Modal | Pending | P1 | Count, variance and approval, no silent cash mutation. |
 | POS-17 | Insufficient stock / changed price review | Modal | Partial | P0 | Server identifies the affected item for stale prices or insufficient stock. Checkout preserves the basket, clears cash entry, refreshes the catalog and blocks checkout until the flagged line is removed. Chromium fixtures verified checkout at the corrected price with a new request key and that an out-of-stock item cannot be re-added. Hosted acceptance remains pending. |

@@ -12,6 +12,25 @@ Source baseline: [`fff47ff`](https://github.com/dharmendra1031/business_saas/com
 
 Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 
+## 29 November 2026 — targeted source / CI reconciliation
+
+Baseline: [`1479a1c`](https://github.com/dharmendra1031/business_saas/commit/1479a1c0d59a5b34898fada4c82b234751985c84). [Financial Build](https://github.com/dharmendra1031/business_saas/actions/runs/46167509697) and [Auth QA](https://github.com/dharmendra1031/business_saas/actions/runs/46167509823) passed on `ae3e57b`; [backup/restore CI](https://github.com/dharmendra1031/business_saas/actions/runs/46166804525) passed on `7f3bdb2`. [Latest failing run](https://github.com/dharmendra1031/business_saas/actions/runs/46168069604) passed frontend/backend/Windows RDLC jobs and logged real HTTPS browser transfer, cashier billing/shortage closing, purchase receiving and unpaid-credit return/collection before the Manager assertion failed. The `ACC2` fixture omitted `IsPrimary=false` although the entity defaults to true. [`a35d6d8`](https://github.com/dharmendra1031/business_saas/commit/a35d6d89c57add962c6e275a32a053809f4e50a6) corrects the fixture and adds SQL role/location assertions without changing authorization or browser expectations; [new Build CI](https://github.com/dharmendra1031/business_saas/actions/runs/46235371896) is not yet certified green in this checkpoint. Arbitrary staff-to-location assignment remains pending.
+
+Current row counts: {"Partial":112,"Pending":42,"Deferred":36}, Complete: 0. All rows were enumerated; only the following statuses were changed on specific implementation evidence. Other classifications carry forward, not individually re-certified. No item is Complete without all applicable acceptance evidence. Production and full visual/hardware/merchant acceptance remain pending.
+
+- BS-088: Transfer dispatch/receive verified in real HTTPS browser on failed run before later failure.
+- BS-090: SQL balance versus movements and browser transfer reconciliation evidence.
+- BS-098: RetailPurchaseReturns + PurchaseReturn UI; controlled return slice, full acceptance pending.
+- BS-099: RetailSupplierAccounts + SupplierAccount UI; receipt-level accounting, wider settlement policy pending.
+- BS-118: Real cashier shift opening passed before later CI failure.
+- BS-119: Real Owner closing with shortage passed before later CI failure.
+- BS-125: Supplier ledger and net outstanding UI exist; comprehensive report acceptance pending.
+- BS-126: BusinessRegisterClosing session/variance UI exists; complete report acceptance pending.
+- BS-129: Earlier financial reconciliation CI and actual browser credit and register checks; complete report reconciliation pending.
+- BS-130: Isolated real browser Owner/Cashier pilot evidence; merchant pilot pending.
+- BS-184: Earlier CI rehearsed SQL backup/restore; independent off-host/staging drill pending.
+
+
 ### Targeted task evidence (remaining acceptance pending)
 
 - BS-025: PlatformMfaSetup.tsx / AuthEndpoints.cs.
@@ -253,9 +272,9 @@ Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 | BS-085 | Prevent negative stock under concurrency | Insufficient stock तुरंत दिखे | Partial |
 | BS-086 | Add audited inventory corrections | Correction किसने किया दिखे | Partial |
 | BS-087 | Add low-stock thresholds and list | Low vs out-of-stock अलग हों | Partial |
-| BS-088 | Add optional location transfer only when needed | Source/destination clearly labeled हों | Pending |
+| BS-088 | Add optional location transfer only when needed | Source/destination clearly labeled हों | Partial |
 | BS-089 | Verify valuation policy and rounding | Cost vs retail price confuse न हों | Pending |
-| BS-090 | Test stock ledger reconciliation | Reports और stock screen totals मिलें | Pending |
+| BS-090 | Test stock ledger reconciliation | Reports और stock screen totals मिलें | Partial |
 
 ### J. Purchase & receiving — Retail V1
 
@@ -268,8 +287,8 @@ Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 | BS-095 | Block over-receiving | Exceeded quantity inline बताई जाए | Partial |
 | BS-096 | Post receiving to stock ledger | Posted receipt status unmistakable हो | Partial |
 | BS-097 | Add direct receiving only when authorized | Receiving type साफ लिखा हो | Pending |
-| BS-098 | Implement purchase return/reversal rules | Reversal purpose/amount visible हों | Pending |
-| BS-099 | Add supplier outstanding/payment view | Due vs paid स्पष्ट हो | Pending |
+| BS-098 | Implement purchase return/reversal rules | Reversal purpose/amount visible हों | Partial |
+| BS-099 | Add supplier outstanding/payment view | Due vs paid स्पष्ट हो | Partial |
 | BS-100 | Test concurrency and receipt isolation | Pending spinner duplicate post न करे | Partial |
 
 ### K. Retail POS & invoices — Retail V1
@@ -298,8 +317,8 @@ Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 | BS-115 | Implement refund policy and approvals | Cashier को permission reason दिखे | Partial |
 | BS-116 | Post stock/financial reversal entries | Original invoice immutable दिखे | Partial |
 | BS-117 | Build exchange as linked return and sale | Net payable/refund transparent हो | Partial |
-| BS-118 | Implement cash register open | Opening float का अर्थ स्पष्ट हो | Pending |
-| BS-119 | Implement drawer close/count/variance | Expected vs counted cash अलग हों | Pending |
+| BS-118 | Implement cash register open | Opening float का अर्थ स्पष्ट हो | Partial |
+| BS-119 | Implement drawer close/count/variance | Expected vs counted cash अलग हों | Partial |
 | BS-120 | Test refund retry/concurrency/reconciliation | Multiple taps duplicate refund न बनाएं | Partial |
 
 ### M. Retail reporting & daily operations — Retail V1
@@ -310,12 +329,12 @@ Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 | BS-122 | Build date-filtered daily sales report | Business date/timezone स्पष्ट हो | Partial |
 | BS-123 | Build purchase/receiving report | Ordered vs received totals अलग हों | Pending |
 | BS-124 | Build stock balance and movement report | Available vs on-hand समझ आए | Partial |
-| BS-125 | Build supplier outstanding report | Due amount और payment dates साफ हों | Pending |
-| BS-126 | Build cashier register variance report | Cash/card/variance अलग हों | Pending |
+| BS-125 | Build supplier outstanding report | Due amount और payment dates साफ हों | Partial |
+| BS-126 | Build cashier register variance report | Cash/card/variance अलग हों | Partial |
 | BS-127 | Implement CSV/export under tenant scope | Export में applied filters दिखें | Pending |
 | BS-128 | Add pagination and server-side totals | Page subtotal vs grand total अलग हों | Partial |
-| BS-129 | Test report arithmetic against ledger | UI और database totals reconcile हों | Pending |
-| BS-130 | Run Retail end-to-end owner/cashier pilot | Create→Receive→Sale→Return बिना confusion | Pending |
+| BS-129 | Test report arithmetic against ledger | UI और database totals reconcile हों | Partial |
+| BS-130 | Run Retail end-to-end owner/cashier pilot | Create→Receive→Sale→Return बिना confusion | Partial |
 
 ### N. Languages, RTL & accessibility — In working features
 
@@ -399,7 +418,7 @@ Counts: {"Partial":101,"Pending":53,"Deferred":36}.
 | BS-181 | Verify browser E2E critical workflows | Real click journey without dead ends | Partial |
 | BS-182 | Run role/tenant penetration regression | Access denied clear and no leakage | Partial |
 | BS-183 | Review secrets, packages and vulnerability alerts | No private debug details on screens | Partial |
-| BS-184 | Perform SQL backup and independent restore drill | Restored app screens behave correctly | Pending |
+| BS-184 | Perform SQL backup and independent restore drill | Restored app screens behave correctly | Partial |
 | BS-185 | Configure IIS/HTTPS/reverse proxy/deploy pipeline | Cold start shows useful load state | Pending |
 | BS-186 | Add production error metrics and monitoring | User errors never expose stack traces | Pending |
 | BS-187 | Load test target concurrent business workload | POS search and checkout remain responsive | Partial |
