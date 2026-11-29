@@ -113,8 +113,8 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 
 | Current evidence status | Count |
 | --- | ---: |
-| Pending | 37 |
-| Partial | 95 |
+| Pending | 36 |
+| Partial | 96 |
 | Deferred | 13 |
 | Complete | 0 |
 
@@ -252,7 +252,7 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 | BUS-52 | Subscription — approved payment / renewal | Flow | Partial | P1 | Real provider outcomes, secure checkout and verified reconciliation. |
 | BUS-53 | Business Settings — Invoice & Print options | Tab | Partial | P1 |Owner-only saved/revision-checked/audited 80mm/A4 paper choice, optional time/rate/tender/change/footer visibility, footer text; required invoice fields cannot hide. Static RDLC templates, typed XSD/dataset contract and tests added. Legal identity/address/tax snapshot, report renderer, true thermal printing and physical-printer acceptance NOT implemented. **25 Nov audit:** BusinessReceiptSettings.tsx and static RDLC PDF renderer; physical silent print/cutter pending. |
 | BUS-54 | Business Settings — Billing & Payments | Tab | Partial | P1 | Owner-only persisted Cash ON/OFF (revision-safe, audited), POS cash gate, blocked future credit release and read-only history are implemented with API/SQL tests. Owner can intentionally pause new cash checkout. Customer Credit/Udhar cannot be enabled before its invoice/receivable/collection workflow release. Card/UPI, tax, discount and refund policy remain unimplemented here; hosted acceptance pending. |
-| BUS-55 | Business Settings — language and preferences | Tab | Pending | P2 | Published locale pack, correct currency and RTL independent of language. |
+| BUS-55 | Business Settings — language and preferences | Tab | Partial | P2 | Published locale pack, correct currency and RTL independent of language. Built-in English/Hindi/Arabic browser selector and persisted browser locale; business/user server settings, published bundles and full RTL remain pending. |
 
 ### D. Cashier / POS — approved Ibdaa-inspired independent 61/39 layout
 
@@ -417,3 +417,10 @@ Status: Partial | Missing | Deferred | DONE
 | 10 | **FUT-01–FUT-12** | Deferred unless explicitly re-prioritized |
 
 **Rule:** This is a scope index and execution order, not a promise that each future Family is an independently approved feature. Keep every completed change on `development` and `main` untouched until formally released.
+
+
+## 29 November 2026 — language foundation verification
+
+[`54b9d7d`](https://github.com/dharmendra1031/business_saas/commit/54b9d7d6c55e5ac9f35bdc1b809aab664e8cbe8e) adds 53 stable built-in English, Hindi and Arabic keys, login/navigation selectors, browser-local preference and document direction. [Auth Browser QA 46237850218](https://github.com/dharmendra1031/business_saas/actions/runs/46237850218) passed login switching, reload persistence and direction checks. Frontend Build passed; complete Retail E2E remains blocked separately. Server-side preferences and language pack publication, complete UI translations, full RTL and localized RDLC are not yet verified. No item is certified Complete.
+
+Current row counts: {"Partial":96,"Pending":36,"Deferred":13}, Complete: 0. Changed to Partial: BUS-55.

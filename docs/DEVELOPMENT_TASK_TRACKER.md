@@ -340,11 +340,11 @@ Current row counts: {"Partial":112,"Pending":42,"Deferred":36}, Complete: 0. All
 
 | ID | Task / clear deliverable | Mandatory task-specific UI/UX check | Status |
 | --- | --- | --- | --- |
-| BS-131 | Prepare simple translation key convention | Hardcoded mixed-language labels न हों | Pending |
-| BS-132 | Add English fallback language pack | Missing key की जगह meaningful text | Pending |
-| BS-133 | Add Arabic translation and RTL direction | Forms/tables reading order natural हो | Pending |
-| BS-134 | Add language selection in UI | Current language visibly selected हो | Pending |
-| BS-135 | Persist business/user language preference | Refresh पर language न बदले | Pending |
+| BS-131 | Prepare simple translation key convention | Hardcoded mixed-language labels न हों | Partial |
+| BS-132 | Add English fallback language pack | Missing key की जगह meaningful text | Partial |
+| BS-133 | Add Arabic translation and RTL direction | Forms/tables reading order natural हो | Partial |
+| BS-134 | Add language selection in UI | Current language visibly selected हो | Partial |
+| BS-135 | Persist business/user language preference | Refresh पर language न बदले | Partial |
 | BS-136 | Build admin language file upload | Allowed file format साफ दिखे | Pending |
 | BS-137 | Validate placeholder/key consistency | Upload errors exact line/key बताएं | Pending |
 | BS-138 | Add preview and publish/rollback controls | Preview और live language अलग दिखें | Pending |
@@ -446,3 +446,10 @@ If any checkbox cannot be verified, keep `TODO` or `UX REVIEW PENDING`, not `DON
 **Release slice 5:** Enterprise branding/dedicated SQL (P), then Salon (Q), Repair (R); final cross-product production gates (S). Security, responsive UX and tests are continuous from task one.
 
 This is a checklist and sequencing contract. **190 tasks does not mean 190 new screens or 190 new DB tables.** Combine implementation into small coherent commits when useful but sign off each applicable acceptance/UX check separately.
+
+
+## 29 November 2026 — language foundation verification
+
+[`54b9d7d`](https://github.com/dharmendra1031/business_saas/commit/54b9d7d6c55e5ac9f35bdc1b809aab664e8cbe8e) adds 53 stable built-in English, Hindi and Arabic keys, login/navigation selectors, browser-local preference and document direction. [Auth Browser QA 46237850218](https://github.com/dharmendra1031/business_saas/actions/runs/46237850218) passed login switching, reload persistence and direction checks. Frontend Build passed; complete Retail E2E remains blocked separately. Server-side preferences and language pack publication, complete UI translations, full RTL and localized RDLC are not yet verified. No item is certified Complete.
+
+Current row counts: {"Partial":117,"Pending":37,"Deferred":36}, Complete: 0. Changed to Partial: BS-131, BS-132, BS-133, BS-134, BS-135.
