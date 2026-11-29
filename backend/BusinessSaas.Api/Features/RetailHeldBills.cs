@@ -18,9 +18,9 @@ internal static class RetailHeldBills
         group.MapGet("", List);
         group.MapPost("", Hold);
         group.MapPost("/{id:long}/resume", (long businessId, long id, ResolveRequest request, ClaimsPrincipal user,
-            AppDbContext db, CancellationToken ct) => Resolve(businessId, id, request, user, db, ct, "Resumed"));
+            AppDbContext db, IConfiguration config, CancellationToken ct) => Resolve(businessId, id, request, user, db, config, ct, "Resumed"));
         group.MapPost("/{id:long}/cancel", (long businessId, long id, ResolveRequest request, ClaimsPrincipal user,
-            AppDbContext db, CancellationToken ct) => Resolve(businessId, id, request, user, db, ct, "Cancelled"));
+            AppDbContext db, IConfiguration config, CancellationToken ct) => Resolve(businessId, id, request, user, db, config, ct, "Cancelled"));
     }
 
     private static IQueryable<RetailHeldBill> Own(AppDbContext db, long businessId, long actor, long locationId) =>
@@ -88,7 +88,7 @@ internal static class RetailHeldBills
     }
 
     private static async Task<IResult> Resolve(long businessId, long id, ResolveRequest request,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken ct, string status)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken ct, string status)
     {
         var key = request.RequestKey?.Trim() ?? "";
         if (key.Length is < 16 or > 80) return Results.BadRequest();
@@ -101,18 +101,34 @@ internal static class RetailHeldBills
             var bill = await Own(db, businessId, actor, request.LocationId).SingleOrDefaultAsync(x => x.Id == id, ct);
             if (bill is null) return Results.NotFound();
             if (bill.Status != "Held")
-                return bill.Status == status && bill.ResolutionKey == key ? Results.Ok(Confirmation(bill)) :
+                return bill.Status == status && bill.ResolutionKey == key ? Results.Ok(await Resolution(bill, db, config, ct)) :
                     Results.Conflict(new { message = "This held bill has already been resolved." });
             if (!await CanWrite(db, businessId, ct)) return Results.StatusCode(403);
+            // Build the response before committing so a failed read cannot consume a draft.
             bill.Status = status;
             bill.ResolutionKey = key;
             bill.ResolvedAtUtc = DateTime.UtcNow;
+            var response = await Resolution(bill, db, config, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
-            return Results.Ok(Confirmation(bill));
+            return Results.Ok(response);
         }
         catch (Exception error) when (StockPosting.IsSqlConflict(error))
         { return Results.Conflict(new { message = "Held bill is being updated. Retry the same request." }); }
+    }
+
+    private static async Task<object> Resolution(RetailHeldBill x, AppDbContext db, IConfiguration config, CancellationToken ct)
+    {
+        if (x.Status != "Resumed") return Confirmation(x);
+        var items = JsonSerializer.Deserialize<List<RetailCashSales.Item>>(x.ItemsJson, Json)!;
+        var ids = items.Select(item => item.ProductId).ToArray();
+        var products = await RetailCashSales.ReadCheckoutProducts(db, db.RetailProducts.AsNoTracking().Where(p =>
+            p.BusinessId == x.BusinessId && ids.Contains(p.Id) && p.IsActive && p.SalePrice > 0 && p.TaxClassification == ""),
+            x.BusinessId, x.LocationId, config, ct);
+        var customer = await db.RetailCustomers.AsNoTracking().Where(c => c.BusinessId == x.BusinessId && c.Id == x.CustomerId && c.IsActive)
+            .Select(c => new { c.Id, c.Name, c.Phone }).SingleOrDefaultAsync(ct);
+        return new { x.Id, x.LocationId, x.CustomerId, x.Status, x.Total, x.CreatedAtUtc, x.RequestKey,
+            x.ResolutionKey, items, products, customer };
     }
 
     private static object Confirmation(RetailHeldBill x) => new { x.Id, x.LocationId, x.CustomerId, x.Status,

@@ -990,6 +990,12 @@ public static class RetailCashSales
                     .OrderByDescending(x => x.Barcode == term || x.Sku == term ||
                         x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
                     .ThenBy(x => x.Name).ThenBy(x => x.Id).Take(30);
+        return Results.Ok(await ReadCheckoutProducts(db, matches, businessId, locationId, config, cancellationToken));
+    }
+
+    internal static async Task<object> ReadCheckoutProducts(AppDbContext db, IQueryable<RetailProduct> matches,
+        long businessId, long locationId, IConfiguration config, CancellationToken cancellationToken)
+    {
         var allowAlternates = config.GetValue<bool>("RetailSales:AlternateUnitsEnabled");
         var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.SalePrice,
                 UnitCode = db.RetailUnits.Where(unit =>
@@ -1005,12 +1011,12 @@ public static class RetailCashSales
                         UnitCode = db.RetailUnits.Where(unit => unit.Id == conversion.UnitId && unit.BusinessId == businessId)
                             .Select(unit => unit.Code).FirstOrDefault() }).ToList()
             }).ToListAsync(cancellationToken);
-        return Results.Ok(products.Select(x => new {
+        return products.Select(x => new {
             x.Id, x.Name, x.Sku, x.Barcode, x.SalePrice, x.UnitCode, x.Available,
             Conversions = x.Conversions.Select(unit => new { unit.UnitId, unit.Factor, unit.UnitCode,
                 SalePrice = SaleUnitPrice(x.SalePrice, unit.Factor, unit.SalePrice) })
                 .Where(unit => unit.SalePrice > 0 && unit.SalePrice <= 9999999999999999.99m)
-        }));
+        }).ToArray();
     }
 
     private static async Task<IResult> SearchCustomers(long businessId, long locationId, string? search,

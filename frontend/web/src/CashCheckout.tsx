@@ -22,6 +22,39 @@ interface Line { productId: number; name: string; quantity: number; expectedUnit
   conversions?: SaleUnit[] }
 interface SaleRequest { locationId: number; requestKey: string; tendered: number; lines: Line[]; customerId?: number | null; dueDate?: string }
 interface SaleCustomer { id: number; name: string; phone: string }
+interface HeldItem {
+  productId: number; quantity: number; expectedUnitPrice: number
+  unitId?: number | null; expectedFactor?: number | null; expectedBaseUnitCode?: string | null
+}
+interface HeldSummary { id: number; locationId: number; customerId: number | null; total: number; createdAtUtc: string; status: string }
+interface HeldResult extends HeldSummary {
+  requestKey: string; resolutionKey?: string; items: HeldItem[]; products?: Product[]; customer?: SaleCustomer | null
+}
+type HeldOperation =
+  | { kind: 'hold'; locationId: number; requestKey: string; customerId: number | null; items: HeldItem[] }
+  | { kind: 'resume' | 'cancel'; locationId: number; requestKey: string; id: number }
+interface HeldLocal {
+  operation?: HeldOperation
+  active?: { locationId: number; basket: Line[]; customer: SaleCustomer | null }
+}
+
+function readHeldLocal(key: string): HeldLocal {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return {}
+    const result = JSON.parse(raw) as HeldLocal
+    if (!result || typeof result !== 'object') throw new Error()
+    if (result.operation && (!['hold', 'resume', 'cancel'].includes(result.operation.kind) ||
+      !Number.isSafeInteger(result.operation.locationId) || result.operation.locationId <= 0 ||
+      !/^[a-f0-9]{32}$/.test(result.operation.requestKey))) throw new Error()
+    if (result.active && (!Array.isArray(result.active.basket) || result.active.basket.length > 100 ||
+      !Number.isSafeInteger(result.active.locationId) || result.active.basket.some(line =>
+        !Number.isSafeInteger(line.productId) || stockQuantity(line) === null ||
+        !Number.isFinite(moneyCents(line.expectedUnitPrice))))) throw new Error()
+    return result
+  } catch { return {} }
+}
+
 interface ReceiptHistory {
   items: Pick<Receipt, 'id' | 'total' | 'currencyCode' | 'postedAtUtc'>[]
   hasMore: boolean
@@ -93,6 +126,15 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const key = `cash-checkout:${userId}:${business.id}`
   const base = `/businesses/${business.id}/cash-sales`
   const [pending, setPending] = useState(() => restore(key))
+  const heldKey = 'held-bill:' + userId + ':' + business.id
+  const heldBase = '/businesses/' + business.id + '/held-bills'
+  const [heldInitial] = useState(() => readHeldLocal(heldKey))
+  const [heldOperation, setHeldOperation] = useState<HeldOperation | null>(heldInitial.operation ?? null)
+  const [resumedDraft, setResumedDraft] = useState(!!heldInitial.active && !pending)
+  const [heldOpen, setHeldOpen] = useState(false)
+  const [heldList, setHeldList] = useState<HeldSummary[] | null>(null)
+  const [heldError, setHeldError] = useState('')
+  const heldDialog = useRef<HTMLDialogElement>(null)
   const [registerRejected, setRegisterRejected] = useState(false)
   const [registerRefresh, setRegisterRefresh] = useState(0)
   const registerRequired = dashboard.cashRegisterRequired === true || registerRejected
@@ -103,9 +145,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [refresh, setRefresh] = useState(0)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [printNotice, setPrintNotice] = useState('')
-  const [locationId, setLocation] = useState(pending?.locationId ?? locations[0]?.id ?? 0)
+  const [locationId, setLocation] = useState(pending?.locationId ??
+    heldInitial.operation?.locationId ?? heldInitial.active?.locationId ?? locations[0]?.id ?? 0)
   const [customer, setCustomer] = useState<SaleCustomer | null>(() => pending?.customerId
-    ? { id: pending.customerId, name: `Customer #${pending.customerId}`, phone: '' } : null)
+    ? { id: pending.customerId, name: `Customer #${pending.customerId}`, phone: '' } : !pending ? heldInitial.active?.customer ?? null : null)
   const [customerOpen, setCustomerOpen] = useState(false)
   const [newCustomerOpen, setNewCustomerOpen] = useState(false)
   const [newCustomer, setNewCustomer] = useState({ name: '', phone: '', email: '' })
@@ -119,7 +162,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [customerSearch, setCustomerSearch] = useState('')
   const [customerResults, setCustomerResults] = useState<SaleCustomer[]>([])
   const [customerStatus, setCustomerStatus] = useState('')
-  const [basket, setBasket] = useState<Line[]>(pending?.lines ?? [])
+  const [basket, setBasket] = useState<Line[]>(pending?.lines ?? heldInitial.active?.basket ?? [])
   const [reviewProductId, setReviewProductId] = useState<number | null>(null)
   const [receiptNumber, setReceiptNumber] = useState('')
   const [historyPage, setHistoryPage] = useState(0)
@@ -148,6 +191,30 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const hasUnsupportedAmount = !Number.isSafeInteger(totalCents) || totalCents > maxExactCents
   const total = hasUnsupportedAmount ? NaN : totalCents / 100
   const hasZeroValueLine = lineAmounts.some(amount => amount === 0)
+
+  // Resumed baskets are not pending payment requests. Keep a tab-local recovery copy.
+  useEffect(() => {
+    if (!resumedDraft || heldOperation || pending || receipt) return
+    try { sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer } })) }
+    catch { setHeldError('Unable to save the resumed basket in this browser. Keep this tab open.') }
+  }, [resumedDraft, heldOperation, pending, receipt, heldKey, locationId, basket, customer])
+
+  useLayoutEffect(() => {
+    if (!heldOpen) return
+    const dialog = heldDialog.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [heldOpen])
+
+  useEffect(() => {
+    if (!heldOpen || heldOperation || busy) return
+    const controller = new AbortController()
+    setHeldList(null)
+    api<HeldSummary[]>(heldBase + '?locationId=' + locationId, { signal: controller.signal })
+      .then(rows => { if (!controller.signal.aborted) setHeldList(rows) })
+      .catch(cause => { if (!controller.signal.aborted) setHeldError(cause instanceof Error ? cause.message : 'Unable to load held bills.') })
+    return () => controller.abort()
+  }, [heldOpen, heldOperation, busy, heldBase, locationId])
 
   // Confirmation applies to the currently selected customer, basket and location.
   useEffect(() => { setCreditConfirmed(false) }, [basket, customer, locationId])
@@ -220,7 +287,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
 
   useEffect(() => {
     if (!dashboard.canOperate || !saleAvailable || busy || scanBusy || pending ||
-      receipt || showPayment || clearArmed || exitArmed) return
+      receipt || showPayment || clearArmed || exitArmed || heldOperation) return
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.repeat || event.isComposing ||
         event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
@@ -250,7 +317,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [dashboard.canOperate, saleAvailable, busy, scanBusy, pending, receipt,
-    showPayment, clearArmed, exitArmed, historyPage, customerOpen, productOpen, newCustomerOpen])
+    showPayment, clearArmed, exitArmed, historyPage, customerOpen, productOpen, newCustomerOpen, heldOperation])
 
   useLayoutEffect(() => {
     if (!newCustomerOpen) return
@@ -293,6 +360,78 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       customerWrite.current = false
       setCustomerSaving(false)
     }
+  }
+
+  function forgetResumedDraft() {
+    if (resumedDraft) {
+      sessionStorage.removeItem(heldKey)
+      setResumedDraft(false)
+    }
+  }
+
+  async function executeHeld(operation: HeldOperation) {
+    if (lock.current || scanLock.current || pending || receipt || !dashboard.canOperate ||
+      !locations.some(x => x.id === operation.locationId)) return
+    lock.current = true
+    setBusy(true); setHeldError('')
+    try {
+      // Save the original key before sending a mutation. A reload can retry that same operation.
+      const active = resumedDraft ? { locationId, basket, customer } : undefined
+      sessionStorage.setItem(heldKey, JSON.stringify({ operation, active }))
+      setHeldOperation(operation)
+      const path = operation.kind === 'hold' ? heldBase : heldBase + '/' + operation.id + '/' + operation.kind
+      const result = await post<HeldResult>(path, operation)
+      const status = operation.kind === 'hold' ? 'Held' : operation.kind === 'resume' ? 'Resumed' : 'Cancelled'
+      if (!Number.isSafeInteger(result.id) || result.id <= 0 || result.locationId !== operation.locationId ||
+        result.status !== status || (operation.kind === 'hold' ? result.requestKey !== operation.requestKey :
+          result.id !== operation.id || result.resolutionKey !== operation.requestKey))
+        throw new Error('Held bill response could not be verified. Retry the same request.')
+      if (operation.kind === 'resume') {
+        if (!result.items?.length || !Array.isArray(result.products)) throw new Error('Resume response is incomplete.')
+        const lines: Line[] = result.items.map(item => {
+          const p = result.products!.find(x => x.id === item.productId)
+          const unit = p?.conversions?.find(x => x.unitId === item.unitId)
+          return { productId: item.productId, name: p?.name ?? 'Product #' + item.productId,
+            quantity: item.quantity, expectedUnitPrice: item.expectedUnitPrice,
+            expectedFactor: item.expectedFactor ?? undefined, unitId: item.unitId ?? undefined,
+            expectedBaseUnitCode: item.expectedBaseUnitCode, unitCode: unit?.unitCode ?? p?.unitCode,
+            baseUnitCode: p?.unitCode, basePrice: p?.salePrice, available: p?.available ?? 0, conversions: p?.conversions }
+        })
+        const changed = lines.find(line => {
+          const product = result.products!.find(p => p.id === line.productId)
+          const unit = product?.conversions?.find(x => x.unitId === line.unitId)
+          return !product || (line.unitId != null && (!unit || unit.factor !== line.expectedFactor)) ||
+            (unit?.salePrice ?? product.salePrice) !== line.expectedUnitPrice ||
+            (line.expectedBaseUnitCode != null && product.unitCode !== line.expectedBaseUnitCode)
+        })
+        const selectedCustomer = result.customer ?? null
+        sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines, customer: selectedCustomer } }))
+        setResumedDraft(true); setBasket(lines); setLocation(result.locationId); setCustomer(selectedCustomer)
+        setReviewProductId(changed?.productId ?? null)
+        setHeldOpen(false)
+        setError(changed ? 'A held item has changed. Remove and select it again before billing.' :
+          result.customerId && !selectedCustomer ? 'Held customer is inactive. Select a customer before billing.' : '')
+      } else {
+        sessionStorage.removeItem(heldKey)
+        setResumedDraft(false)
+        if (operation.kind === 'hold') {
+          setBasket([]); setCustomer(null); setReviewProductId(null); setHeldOpen(false)
+        }
+      }
+      setHeldOperation(null)
+      setCash(''); setDueDate(''); setCreditConfirmed(false)
+      setClearArmed(false); setExitArmed(false); setSearch('')
+      setHint(operation.kind === 'hold' ? 'Bill held. Ready for a new sale.' : operation.kind === 'resume' ? 'Held bill resumed. Review the basket before checkout.' : 'Held bill cancelled.')
+    } catch (cause) {
+      setHeldError(cause instanceof Error ? cause.message : 'Unable to confirm held bill operation.')
+    } finally { lock.current = false; setBusy(false) }
+  }
+
+  function holdBasket() {
+    if (!basket.length || heldOperation || needsReview || !saleAvailable || !locationId) return
+    void executeHeld({ kind: 'hold', locationId, requestKey: operationKey(), customerId: customer?.id ?? null,
+      items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode }) =>
+        ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode })) })
   }
 
   function addProduct(item: Product, fromScan = false) {
@@ -439,7 +578,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   async function recordSale(openPrint = false) {
     const isCredit = pending ? !!pending.dueDate : method === 'Credit'
     const receivedCents = moneyCents(cash)
-    if (lock.current || scanLock.current || !dashboard.canOperate || needsReview ||
+    if (lock.current || scanLock.current || !dashboard.canOperate || heldOperation || needsReview ||
       (!pending && (isCredit ? !creditAvailable : !cashAvailable)) ||
       (pending && lookupState !== 'missing')) return
     if (!pending && (!locationId || !basket.length || basket.some(line =>
@@ -475,7 +614,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     }
     let posted: Receipt
     try {
-      if (isCredit) sessionStorage.setItem(key, JSON.stringify(request))
+      if (isCredit || resumedDraft) sessionStorage.setItem(key, JSON.stringify(request))
       else try { sessionStorage.setItem(key, JSON.stringify(request)) } catch { /* Keep the request key in memory. */ }
       setPending(request)
       posted = await post<Receipt>(isCredit ? creditBase : base, request)
@@ -555,7 +694,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       : `/api${base}/receipts/${receipt.id}/pdf?locationId=${locationId}`} printNotice={printNotice}
     backLabel={pending ? 'New sale' : 'Back to checkout'} onBack={() => {
       if (pending) {
-        try { sessionStorage.removeItem(key) } catch { /* Storage may be unavailable. */ }
+        try { sessionStorage.removeItem(key); sessionStorage.removeItem(heldKey) } catch { /* Storage may be unavailable. */ }
+        setResumedDraft(false)
         setPending(null)
         setBasket([])
         setCustomer(null); setCustomerOpen(false); setCustomerSearch('')
@@ -577,21 +717,26 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         {!pending && dashboard.canOperate && saleAvailable && <span className="small text-dark">F2 Search · F4 Customer · F9 Checkout</span>}
         <span className="pos-mode"><Check size={15} /> {pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash'} checkout · {business.currencyCode}</span>
         <button type="button" className="btn btn-outline-secondary btn-sm pos-exit-button"
-          disabled={busy || scanBusy || !!pending} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
+          disabled={busy || scanBusy || !!pending || !!heldOperation} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
           <ArrowLeft size={15} /> Exit POS
         </button>
       </div>
     </header>
     {exitArmed && <div className="pos-exit-confirm" role="alert">
       <span>Unposted basket items will be discarded when you leave checkout.</span>
-      <button type="button" className="btn btn-outline-danger btn-sm" disabled={scanBusy} onClick={onExit}>Discard and exit</button>
+      <button type="button" className="btn btn-outline-danger btn-sm" disabled={scanBusy} onClick={() => { forgetResumedDraft(); onExit() }}>Discard and exit</button>
       <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => setExitArmed(false)}>Stay in POS</button>
     </div>}
     {error && !showPayment && <div role="alert" className="alert alert-danger">{error}</div>}
     {!cashAvailable && <div className="alert alert-warning" role="status">
       Cash checkout is disabled in Business Settings. {creditAvailable ? 'Credit checkout is available in the owner pilot.' : 'Existing receipts can still be reviewed.'}
     </div>}
-    {pending ? <section className="content-section pos-pending" aria-label="Pending sale recovery">
+    {!pending && heldError && <p role="alert" className="alert alert-danger">{heldError}</p>}
+    {!pending && heldOperation ? <section className="content-section" aria-label="Held bill recovery">
+      <h2>Recover held bill</h2>
+      <p>Retry the original draft operation. No payment or stock movement is involved.</p>
+      <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void executeHeld(heldOperation)}>Retry held bill operation</button>
+    </section> : pending ? <section className="content-section pos-pending" aria-label="Pending sale recovery">
       <div className="pos-panel-heading"><h2>Pending {pending.dueDate ? 'credit' : 'cash'} sale</h2><span>Reference held for safe retry</span></div>
       <ul>{pending.lines.map(line => <li key={line.productId}>{line.name} · {line.quantity}{line.unitCode ? ' ' + line.unitCode : ''} × {money(line.expectedUnitPrice)}</li>)}</ul>
       <p>Customer: {pending.customerId ? `#${pending.customerId}` : 'Walk-in'}</p>
@@ -736,13 +881,37 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           <h2>Current Sale</h2>
           <span className="pos-count-pill">{basket.length} {basket.length === 1 ? 'product' : 'products'}</span>
         </div>
+        <div className="d-flex flex-wrap gap-2 px-2 py-1">
+          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine}
+            onClick={holdBasket}>Hold bill</button>
+          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId || basket.length > 0}
+            onClick={() => { setHeldError(''); setHeldOpen(true) }}>Held bills</button>
+        </div>
+        {heldOpen && <dialog ref={heldDialog} className="entry-dialog" aria-label="Held bills"
+          onCancel={event => { event.preventDefault(); if (!busy && !heldOperation) setHeldOpen(false) }}>
+          <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
+            <h3 className="h5 mb-0">Held bills</h3>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || !!heldOperation} onClick={() => setHeldOpen(false)}>Close</button>
+          </div>
+          <p className="small">Drafts only — stock is not reserved. Review stock and price before payment.</p>
+          {heldError && <p role="alert" className="text-danger">{heldError}</p>}
+          {heldList === null ? <p role="status">Loading held bills…</p> : heldList.length === 0 ? <p>No held bills.</p> :
+            <div className="table-responsive"><table className="table table-sm"><thead><tr><th>Draft</th><th>Total</th><th>Action</th></tr></thead>
+              <tbody>{heldList.map(row => <tr key={row.id}><td>#{row.id}<small className="d-block">{row.createdAtUtc.slice(0, 10)}</small></td><td>{money(row.total)}</td>
+                <td><div className="d-flex flex-wrap gap-1">
+                  <button type="button" className="btn btn-outline-primary btn-sm" disabled={busy || !dashboard.canOperate || !saleAvailable}
+                    onClick={() => void executeHeld({ kind: 'resume', id: row.id, locationId, requestKey: operationKey() })}>Resume #{row.id}</button>
+                  <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || !dashboard.canOperate}
+                    onClick={() => { if (window.confirm('Cancel this held bill?')) void executeHeld({ kind: 'cancel', id: row.id, locationId, requestKey: operationKey() }) }}>Cancel #{row.id}</button>
+                </div></td></tr>)}</tbody></table></div>}
+        </dialog>}
         {basket.length > 0 && <div className="pos-basket-toolbar">
           {!clearArmed && <button type="button" className="pos-basket-clear"
             disabled={busy || scanBusy} onClick={() => setClearArmed(true)}><Trash2 size={15} /> Clear</button>}
           {clearArmed && <div className="pos-clear-confirm">
             <span>Clear this basket?</span>
             <button type="button" disabled={busy || scanBusy} onClick={() => {
-              setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductId(null); setClearArmed(false); setCash('')
+              forgetResumedDraft(); setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductId(null); setClearArmed(false); setCash('')
             }}>Yes, clear</button>
             <button type="button" onClick={() => setClearArmed(false)}>Cancel</button>
           </div>}
