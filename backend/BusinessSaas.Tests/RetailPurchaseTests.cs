@@ -60,6 +60,7 @@ public sealed class RetailPurchaseTests
                 new BusinessUser { BusinessId = businessId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = businessId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         var categoryId = await CreateId(owner, $"/api/businesses/{businessId}/categories",

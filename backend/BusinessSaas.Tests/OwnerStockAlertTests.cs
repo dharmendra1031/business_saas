@@ -56,6 +56,7 @@ public sealed class OwnerStockAlertTests
                 .Select(x => x.Id).SingleAsync();
             db.BusinessUsers.Add(new BusinessUser { BusinessId = id, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
             secondLocation = second.Id;
         }
 

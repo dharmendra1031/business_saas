@@ -567,7 +567,7 @@ export default function App() {
                   currencyCode={dashboard.business.currencyCode} locations={dashboard.locations}
                   roleCode={dashboard.roleCode} initialStockAlertLocationId={stockAlertLocationId} />}
               {retailPage === 'team' && dashboard.roleCode === 'Owner' &&
-                <TeamMembers businessId={dashboard.business.id} canOperate={dashboard.canOperate} cashSaleEnabled={!!dashboard.cashSaleEnabled} />}
+                <TeamMembers businessId={dashboard.business.id} canOperate={dashboard.canOperate} cashSaleEnabled={!!dashboard.cashSaleEnabled} locations={dashboard.locations} />}
               {(retailPage === 'sales' || retailPage === 'reports' || retailPage === 'settings') &&
                 dashboard.roleCode === 'Owner' && user && <BusinessPreview key={user.id + '-' + dashboard.business.id + '-' + retailPage}
                   module={retailPage} dashboard={dashboard} userId={user.id}

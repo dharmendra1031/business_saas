@@ -78,6 +78,7 @@ public sealed class RetailContactTests
                 new BusinessUser { BusinessId = businessId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = businessId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         Assert.Equal(HttpStatusCode.BadRequest,

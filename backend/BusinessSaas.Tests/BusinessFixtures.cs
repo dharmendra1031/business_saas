@@ -10,6 +10,18 @@ namespace BusinessSaas.Tests;
 
 internal static class BusinessFixtures
 {
+    // Fixtures that directly seed staff must also explicitly grant their intended branches.
+    internal static async Task AssignPrimaryStaffLocationsAsync(AppDbContext db)
+    {
+        var grants = await (from m in db.BusinessUsers
+                            join l in db.BusinessLocations on m.BusinessId equals l.BusinessId
+                            where (m.RoleCode == "Manager" || m.RoleCode == "Cashier") && l.IsPrimary &&
+                                !db.BusinessUserLocations.Any(g => g.BusinessUserId == m.Id && g.LocationId == l.Id)
+                            select new BusinessUserLocation { BusinessUserId = m.Id, LocationId = l.Id }).ToListAsync();
+        db.BusinessUserLocations.AddRange(grants);
+        await db.SaveChangesAsync();
+    }
+
     // Arrange existing tenant data for tests whose subject is outside provisioning.
     internal static async Task<long> SeedAsync(IServiceProvider services, HttpClient owner,
         string name, string key, long businessTypeId = 1)

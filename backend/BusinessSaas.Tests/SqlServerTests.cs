@@ -614,6 +614,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 BusinessId = businessId, UserId = managerId, RoleCode = "Manager"
             });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         async Task<long> Created(string path, object body)
@@ -2044,6 +2045,23 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.OK, (await cashier.GetAsync(prefix + "/cash-sales/products?locationId=" + locationId)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(prefix + "/cash-sales/products?locationId=" + branchId)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(prefix + "/dashboard")).StatusCode);
+        var team = await owner.GetFromJsonAsync<JsonElement>(prefix + "/staff");
+        var managerUser = team.EnumerateArray().Single(x => x.GetProperty("roleCode").GetString() == "Manager").GetProperty("userId").GetInt64();
+        var cashierUser = team.EnumerateArray().Single(x => x.GetProperty("roleCode").GetString() == "Cashier").GetProperty("userId").GetInt64();
+        foreach (var (staffClient, staffId) in new[] { (manager, managerUser), (cashier, cashierUser) })
+        {
+            var assignmentPath = prefix + "/staff/" + staffId + "/locations";
+            var assignment = new { locationIds = new[] { branchId }, expectedLocationIds = new[] { locationId } };
+            Assert.Equal(HttpStatusCode.NotFound, (await Put(staffClient, assignmentPath, assignment)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Put(owner, assignmentPath, assignment)).StatusCode);
+            var branchDashboard = await staffClient.GetFromJsonAsync<JsonElement>(prefix + "/dashboard");
+            Assert.Equal(new[] { branchId }, branchDashboard.GetProperty("locations").EnumerateArray().Select(x => x.GetProperty("id").GetInt64()).ToArray());
+            Assert.Equal(HttpStatusCode.OK, (await staffClient.GetAsync(prefix + "/cash-sales/products?locationId=" + branchId)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await staffClient.GetAsync(prefix + "/cash-sales/products?locationId=" + locationId)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Put(owner, assignmentPath, new { locationIds = Array.Empty<long>(), expectedLocationIds = new[] { branchId } })).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await staffClient.GetAsync(prefix + "/cash-sales/products?locationId=" + branchId)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Put(owner, assignmentPath, new { locationIds = new[] { locationId }, expectedLocationIds = Array.Empty<long>() })).StatusCode);
+        }
         var transferPath = prefix + "/stock/transfers";
         var dispatched = await Post(owner, transferPath, new
         {
@@ -2667,6 +2685,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 db.BusinessUsers.Add(new BusinessUser { BusinessId = businessId, RoleCode = role,
                     UserId = await db.Users.Where(x => x.Email == email).Select(x => x.Id).SingleAsync() });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
         var path = $"/api/businesses/{businessId}/cash-register";
         var current = path + "/current?locationId=" + locationId;

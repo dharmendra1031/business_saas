@@ -61,6 +61,7 @@ public sealed class RetailMasterTests
                 new BusinessUser { BusinessId = firstId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = firstId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         var category = await Post(owner, categories, new { name = "Hardware" });

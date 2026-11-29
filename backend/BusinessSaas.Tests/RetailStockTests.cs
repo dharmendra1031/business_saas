@@ -84,6 +84,7 @@ public sealed class RetailStockTests
                 new BusinessUser { BusinessId = businessId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = businessId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
             secondLocationId = second.Id;
         }
 

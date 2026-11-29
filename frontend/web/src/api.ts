@@ -34,6 +34,7 @@ export interface StaffMember {
   userId: number
   email: string
   roleCode: 'Owner' | 'Manager' | 'Cashier'
+  locationIds: number[]
 }
 
 export interface RetailDashboard {

@@ -100,6 +100,7 @@ public sealed class OwnerDashboardIntegrationTests
                     Tendered = 777m, PostedAtUtc = DateTime.UtcNow
                 });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
             todayId = today.Id;
         }
 
