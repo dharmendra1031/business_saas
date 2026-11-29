@@ -19,7 +19,11 @@ Earlier CI backup/restore evidence is for an isolated SQL database, not independ
 
 [Build 46239511152](https://github.com/dharmendra1031/business_saas/actions/runs/46239511152) passed all four jobs on `bcaaee6` including 10/10 SQL integration tests and the complete existing real HTTPS browser scenario: transfer, cashier/register, purchase/receiving, unpaid-credit return/collection, Manager role/location restrictions, supplier and product master creation/duplicate rejection, cash partial refund, linked exchange and register settlement, non-member access rejection. [Auth Browser QA 46239511149](https://github.com/dharmendra1031/business_saas/actions/runs/46239511149) passed on the same commit, including English/Hindi/Arabic login switching, browser preference persistence and document direction. This supersedes the earlier failed-run status, not the remaining release blockers. Full Retail translations, server-owned preferences/pack publishing, RTL and multilingual RDLC output remain incomplete.
 
-Additional purchase return and supplier financial document/ledger browser acceptance is added after this baseline; its new CI result is not yet certified here. This verifies only the existing per-receipt supplier workflow, not multi-receipt invoices or real external settlements. Release decision remains NO-GO.
+## 29 November 2026 — supplier financial acceptance
+
+[Build 46243777439](https://github.com/dharmendra1031/business_saas/actions/runs/46243777439) passed all four jobs on `3b26c5f`, including 10/10 SQL integration tests and the extended real HTTPS browser scenario. Purchase return reduced stock without rewriting the posted receipt or supplier balance; the separate supplier invoice INR 8, linked credit INR 2 and recorded external payment INR 6 reconciled to zero outstanding. Supplier ledger totals, unchanged POS drawer, and non-member rejection of known return/account/ledger paths passed. The previous cash refund/exchange and other integrated scenarios also passed. This is an isolated per-receipt financial workflow, not a real bank payment, supplier reversal, multi-receipt invoice or multi-invoice settlement. Production route gates, staging and remaining financial policies are not certified. No item is promoted to Complete solely from this scenario.
+
+Release decision remains NO-GO.
 
 ## Release blockers and required evidence
 

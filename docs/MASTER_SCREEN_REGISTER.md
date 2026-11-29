@@ -424,3 +424,9 @@ Status: Partial | Missing | Deferred | DONE
 [`54b9d7d`](https://github.com/dharmendra1031/business_saas/commit/54b9d7d6c55e5ac9f35bdc1b809aab664e8cbe8e) adds 53 stable built-in English, Hindi and Arabic keys, login/navigation selectors, browser-local preference and document direction. [Auth Browser QA 46237850218](https://github.com/dharmendra1031/business_saas/actions/runs/46237850218) passed login switching, reload persistence and direction checks. Frontend Build passed; complete Retail E2E remains blocked separately. Server-side preferences and language pack publication, complete UI translations, full RTL and localized RDLC are not yet verified. No item is certified Complete.
 
 Current row counts: {"Partial":96,"Pending":36,"Deferred":13}, Complete: 0. Changed to Partial: BUS-55.
+
+
+## 29 November 2026 — supplier financial acceptance
+
+[Build 46243777439](https://github.com/dharmendra1031/business_saas/actions/runs/46243777439) passed all four jobs on `3b26c5f`, including 10/10 SQL integration tests and the extended real HTTPS browser scenario. Purchase return reduced stock without rewriting the posted receipt or supplier balance; the separate supplier invoice INR 8, linked credit INR 2 and recorded external payment INR 6 reconciled to zero outstanding. Supplier ledger totals, unchanged POS drawer, and non-member rejection of known return/account/ledger paths passed. The previous cash refund/exchange and other integrated scenarios also passed. This is an isolated per-receipt financial workflow, not a real bank payment, supplier reversal, multi-receipt invoice or multi-invoice settlement. Production route gates, staging and remaining financial policies are not certified. No item is promoted to Complete solely from this scenario.
+BUS-26 and related supplier account/ledger screens retain Partial status. POS-12 Held Bills remains Pending. Draft status must be visibly distinct from posted and pending-payment status.
