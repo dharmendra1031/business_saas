@@ -406,7 +406,7 @@ try {
   assert.equal(suppliers.items[0].email, 'browser-supplier@example.test')
   await captureResponsive(page, 'supplier-master', page.getByRole('button', { name: 'Edit Browser Acceptance Supplier', exact: true }))
 
-  await page.locator('.app-sidebar .nav-entry').filter({ hasText: /^Products$/ }).click()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Products', exact: true }).click()
   await page.getByRole('button', { name: 'Add Product' }).click()
   await page.locator('#product-name').fill('Browser Acceptance Product')
   await page.locator('#product-price').fill('12')
