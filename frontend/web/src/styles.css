@@ -264,6 +264,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   padding: 16px; border: 1px solid #c6d5e8; border-left: 5px solid #154789;
   border-radius: 10px; background: #ffffff; color: #000000;
   box-shadow: 0 16px 38px #1025443d;
+  pointer-events: none;
 }
 .action-feedback--success { border-left-color: #14532d; }
 .action-feedback--error { border-left-color: #991b1b; }
@@ -276,6 +277,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .action-feedback-copy strong { color: #000000; font-size: .92rem; }
 .action-feedback-copy span { color: #202020; font-size: .84rem; }
 .action-feedback-dismiss {
+  pointer-events: auto;
   margin: -5px -5px 0 auto; border: 0; background: transparent; color: #232323;
   padding: 7px; border-radius: 6px; display: grid; place-items: center;
 }

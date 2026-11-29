@@ -6,6 +6,7 @@ type Phase = 'saving' | 'success' | 'error' | 'uncertain'
 interface Feedback { id: number; phase: Phase; message: string }
 
 interface FeedbackActions {
+  clearResolved(): void
   run<T>(savingMessage: string, successMessage: string | ((result: T) => string),
     action: () => Promise<T>): Promise<T>
 }
@@ -40,6 +41,12 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  // A new workspace must not inherit a completed CRUD notification.
+  // Keep saving and unknown-outcome messages visible until resolved or dismissed.
+  const clearResolved = useCallback(() => {
+    setFeedback(current => current?.phase === 'success' || current?.phase === 'error' ? null : current)
+  }, [])
+
   useEffect(() => {
     if (feedback?.phase !== 'success') return
     const id = feedback.id
@@ -49,7 +56,7 @@ export function ActionFeedbackProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timeout)
   }, [feedback])
 
-  return <Context.Provider value={{ run }}>
+  return <Context.Provider value={{ run, clearResolved }}>
     {children}
     {feedback && <div className={`action-feedback action-feedback--${feedback.phase}`}
       role={feedback.phase === 'error' || feedback.phase === 'uncertain' ? 'alert' : 'status'}

@@ -483,6 +483,7 @@ try {
   assert.equal(matching.total, 1)
   assert.equal(matching.items[0].id, newProduct.id)
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.locator('.action-feedback--error').waitFor({ state: 'visible' })
   console.log('PASS real browser supplier, classification hierarchy, unit, brand, product creation and duplicate rejection')
 
   // Cash sale, partial cash refund and exchange with a positive cash settlement.
@@ -491,6 +492,7 @@ try {
   assert.equal(beforeCashStock, 2.5)
   await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
   await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
+  await page.locator('.action-feedback--error').waitFor({ state: 'hidden' })
   await page.locator('#pos-location').click()
   await page.locator('#pos-location-search-option-' + source.id).click()
   await page.getByLabel('Search product or scan barcode').fill('SQL-PACK-TEST')

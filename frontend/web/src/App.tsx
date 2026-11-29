@@ -10,6 +10,7 @@ import PlatformAdmin, { type PlatformSection } from './PlatformAdmin'
 import PlatformMfaSetup from './PlatformMfaSetup'
 import AuthPage from './AuthPage'
 import { LanguageSelect, useLocalization } from './Localization'
+import { useActionFeedback } from './ActionFeedback'
 
 type Page = 'loading' | 'unavailable' | 'login' | 'register' | 'mfa-setup' | 'businesses' | 'retail' | 'platform'
 
@@ -21,6 +22,7 @@ function isRetailSection(value: RetailPage): value is RetailSection {
 
 export default function App() {
   const { t } = useLocalization()
+  const { clearResolved } = useActionFeedback()
   const [page, setPage] = useState<Page>('loading')
   const [user, setUser] = useState<User | null>(null)
   const [businesses, setBusinesses] = useState<Business[]>([])
@@ -255,6 +257,7 @@ export default function App() {
 
   // Keep sidebar transitions consistent; only the overview refreshes dashboard data.
   function navigateRetail(section: RetailPage) {
+    clearResolved()
     if (menuOpen) menuToggle.current?.focus()
     setMenuOpen(false)
     setApprovalList(false)
