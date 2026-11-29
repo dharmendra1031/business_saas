@@ -42,3 +42,8 @@ Release decision remains NO-GO.
 Use [Production database safety](PRODUCTION_DATABASE_SAFETY.md) for operational procedures. Keep test evidence linked to exact commits, and verify any newly added code separately. This checkpoint does not imply that all source files or all requirements have been audited.
 
 Do not change main, approved SRS or RDLC templates for this checkpoint.
+
+
+## 29 November 2026 — held bill acceptance
+
+[Build 46246442083](https://github.com/dharmendra1031/business_saas/actions/runs/46246442083) and [Auth Browser QA 46246442199](https://github.com/dharmendra1031/business_saas/actions/runs/46246442199) passed on `c97ac28`. The real HTTPS POS hold/resume scenario preserved stock/register, restored the basket and completed the existing cash sale/refund/exchange scenario. The separate SQL-backed API lifecycle passed cancellation, replay and location/tenant isolation. BS-109 and POS-12 are Partial; new browser cancellation/reload regression coverage is not yet verified. No production deployment or cross-device recovery is certified. Held bills are not reservations or payment requests. Payment choice/due date must be selected again. Release remains NO-GO.

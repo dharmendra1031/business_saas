@@ -303,7 +303,7 @@ Current row counts: {"Partial":112,"Pending":42,"Deferred":36}, Complete: 0. All
 | BS-106 | Implement Owner-gated Customer Credit/Udhar invoices and receivable ledger; card/external tender remains separately gated | Customer, limit, due date, outstanding, auditable collections और disabled-credit safety स्पष्ट हो; Card/UPI capability fake न हो | Partial |
 | BS-107 | Implement authorized Customer Credit collections and supported split tender after payment rules are approved | Customer outstanding, collected amount, remaining balance और duplicate-safe cash movement दिखे | Partial |
 | BS-108 | Post invoice idempotently | Double tap से दूसरा bill न बने | Partial |
-| BS-109 | Add hold/resume draft bills | Held vs posted visual distinction हो | Pending |
+| BS-109 | Add hold/resume draft bills | Held vs posted visual distinction हो | Partial |
 | BS-110 | Print/reprint receipts without reposting | Print fail पर sale safe और reprint available | Partial |
 
 ### L. Returns, refunds & cashier controls — Retail V1
@@ -459,3 +459,10 @@ Current row counts: {"Partial":117,"Pending":37,"Deferred":36}, Complete: 0. Cha
 
 [Build 46243777439](https://github.com/dharmendra1031/business_saas/actions/runs/46243777439) passed all four jobs on `3b26c5f`, including 10/10 SQL integration tests and the extended real HTTPS browser scenario. Purchase return reduced stock without rewriting the posted receipt or supplier balance; the separate supplier invoice INR 8, linked credit INR 2 and recorded external payment INR 6 reconciled to zero outstanding. Supplier ledger totals, unchanged POS drawer, and non-member rejection of known return/account/ledger paths passed. The previous cash refund/exchange and other integrated scenarios also passed. This is an isolated per-receipt financial workflow, not a real bank payment, supplier reversal, multi-receipt invoice or multi-invoice settlement. Production route gates, staging and remaining financial policies are not certified. No item is promoted to Complete solely from this scenario.
 BS-098, BS-099 and BS-125 remain Partial (wider policy/report acceptance pending). BS-109 Held Bills remains Pending; use an explicitly separate draft lifecycle, not the uncertain-payment recovery request. No stock, financial or invoice posting on hold/resume/cancel.
+
+
+## 29 November 2026 — held bill acceptance
+
+[Build 46246442083](https://github.com/dharmendra1031/business_saas/actions/runs/46246442083) and [Auth Browser QA 46246442199](https://github.com/dharmendra1031/business_saas/actions/runs/46246442199) passed on `c97ac28`. The real HTTPS POS hold/resume scenario preserved stock/register, restored the basket and completed the existing cash sale/refund/exchange scenario. The separate SQL-backed API lifecycle passed cancellation, replay and location/tenant isolation. BS-109 and POS-12 are Partial; new browser cancellation/reload regression coverage is not yet verified. No production deployment or cross-device recovery is certified. Held bills are not reservations or payment requests. Payment choice/due date must be selected again. Release remains NO-GO.
+
+Current row counts: {"Partial":118,"Pending":36,"Deferred":36}, Complete: 0.

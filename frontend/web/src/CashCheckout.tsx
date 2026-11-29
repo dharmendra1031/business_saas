@@ -35,7 +35,7 @@ type HeldOperation =
   | { kind: 'resume' | 'cancel'; locationId: number; requestKey: string; id: number }
 interface HeldLocal {
   operation?: HeldOperation
-  active?: { locationId: number; basket: Line[]; customer: SaleCustomer | null }
+  active?: { locationId: number; basket: Line[]; customer: SaleCustomer | null; reviewProductIds?: number[] }
 }
 
 function readHeldLocal(key: string): HeldLocal {
@@ -47,6 +47,7 @@ function readHeldLocal(key: string): HeldLocal {
     if (result.operation && (!['hold', 'resume', 'cancel'].includes(result.operation.kind) ||
       !Number.isSafeInteger(result.operation.locationId) || result.operation.locationId <= 0 ||
       !/^[a-f0-9]{32}$/.test(result.operation.requestKey))) throw new Error()
+    if (result.active?.reviewProductIds !== undefined && (!Array.isArray(result.active.reviewProductIds) || result.active.reviewProductIds.some(id => !Number.isSafeInteger(id) || id <= 0))) throw new Error()
     if (result.active && (!Array.isArray(result.active.basket) || result.active.basket.length > 100 ||
       !Number.isSafeInteger(result.active.locationId) || result.active.basket.some(line =>
         !Number.isSafeInteger(line.productId) || stockQuantity(line) === null ||
@@ -163,14 +164,14 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [customerResults, setCustomerResults] = useState<SaleCustomer[]>([])
   const [customerStatus, setCustomerStatus] = useState('')
   const [basket, setBasket] = useState<Line[]>(pending?.lines ?? heldInitial.active?.basket ?? [])
-  const [reviewProductId, setReviewProductId] = useState<number | null>(null)
+  const [reviewProductIds, setReviewProductIds] = useState<number[]>(heldInitial.active?.reviewProductIds ?? [])
   const [receiptNumber, setReceiptNumber] = useState('')
   const [historyPage, setHistoryPage] = useState(0)
   const [history, setHistory] = useState<ReceiptHistory | null>(null)
   const [historyError, setHistoryError] = useState(false)
   const [historyRetry, setHistoryRetry] = useState(0)
   const validReceiptNumber = /^\d{1,19}$/.test(receiptNumber.trim()) && /[1-9]/.test(receiptNumber)
-  const needsReview = basket.some(line => line.productId === reviewProductId)
+  const needsReview = basket.some(line => reviewProductIds.includes(line.productId))
   const [search, setSearch] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [productsLoading, setProductsLoading] = useState(false)
@@ -195,16 +196,16 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   // Resumed baskets are not pending payment requests. Keep a tab-local recovery copy.
   useEffect(() => {
     if (!resumedDraft || heldOperation || pending || receipt) return
-    try { sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer } })) }
+    try { sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds } })) }
     catch { setHeldError('Unable to save the resumed basket in this browser. Keep this tab open.') }
-  }, [resumedDraft, heldOperation, pending, receipt, heldKey, locationId, basket, customer])
+  }, [resumedDraft, heldOperation, pending, receipt, heldKey, locationId, basket, customer, reviewProductIds])
 
   useLayoutEffect(() => {
     if (!heldOpen) return
     const dialog = heldDialog.current
-    dialog?.showModal()
+    if (!heldOperation) dialog?.showModal()
     return () => dialog?.close()
-  }, [heldOpen])
+  }, [heldOpen, heldOperation])
 
   useEffect(() => {
     if (!heldOpen || heldOperation || busy) return
@@ -364,7 +365,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
 
   function forgetResumedDraft() {
     if (resumedDraft) {
-      sessionStorage.removeItem(heldKey)
+      try { sessionStorage.removeItem(heldKey) } catch { setHeldError('Unable to clear browser recovery data.') }
       setResumedDraft(false)
     }
   }
@@ -376,7 +377,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     setBusy(true); setHeldError('')
     try {
       // Save the original key before sending a mutation. A reload can retry that same operation.
-      const active = resumedDraft ? { locationId, basket, customer } : undefined
+      const active = (resumedDraft || operation.kind === 'hold') ? { locationId, basket, customer, reviewProductIds } : undefined
       sessionStorage.setItem(heldKey, JSON.stringify({ operation, active }))
       setHeldOperation(operation)
       const path = operation.kind === 'hold' ? heldBase : heldBase + '/' + operation.id + '/' + operation.kind
@@ -397,7 +398,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             expectedBaseUnitCode: item.expectedBaseUnitCode, unitCode: unit?.unitCode ?? p?.unitCode,
             baseUnitCode: p?.unitCode, basePrice: p?.salePrice, available: p?.available ?? 0, conversions: p?.conversions }
         })
-        const changed = lines.find(line => {
+        const changed = lines.filter(line => {
           const product = result.products!.find(p => p.id === line.productId)
           const unit = product?.conversions?.find(x => x.unitId === line.unitId)
           return !product || (line.unitId != null && (!unit || unit.factor !== line.expectedFactor)) ||
@@ -405,17 +406,18 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             (line.expectedBaseUnitCode != null && product.unitCode !== line.expectedBaseUnitCode)
         })
         const selectedCustomer = result.customer ?? null
-        sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines, customer: selectedCustomer } }))
+        sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines, customer: selectedCustomer, reviewProductIds: changed.map(line => line.productId) } }))
         setResumedDraft(true); setBasket(lines); setLocation(result.locationId); setCustomer(selectedCustomer)
-        setReviewProductId(changed?.productId ?? null)
+        setReviewProductIds(changed.map(line => line.productId))
         setHeldOpen(false)
-        setError(changed ? 'A held item has changed. Remove and select it again before billing.' :
+        setError(changed.length ? 'A held item has changed. Remove and select it again before billing.' :
           result.customerId && !selectedCustomer ? 'Held customer is inactive. Select a customer before billing.' : '')
       } else {
         sessionStorage.removeItem(heldKey)
         setResumedDraft(false)
+        setHeldOpen(false)
         if (operation.kind === 'hold') {
-          setBasket([]); setCustomer(null); setReviewProductId(null); setHeldOpen(false)
+          setBasket([]); setCustomer(null); setReviewProductIds([]); setHeldOpen(false)
         }
       }
       setHeldOperation(null)
@@ -423,6 +425,17 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       setClearArmed(false); setExitArmed(false); setSearch('')
       setHint(operation.kind === 'hold' ? 'Bill held. Ready for a new sale.' : operation.kind === 'resume' ? 'Held bill resumed. Review the basket before checkout.' : 'Held bill cancelled.')
     } catch (cause) {
+      // A definitive initial validation/access rejection is not an unknown outcome.
+      // A retry after lost confirmation keeps the original operation key.
+      if (!heldOperation && cause instanceof ApiResponseError && [400, 403, 404].includes(cause.status)) {
+        try {
+          if (operation.kind === 'hold' && basket.length) {
+            sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds } }))
+            setResumedDraft(true)
+          } else sessionStorage.removeItem(heldKey)
+          setHeldOperation(null); setHeldOpen(false)
+        } catch { /* Retain recovery state if local storage cannot be updated. */ }
+      }
       setHeldError(cause instanceof Error ? cause.message : 'Unable to confirm held bill operation.')
     } finally { lock.current = false; setBusy(false) }
   }
@@ -438,6 +451,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     if (!dashboard.canOperate || !saleAvailable || lock.current || busy || pending || receipt ||
       (scanLock.current && !fromScan)) return
     const existing = basket.find(line => line.productId === item.id)
+    if (existing && reviewProductIds.includes(existing.productId)) {
+      setError('Remove the changed item before selecting it again.')
+      return
+    }
     if (existing?.unitId != null) {
       setError('This product uses an alternate sale unit. Adjust its basket quantity or switch to the base unit before scanning again.')
       return
@@ -643,7 +660,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         setPending(null)
         if (editableRejection) {
           if (cause.code === 'CASH_SALE_BASKET_CHANGED') {
-            setReviewProductId(cause.productId ?? null)
+            setReviewProductIds(ids => cause.productId == null ? ids : [...new Set([...ids, cause.productId])])
             setProducts([])
             setSearch('')
           }
@@ -911,7 +928,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           {clearArmed && <div className="pos-clear-confirm">
             <span>Clear this basket?</span>
             <button type="button" disabled={busy || scanBusy} onClick={() => {
-              forgetResumedDraft(); setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductId(null); setClearArmed(false); setCash('')
+              forgetResumedDraft(); setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductIds([]); setClearArmed(false); setCash('')
             }}>Yes, clear</button>
             <button type="button" onClick={() => setClearArmed(false)}>Cancel</button>
           </div>}
@@ -976,12 +993,12 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           <li key={line.productId} className="pos-basket-line">
             <div className="pos-line-description">
               <strong>{line.name}</strong>
-              {line.productId === reviewProductId && <span className="text-danger">
+              {reviewProductIds.includes(line.productId) && <span className="text-danger">
                 Review required. Remove this item and select it again.
               </span>}
               <small>{money(line.expectedUnitPrice)} / {line.unitCode ?? 'unit'}</small>
               {!!line.conversions?.length && <select className="form-select form-select-sm"
-                aria-label={`Sale unit for ${line.name}`} disabled={busy || scanBusy || line.productId === reviewProductId}
+                aria-label={`Sale unit for ${line.name}`} disabled={busy || scanBusy || reviewProductIds.includes(line.productId)}
                 value={line.unitId ?? 0} onChange={event => changeUnit(line, Number(event.target.value))}>
                 <option value={0}>{line.baseUnitCode ?? 'Base unit'}</option>
                 {line.conversions.map(unit => <option key={unit.unitId} value={unit.unitId}>
@@ -1008,7 +1025,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             <button type="button" className="pos-remove-item" disabled={busy || scanBusy}
               aria-label={`Remove ${line.name}`} onClick={() => {
                 setBasket(previous => previous.filter(x => x.productId !== line.productId))
-                if (line.productId === reviewProductId) setReviewProductId(null)
+                setReviewProductIds(ids => ids.filter(id => id !== line.productId))
                 setCash('')
                 setClearArmed(false)
               }}><Trash2 size={16} /></button>

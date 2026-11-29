@@ -271,7 +271,7 @@ The mockup pictures display illustrative controls (Card, UPI, Split, Services, d
 | POS-09 | Sale complete / committed receipt | State | Partial | P0 | Chromium fixtures verified the receipt ID and that New Sale clears the original basket after normal posting and recovery. Hosted acceptance remains pending. |
 | POS-10 | Receipt print / reprint | Page | Partial | P1 | Chromium fixtures verified Print is only offered after a receipt is returned and repeated print invocations do not submit another sale. Physical printer and hosted acceptance remain pending. |
 | POS-11 | Find invoice / sale history | Page | Partial | P1 | POS supports receipt number lookup and paginated cash receipt history for the signed-in account and selected location. Chromium verified paging, opening a receipt and returning to the unchanged basket. Hosted acceptance remains pending. |
-| POS-12 | Held bills — list / resume / cancel | Page | Pending | P2 | Draft only; no stock posting/payment until later real completed sale. |
+| POS-12 | Held bills — list / resume / cancel | Page | Partial | P2 | Draft only; SQL lifecycle and real hold/resume checkout passed; cancellation/reload browser regression pending. |
 | POS-13 | Return/refund lookup | Flow | Pending | P1 | Read eligibility against posted invoice; show actions only to permitted role. |
 | POS-14 | Cash Register — open shift | Modal | Partial | P1 | Authorized location, opening float and drawer rules; audit. **29 Nov checkpoint:** CashRegisterOpening.tsx; real cashier opening logged PASS. |
 | POS-15 | Cash Register — shift summary | Page | Pending | P1 | Posted cash movements, expected vs counted, business date. |
@@ -430,3 +430,10 @@ Current row counts: {"Partial":96,"Pending":36,"Deferred":13}, Complete: 0. Chan
 
 [Build 46243777439](https://github.com/dharmendra1031/business_saas/actions/runs/46243777439) passed all four jobs on `3b26c5f`, including 10/10 SQL integration tests and the extended real HTTPS browser scenario. Purchase return reduced stock without rewriting the posted receipt or supplier balance; the separate supplier invoice INR 8, linked credit INR 2 and recorded external payment INR 6 reconciled to zero outstanding. Supplier ledger totals, unchanged POS drawer, and non-member rejection of known return/account/ledger paths passed. The previous cash refund/exchange and other integrated scenarios also passed. This is an isolated per-receipt financial workflow, not a real bank payment, supplier reversal, multi-receipt invoice or multi-invoice settlement. Production route gates, staging and remaining financial policies are not certified. No item is promoted to Complete solely from this scenario.
 BUS-26 and related supplier account/ledger screens retain Partial status. POS-12 Held Bills remains Pending. Draft status must be visibly distinct from posted and pending-payment status.
+
+
+## 29 November 2026 — held bill acceptance
+
+[Build 46246442083](https://github.com/dharmendra1031/business_saas/actions/runs/46246442083) and [Auth Browser QA 46246442199](https://github.com/dharmendra1031/business_saas/actions/runs/46246442199) passed on `c97ac28`. The real HTTPS POS hold/resume scenario preserved stock/register, restored the basket and completed the existing cash sale/refund/exchange scenario. The separate SQL-backed API lifecycle passed cancellation, replay and location/tenant isolation. BS-109 and POS-12 are Partial; new browser cancellation/reload regression coverage is not yet verified. No production deployment or cross-device recovery is certified. Held bills are not reservations or payment requests. Payment choice/due date must be selected again. Release remains NO-GO.
+
+Current row counts: {"Partial":97,"Pending":35,"Deferred":13}, Complete: 0.
