@@ -369,16 +369,17 @@
 .staff-status.is-active { background:#e8f4ec; color:#166534; }
 .staff-status.is-inactive { background:#edf0f3; color:#475569; }
 .staff-mobile-meta { display:none; }
-.staff-row-actions { display:grid; gap:6px; margin-top:7px; }
+.staff-row-actions { display:grid; gap:6px; margin-top:7px; max-width:180px; margin-inline-start:auto; }
 .staff-row-actions .btn { margin:0!important; white-space:normal; }
-@media(max-width:680px){
+@media(max-width:1024px){
 .owner-settings .business-preview-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .staff-workspace { padding:12px; }
 .staff-table .staff-desktop-meta { display:none; }
 .staff-mobile-meta { display:block; color:#475569; margin-top:4px; font-size:.72rem; overflow-wrap:anywhere; }
 .staff-table { table-layout:fixed; width:100%; }
-.staff-table th:first-child { width:45%; }
-.staff-table th:nth-child(3) { width:24%; }
+.staff-table th:first-child { width:47%; }
+.staff-table th:nth-child(3) { width:21%; }
+.staff-table td:first-child { overflow-wrap:anywhere; }
 .staff-table th,.staff-table td { padding:8px 4px; font-size:.78rem; vertical-align:top; }
 .staff-table .btn { font-size:.73rem; padding:6px; min-height:36px; }
 .staff-status { padding:3px 5px; overflow-wrap:anywhere; }

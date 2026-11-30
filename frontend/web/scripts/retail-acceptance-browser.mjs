@@ -941,9 +941,27 @@ try {
   await setupDialog.getByText('Invalid GTIN', { exact: false }).waitFor()
   await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
   assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '19.50')
-  const scanSave = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
-  await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
-  const scanResponse = await scanSave
+  await setupDialog.getByText('Selected products (2/5000)', { exact: true }).waitFor()
+  assert.equal(await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).inputValue(), '18')
+  const scanButton = setupDialog.getByRole('button', { name: 'Add selected products', exact: true })
+  try {
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('dialog[aria-label="Quick product setup"]')
+      const button = [...(dialog?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === 'Add selected products')
+      return button && !button.disabled
+    })
+    await scanButton.scrollIntoViewIfNeeded()
+  } catch (error) {
+    await page.screenshot({ path: fileURLToPath(new URL('barcode-save-not-ready.png', output)), fullPage: true })
+    throw error
+  }
+  const [scanResponse] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST'),
+    scanButton.click()
+  ]).catch(async error => {
+    await page.screenshot({ path: fileURLToPath(new URL('barcode-save-failure.png', output)), fullPage: true })
+    throw error
+  })
   assert.equal(scanResponse.status(), 200)
   assert.equal((await scanResponse.json()).created, 2)
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()

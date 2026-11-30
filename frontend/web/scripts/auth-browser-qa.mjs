@@ -2939,6 +2939,7 @@ try {
           await t.page.setViewportSize({ width, height: 820 })
           assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Staff workspace must fit viewport')
           await staffRow.getByRole('button', { name: 'Manage', exact: true }).waitFor()
+          if (width <= 1024) assert.equal(await t.page.locator('.staff-table .staff-desktop-meta:visible').count(), 0, 'Tablet staff layout must use compact columns')
           await t.screenshot('owner-staff-list-' + width)
           await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
           await staffRow.getByRole('button', { name: 'Reset password', exact: true }).waitFor()

@@ -8,6 +8,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   const { run } = useActionFeedback()
   const { t } = useLocalization()
   const [expandedId, setExpandedId] = useState<number | null>(null)
+  const roleLabel = (code: StaffMember['roleCode']) => t(code === 'Owner' ? 'staff.owner' : code === 'Manager' ? 'staff.manager' : 'staff.cashier')
   const [members, setMembers] = useState<StaffMember[]>([])
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -84,7 +85,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   async function changeStatus(member: StaffMember) {
     if (busy || !canOperate || member.roleCode === 'Owner') return
     const active = member.isActive !== false
-    if (!window.confirm(active ? 'Deactivate this account and sign out its sessions?' : 'Activate this account?')) return
+    if (!window.confirm(active ? t('staff.deactivateConfirm') : t('staff.activateConfirm'))) return
     setBusy(true)
     try {
       await run('Updating account status…', 'Account status updated.', () =>
@@ -144,7 +145,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   return (
     <section className="content-section staff-workspace" aria-labelledby="team-heading">
       <div className="staff-workspace-heading">
-        <h2 id="team-heading" className="mb-0">Team Access</h2>
+        <h2 id="team-heading" className="mb-0">{t('staff.title')}</h2>
         {canOperate && !adding && !editing && !resetting && <button type="button" className="btn btn-primary" disabled={busy || loading || loadFailed}
           onClick={() => { setEmail(''); setPassword(''); setPasswordConfirm(''); setRole('Manager'); setLocationIds(locations.length === 1 ? [locations[0].id] : []); setConfirmRemove(null); setAdding(true) }}><Plus size={17} aria-hidden="true" /> {t('staff.add')}</button>}
       </div>
@@ -152,9 +153,9 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
         {t('staff.intro')} {!cashSaleEnabled && t('staff.cashUnavailable')}
       </p>
       {error && <div className="alert alert-danger" role="alert">{error}</div>}
-      {!canOperate && <p role="status">Team access is read-only while the subscription is inactive.</p>}
+      {!canOperate && <p role="status">{t('staff.readOnly')}</p>}
       {canOperate && adding && <form onSubmit={event => void add(event)} className="product-form" aria-busy={busy}>
-        <h3>New team member</h3>
+        <h3>{t('staff.new')}</h3>
         <div className="form-grid">
         <div>
           <label className="form-label" htmlFor="staff-email">{t('staff.login')}</label>
@@ -163,23 +164,23 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
             placeholder="person@example.com" maxLength={256} required />
         </div>
         <div>
-          <label className="form-label" htmlFor="staff-password">Password</label>
+          <label className="form-label" htmlFor="staff-password">{t('staff.password')}</label>
           <input id="staff-password" type="password" className="form-control" autoComplete="new-password"
             minLength={12} maxLength={128} required disabled={busy} value={password}
             onChange={event => setPassword(event.target.value)} />
         </div>
         <div>
-          <label className="form-label" htmlFor="staff-password-confirm">Confirm password</label>
+          <label className="form-label" htmlFor="staff-password-confirm">{t('staff.confirmPassword')}</label>
           <input id="staff-password-confirm" type="password" className="form-control" autoComplete="new-password"
             minLength={12} maxLength={128} required disabled={busy} value={passwordConfirm}
             onChange={event => setPasswordConfirm(event.target.value)} />
         </div>
         <div>
-          <label className="form-label" htmlFor="staff-role">Access level</label>
+          <label className="form-label" htmlFor="staff-role">{t('staff.role')}</label>
           <select id="staff-role" className="form-select" value={role} disabled={busy}
             onChange={event => setRole(event.target.value as 'Manager' | 'Cashier')}>
-            <option value="Manager">Manager</option>
-            <option value="Cashier">Cashier</option>
+            <option value="Manager">{t('staff.manager')}</option>
+            <option value="Cashier">{t('staff.cashier')}</option>
           </select>
         </div>
         </div>
@@ -187,56 +188,56 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
         {passwordConfirm && password !== passwordConfirm && <p className="small text-danger" role="status">{t('staff.mismatch')}</p>}
         {branchChoices()}
         <div className="form-footer">
-          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => { setAdding(false); setPassword(''); setPasswordConfirm('') }}>Cancel</button>
-          <ActionButton busy={busy} disabled={!canOperate || loading || loadFailed || !locationIds.length || password.length < 12 || password !== passwordConfirm}>Save</ActionButton>
+          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => { setAdding(false); setPassword(''); setPasswordConfirm('') }}>{t('staff.cancel')}</button>
+          <ActionButton busy={busy} disabled={!canOperate || loading || loadFailed || !locationIds.length || password.length < 12 || password !== passwordConfirm}>{t('staff.save')}</ActionButton>
         </div>
       </form>}
 
       {resetting && <form className="product-form" onSubmit={event => void resetPassword(event)} aria-busy={busy}>
-        <h3>Reset password — {resetting.email}</h3>
-        <p>Existing sessions will be signed out. Share the new password privately.</p>
+        <h3>{t('staff.reset')} — {resetting.email}</h3>
+        <p>{t('staff.resetHint')}</p>
         <div className="form-grid">
-          <div><label className="form-label" htmlFor="reset-staff-password">New password</label>
+          <div><label className="form-label" htmlFor="reset-staff-password">{t('staff.newPassword')}</label>
             <input id="reset-staff-password" type="password" className="form-control" autoComplete="new-password" required
               minLength={12} maxLength={128} disabled={busy} value={password} onChange={e => setPassword(e.target.value)} /></div>
-          <div><label className="form-label" htmlFor="reset-staff-confirm">Confirm password</label>
+          <div><label className="form-label" htmlFor="reset-staff-confirm">{t('staff.confirmPassword')}</label>
             <input id="reset-staff-confirm" type="password" className="form-control" autoComplete="new-password" required
               minLength={12} maxLength={128} disabled={busy} value={passwordConfirm} onChange={e => setPasswordConfirm(e.target.value)} /></div>
-          <div><label className="form-label" htmlFor="reset-staff-reason">Reason</label>
+          <div><label className="form-label" htmlFor="reset-staff-reason">{t('staff.reason')}</label>
             <input id="reset-staff-reason" className="form-control" minLength={10} maxLength={200} required disabled={busy}
               value={reason} onChange={e => setReason(e.target.value)} /></div>
         </div>
         <div className="form-footer"><button type="button" className="btn btn-outline-secondary" disabled={busy}
-          onClick={() => { setResetting(null); setPassword(''); setPasswordConfirm(''); setReason('') }}>Cancel</button>
-          <ActionButton busy={busy} disabled={!canOperate || password.length < 12 || password !== passwordConfirm || reason.trim().length < 10}>Reset password</ActionButton>
+          onClick={() => { setResetting(null); setPassword(''); setPasswordConfirm(''); setReason('') }}>{t('staff.cancel')}</button>
+          <ActionButton busy={busy} disabled={!canOperate || password.length < 12 || password !== passwordConfirm || reason.trim().length < 10}>{t('staff.reset')}</ActionButton>
         </div>
       </form>}
 
       {editing && <form className="product-form" onSubmit={event => void saveLocations(event)} aria-busy={busy}>
-        <h3>Edit branch access — {editing.email}</h3>
+        <h3>{t('staff.editBranches')} — {editing.email}</h3>
         {branchChoices()}
-        <p className="small">Clearing every branch revokes operational branch access, not business membership.</p>
+        <p className="small">{t('staff.branchHint')}</p>
         <div className="form-footer">
-          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-          <ActionButton busy={busy} disabled={!canOperate}>Save</ActionButton>
+          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setEditing(null)}>{t('staff.cancel')}</button>
+          <ActionButton busy={busy} disabled={!canOperate}>{t('staff.save')}</ActionButton>
         </div>
       </form>}
-      {!adding && !editing && !resetting && (loading ? <p className="text-secondary" role="status">Loading team…</p>
+      {!adding && !editing && !resetting && (loading ? <p className="text-secondary" role="status">{t('staff.loading')}</p>
         : loadFailed ? <button type="button" className="btn btn-outline-secondary"
-            onClick={() => setReload(value => value + 1)}>Retry loading team</button>
-          : members.length === 0 ? <p className="text-secondary">No team members yet.</p>
+            onClick={() => setReload(value => value + 1)}>{t('staff.retry')}</button>
+          : members.length === 0 ? <p className="text-secondary">{t('staff.empty')}</p>
             : <div className="table-responsive">
             <table className="table table-sm align-middle mb-0 staff-table">
-              <thead><tr><th scope="col">Account</th><th scope="col" className="staff-desktop-meta">Role</th><th scope="col">Status</th><th scope="col" className="staff-desktop-meta">Branches</th><th scope="col" className="text-end">Action</th></tr></thead>
+              <thead><tr><th scope="col">{t('staff.account')}</th><th scope="col" className="staff-desktop-meta">{t('staff.roleColumn')}</th><th scope="col">{t('staff.status')}</th><th scope="col" className="staff-desktop-meta">{t('staff.branchColumn')}</th><th scope="col" className="text-end">{t('staff.action')}</th></tr></thead>
               <tbody>
                 {members.map(member => (
                   <tr key={member.userId}>
                     <td className="text-break"><strong>{member.email}</strong>
-                      <small className="staff-mobile-meta">{member.roleCode} · {member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</small>
+                      <small className="staff-mobile-meta">{roleLabel(member.roleCode)} · {member.roleCode === 'Owner' ? t('staff.allBranches') : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || t('staff.noBranches')}</small>
                     </td>
-                    <td className="staff-desktop-meta">{member.roleCode}</td>
+                    <td className="staff-desktop-meta">{roleLabel(member.roleCode)}</td>
                     <td><span className={'staff-status ' + (member.isActive === false ? 'is-inactive' : 'is-active')}>{member.isActive === false ? t('staff.inactive') : t('staff.active')}</span></td>
-                    <td className="staff-desktop-meta">{member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</td>
+                    <td className="staff-desktop-meta">{member.roleCode === 'Owner' ? t('staff.allBranches') : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || t('staff.noBranches')}</td>
                     <td className="text-end">
                       {member.roleCode !== 'Owner' && <button type="button" className="btn btn-outline-secondary btn-sm staff-manage"
                         disabled={!canOperate || busy} aria-expanded={expandedId === member.userId}
@@ -245,24 +246,24 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
                       </button>}
                       {member.roleCode !== 'Owner' && expandedId === member.userId && <div className="staff-row-actions">
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
-                          onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>Reset password</button>
+                          onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>{t('staff.reset')}</button>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
-                          onClick={() => void changeStatus(member)}>{member.isActive === false ? 'Activate' : 'Deactivate'}</button>
+                          onClick={() => void changeStatus(member)}>{member.isActive === false ? t('staff.activate') : t('staff.deactivate')}</button>
                       {confirmRemove !== member.userId && <button type="button" className="btn btn-outline-secondary btn-sm me-1"
                         disabled={!canOperate || busy} onClick={() => { setEditing(member); setLocationIds(member.locationIds ?? []); setConfirmRemove(null) }}
-                        aria-label={`Edit branches for ${member.email}`}>Branches</button>}
+                        aria-label={`Edit branches for ${member.email}`}>{t('staff.branchColumn')}</button>}
                       {(confirmRemove === member.userId
                         ? <span role="group" aria-label={`Confirm removal of ${member.email}`}
                           className="d-inline-flex align-items-center flex-wrap gap-2">
-                            <span className="small">Remove access?</span>
+                            <span className="small">{t('staff.removeConfirm')}</span>
                             <button type="button" className="btn btn-danger btn-sm" disabled={!canOperate || busy}
-                              onClick={() => void remove(member)}>Confirm</button>
+                              onClick={() => void remove(member)}>{t('staff.confirm')}</button>
                             <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy}
-                              onClick={() => setConfirmRemove(null)}>Cancel</button>
+                              onClick={() => setConfirmRemove(null)}>{t('staff.cancel')}</button>
                           </span>
                         : <button type="button" className="btn btn-outline-danger btn-sm"
                             disabled={!canOperate || busy} onClick={() => setConfirmRemove(member.userId)}
-                            aria-label={`Remove ${member.email}`}>Remove</button>)}
+                            aria-label={`Remove ${member.email}`}>{t('staff.remove')}</button>)}
                       </div>}
                     </td>
                   </tr>
