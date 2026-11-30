@@ -45,8 +45,8 @@ public sealed class RetailMasterTests
         await Register(manager, "retail-manager@example.test");
         await Register(cashier, "retail-cashier@example.test");
 
-        var firstId = await CreateBusiness(owner, "First Retail", "retail-first-20261112");
-        var secondId = await CreateBusiness(other, "Other Retail", "retail-other-20261112");
+        var firstId = await BusinessFixtures.SeedAsync(factory.Services, owner, "First Retail", "retail-first-20261112");
+        var secondId = await BusinessFixtures.SeedAsync(factory.Services, other, "Other Retail", "retail-other-20261112");
         var categories = $"/api/businesses/{firstId}/categories";
         var units = $"/api/businesses/{firstId}/units";
 
@@ -61,6 +61,7 @@ public sealed class RetailMasterTests
                 new BusinessUser { BusinessId = firstId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = firstId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         var category = await Post(owner, categories, new { name = "Hardware" });
@@ -117,8 +118,10 @@ public sealed class RetailMasterTests
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(1, await db.RetailCategories.CountAsync(x => x.BusinessId == firstId));
-            Assert.Equal(1, await db.RetailCategories.CountAsync(x => x.BusinessId == secondId));
+            Assert.Equal(2, await db.RetailCategories.CountAsync(x => x.BusinessId == firstId));
+            Assert.Equal(2, await db.RetailCategories.CountAsync(x => x.BusinessId == secondId));
+            Assert.Equal(1, await db.RetailUnits.CountAsync(x =>
+                x.BusinessId == firstId && x.Code == "ITEM"));
             var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
             subscription.TrialEndsAtUtc = DateTime.UtcNow.AddMinutes(-1);
             await db.SaveChangesAsync();
@@ -131,6 +134,52 @@ public sealed class RetailMasterTests
                 new { code = "EA", name = "Each", isActive = true })).StatusCode);
         Assert.Equal(HttpStatusCode.OK,
             (await owner.GetAsync(categories + "?page=1")).StatusCode);
+
+        // Another business type can exist without inheriting Retail data or APIs.
+        long salonTypeId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var salon = new BusinessType
+            {
+                Code = "SALON", Name = "Salon (test only)", IsSupported = true
+            };
+            db.BusinessTypes.Add(salon);
+            await db.SaveChangesAsync();
+            salonTypeId = salon.Id;
+        }
+
+        var salonId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "Second Business Type", "retail-boundary-salon-001", salonTypeId);
+
+        Assert.Equal(HttpStatusCode.OK,
+            (await owner.GetAsync($"/api/businesses/{salonId}/dashboard")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/categories")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/products")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/purchase-orders")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/suppliers")).StatusCode);
+        long salonLocationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            salonLocationId = await db.BusinessLocations.AsNoTracking()
+                .Where(x => x.BusinessId == salonId).Select(x => x.Id).SingleAsync();
+        }
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/stock/locations/{salonLocationId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await owner.GetAsync($"/api/businesses/{salonId}/stock/locations/{salonLocationId}/adjustments")).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailCategories.AnyAsync(x => x.BusinessId == salonId));
+            Assert.False(await db.RetailUnits.AnyAsync(x => x.BusinessId == salonId));
+            Assert.True(await db.RetailCategories.AnyAsync(x => x.BusinessId == secondId));
+        }
     }
 
     private static async Task Register(HttpClient client, string email)
@@ -141,18 +190,6 @@ public sealed class RetailMasterTests
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(client, "/api/auth/login",
                 new { email, password = "TestPassword123!" })).StatusCode);
-    }
-
-    private static async Task<long> CreateBusiness(HttpClient client, string name, string key)
-    {
-        var response = await Post(client, "/api/businesses", new
-        {
-            name, businessTypeId = 1, countryCode = "IN", currencyCode = "INR",
-            timeZoneId = "Asia/Kolkata", requestKey = key
-        });
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<JsonElement>())
-            .GetProperty("id").GetInt64();
     }
 
     private static Task<HttpResponseMessage> Post(HttpClient client, string url, object body) =>

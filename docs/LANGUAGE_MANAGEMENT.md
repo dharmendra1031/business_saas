@@ -1,6 +1,6 @@
 # Business SaaS — Multi-Language Management Specification
 
-**Status:** Agreed product direction; implementation not started  
+**Status:** Initial built-in frontend foundation; full runtime publication and localization acceptance pending  
 **Repository:** `dharmendra1031/business_saas` only  
 **Scope:** Platform Admin, Business Admin, POS/Operations, customer interfaces, reports, receipts and notifications  
 **Reference:** [Canonical Master SRS](./BUSINESS_SAAS_MASTER_SRS.md)
@@ -21,6 +21,8 @@ Initial candidate language packs: English (`en`), Arabic (`ar`), Hindi (`hi`), U
 - Each user may choose a preferred language. The currently selected business default applies when a user has no preference.
 - POS, Business Admin and Platform Admin may be switched at runtime; a full deployment is not required.
 - Do not infer locale, currency, timezone or subscription entitlements from one another.
+
+**29 November 2026 — approved Retail MVP initial languages:** English (`en`, default), Hindi (`hi`), Arabic (`ar`). Other languages remain candidates for future centrally published packs. The initial frontend foundation uses stable JSON keys, React context, browser-local selection, and document direction. It covers login and selected navigation; it is not the server-owned language management system, account/business preference persistence, complete translation, RTL verification, or localized RDLC output. Those requirements remain open as specified below.
 
 ## 2. Language Admin screens (SaaS Super Admin)
 

@@ -43,8 +43,8 @@ public sealed class RetailContactTests
         await Register(other, "suppliers-other@example.test");
         await Register(manager, "suppliers-manager@example.test");
         await Register(cashier, "suppliers-cashier@example.test");
-        var businessId = await CreateBusiness(owner, "Supplier Shop", "supplier-main-20261112");
-        var otherId = await CreateBusiness(other, "Another Supplier Shop", "supplier-other-20261112");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner, "Supplier Shop", "supplier-main-20261112");
+        var otherId = await BusinessFixtures.SeedAsync(factory.Services, other, "Another Supplier Shop", "supplier-other-20261112");
         // Retail APIs must reject a valid membership in a different business template.
         long salonTypeId;
         using (var scope = factory.Services.CreateScope())
@@ -55,15 +55,8 @@ public sealed class RetailContactTests
             await db.SaveChangesAsync();
             salonTypeId = salon.Id;
         }
-        var salonResponse = await Send(owner, HttpMethod.Post, "/api/businesses", new
-        {
-            name = "Separate Salon", businessTypeId = salonTypeId,
-            countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
-            requestKey = "separate-salon-20261112"
-        });
-        Assert.Equal(HttpStatusCode.Created, salonResponse.StatusCode);
-        var salonId = (await salonResponse.Content.ReadFromJsonAsync<JsonElement>())
-            .GetProperty("id").GetInt64();
+        var salonId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "Separate Salon", "separate-salon-20261112", salonTypeId);
         Assert.Equal(HttpStatusCode.NotFound,
             (await owner.GetAsync($"/api/businesses/{salonId}/categories")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
@@ -85,6 +78,7 @@ public sealed class RetailContactTests
                 new BusinessUser { BusinessId = businessId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = businessId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
 
         Assert.Equal(HttpStatusCode.BadRequest,
@@ -114,6 +108,33 @@ public sealed class RetailContactTests
         var customerId = (await customer.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("id").GetInt64();
         Assert.True(customerId > 0);
+        var ledgerPath = customers + "/" + customerId + "/credit-ledger";
+        var emptyLedger = await owner.GetFromJsonAsync<JsonElement>(ledgerPath);
+        Assert.Empty(emptyLedger.GetProperty("items").EnumerateArray());
+        Assert.Empty(emptyLedger.GetProperty("totals").EnumerateArray());
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(ledgerPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(ledgerPath)).StatusCode);
+        var limitPath = customers + "/" + customerId + "/credit-limit";
+        object Limit(decimal value, decimal expected = 0) => new { limit = value, expectedLimit = expected, reason = "Approved credit policy" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, HttpMethod.Put, limitPath, Limit(-1m))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, HttpMethod.Put, limitPath, Limit(1.001m))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, HttpMethod.Put, limitPath, Limit(500m))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(cashier, HttpMethod.Put, limitPath, Limit(500m))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(other, HttpMethod.Put, limitPath, Limit(500m))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Put, limitPath, Limit(5000m))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, HttpMethod.Put, limitPath, Limit(1000m))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(manager, HttpMethod.Put, customers + "/" + customerId,
+            new { name = "Walk-in Account", phone = "", email = "", isActive = true, creditLimit = 999999m })).StatusCode);
+        var ownerPage = await owner.GetFromJsonAsync<JsonElement>(customers);
+        Assert.Equal(5000m, ownerPage.GetProperty("items")[0].GetProperty("creditLimit").GetDecimal());
+        var managerPage = await manager.GetFromJsonAsync<JsonElement>(customers);
+        Assert.Equal(JsonValueKind.Null, managerPage.GetProperty("items")[0].GetProperty("creditLimit").ValueKind);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Single(await db.PlatformAuditEvents.Where(x => x.Action == "Customer.CreditLimitChanged" &&
+                x.TargetType == "RetailCustomer" && x.TargetId == customerId).ToListAsync());
+        }
 
         Assert.Equal(HttpStatusCode.Created,
             (await Send(owner, HttpMethod.Post, customers,
@@ -138,6 +159,32 @@ public sealed class RetailContactTests
         var page = await owner.GetFromJsonAsync<JsonElement>(suppliers + "?search=wholesale&page=1");
         Assert.Equal(1, page.GetProperty("total").GetInt32());
         Assert.False(page.GetProperty("items")[0].GetProperty("isActive").GetBoolean());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.RetailSuppliers.AddRange(Enumerable.Range(1, 20).Select(i => new RetailSupplier
+            {
+                BusinessId = businessId, Name = $"AAA inactive {i:D2}", NameKey = $"AAA INACTIVE {i:D2}",
+                Phone = "1234567890", Email = "", IsActive = false
+            }));
+            db.RetailSuppliers.Add(new RetailSupplier
+            {
+                BusinessId = businessId, Name = "ZZZ Active", NameKey = "ZZZ ACTIVE",
+                Phone = "9876543210", Email = "", IsActive = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var activePage = await manager.GetFromJsonAsync<JsonElement>(suppliers + "?activeOnly=true&page=1");
+        Assert.Equal(1, activePage.GetProperty("total").GetInt32());
+        Assert.Equal("ZZZ Active", activePage.GetProperty("items")[0].GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await other.GetAsync(suppliers + "?activeOnly=true")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await cashier.GetAsync(suppliers + "?activeOnly=true")).StatusCode);
+        var activeSearch = await owner.GetFromJsonAsync<JsonElement>(suppliers + "?activeOnly=true&search=9876543210");
+        Assert.Equal(1, activeSearch.GetProperty("total").GetInt32());
+        var inactiveSearch = await owner.GetFromJsonAsync<JsonElement>(suppliers + "?activeOnly=true&search=wholesale");
+        Assert.Equal(0, inactiveSearch.GetProperty("total").GetInt32());
         Assert.Equal(HttpStatusCode.BadRequest,
             (await owner.GetAsync(customers + "?page=0")).StatusCode);
 
@@ -156,11 +203,12 @@ public sealed class RetailContactTests
             (await Send(manager, HttpMethod.Put, customers + "/" + customerId,
                 new { name = "Blocked", phone = "", email = "", isActive = false })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(customers)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(owner, HttpMethod.Put, limitPath, Limit(0m, 5000m))).StatusCode);
 
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(1, await db.RetailSuppliers.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(22, await db.RetailSuppliers.CountAsync(x => x.BusinessId == businessId));
             Assert.Equal(2, await db.RetailCustomers.CountAsync(x => x.BusinessId == businessId));
             Assert.Equal(1, await db.RetailSuppliers.CountAsync(x => x.BusinessId == otherId));
         }
@@ -174,18 +222,6 @@ public sealed class RetailContactTests
         Assert.Equal(HttpStatusCode.NoContent,
             (await Send(client, HttpMethod.Post, "/api/auth/login",
                 new { email, password = "TestPassword123!" })).StatusCode);
-    }
-
-    private static async Task<long> CreateBusiness(HttpClient client, string name, string requestKey)
-    {
-        var response = await Send(client, HttpMethod.Post, "/api/businesses", new
-        {
-            name, businessTypeId = 1, countryCode = "IN", currencyCode = "INR",
-            timeZoneId = "Asia/Kolkata", requestKey
-        });
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<JsonElement>())
-            .GetProperty("id").GetInt64();
     }
 
     private static async Task<HttpResponseMessage> Send(HttpClient client,

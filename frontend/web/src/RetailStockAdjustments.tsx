@@ -21,6 +21,8 @@ interface Adjustment {
   status: string
   requestedAtUtc: string
   reviewRemarks: string | null
+  postedUnitCost: number | null
+  costEvidence: string | null
   postedAtUtc: string | null
 }
 
@@ -38,13 +40,14 @@ function errorMessage(error: unknown): string {
 }
 
 export default function RetailStockAdjustments({ businessId, locationId, canOperate,
-  isOwner, selected, onCancel, onPosted }: {
+  isOwner, selected, onCancel, onClose, onPosted }: {
   businessId: number
   locationId: number
   canOperate: boolean
   isOwner: boolean
   selected: StockSelection | null
   onCancel: () => void
+  onClose: () => void
   onPosted: () => void
 }) {
   const [items, setItems] = useState<Adjustment[]>([])
@@ -63,6 +66,8 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
   const [rejectId, setRejectId] = useState<number | null>(null)
   const [reviewRemarks, setReviewRemarks] = useState('')
   const [confirmPostId, setConfirmPostId] = useState<number | null>(null)
+  const [unitCost, setUnitCost] = useState('')
+  const [costEvidence, setCostEvidence] = useState('')
   const countedInput = useRef<HTMLInputElement>(null)
   const basePath = `/businesses/${businessId}/stock/locations/${locationId}/adjustments`
 
@@ -76,23 +81,24 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
   }, [selected])
 
   useEffect(() => {
-    let active = true
+    if (selected) return
+    const controller = new AbortController()
     setLoading(true)
     setLoadError('')
     setItems([])
     setTotal(0)
-    api<AdjustmentPage>(basePath + '?page=' + page)
+    api<AdjustmentPage>(basePath + '?page=' + page, { signal: controller.signal })
       .then(data => {
-        if (!active) return
+        if (controller.signal.aborted) return
         setItems(data.items)
         setTotal(data.total)
       })
       .catch(cause => {
-        if (active && !(cause instanceof SessionExpiredError)) setLoadError(errorMessage(cause))
+        if (!controller.signal.aborted && !(cause instanceof SessionExpiredError)) setLoadError(errorMessage(cause))
       })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [basePath, page, reload])
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [basePath, page, reload, selected])
 
   async function create(event: FormEvent) {
     event.preventDefault()
@@ -164,7 +170,9 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
     setError('')
     setNotice('')
     try {
-      await post(`${basePath}/${id}/post`, {})
+      await post(`${basePath}/${id}/post`, unitCost.trim()
+        ? { unitCost: Number(unitCost), costEvidence: costEvidence.trim() }
+        : {})
       setNotice('Stock adjustment posted. Balance and history updated.')
       setConfirmPostId(null)
       setReload(value => value + 1)
@@ -185,13 +193,11 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
 
   return (
     <div className="product-form" aria-label="Stock adjustments">
-      <div className="masters-heading">
-        <div>
-          <h3>Stock adjustments</h3>
-          <p>Submit a physical count. Only the owner can approve and post stock changes.</p>
-        </div>
-      </div>
-      {loadError && <div className="alert alert-danger" role="alert">
+      {!selected && <div className="masters-heading">
+        <h3>Stock adjustments</h3>
+        <button type="button" className="btn btn-outline-secondary btn-sm" disabled={saving || busyId !== null} onClick={onClose}>Back to inventory</button>
+      </div>}
+      {!selected && loadError && <div className="alert alert-danger" role="alert">
         {loadError}
         <button type="button" className="btn btn-sm btn-outline-secondary ms-2"
           onClick={() => setReload(value => value + 1)}>Retry</button>
@@ -204,7 +210,7 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
         <div className="form-grid">
           <div>
             <label className="form-label">Current system stock</label>
-            <div className="form-control bg-light" aria-label="Current system stock">
+            <div className="fw-semibold" aria-label="Current system stock">
               {selected.quantity.toFixed(3)}
             </div>
           </div>
@@ -212,17 +218,17 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
             <label className="form-label" htmlFor="stock-counted">Physical count *</label>
             <input ref={countedInput} className="form-control" id="stock-counted"
               type="number" min="0" max="9999999999.999" step="0.001" required
-              value={counted} onChange={event => setCounted(event.target.value)} />
+              value={counted} disabled={saving} onChange={event => setCounted(event.target.value)} />
           </div>
           <div>
             <label className="form-label">Difference</label>
-            <div className="form-control bg-light" aria-live="polite">
+            <div className="fw-semibold" aria-live="polite">
               {difference > 0 ? '+' : ''}{difference.toFixed(3)}
             </div>
           </div>
           <div>
             <label className="form-label" htmlFor="stock-reason">Reason *</label>
-            <select className="form-select" id="stock-reason" required value={reason}
+            <select className="form-select" id="stock-reason" required value={reason} disabled={saving}
               onChange={event => setReason(event.target.value)}>
               <option value="">Select a reason</option>
               {reasons.map(item => <option key={item} value={item}>{item}</option>)}
@@ -231,13 +237,13 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
           <div className="form-wide">
             <label className="form-label" htmlFor="stock-remarks">Remarks (optional)</label>
             <textarea id="stock-remarks" className="form-control" rows={2}
-              maxLength={500} value={remarks}
+              maxLength={500} value={remarks} disabled={saving}
               onChange={event => setRemarks(event.target.value)} />
           </div>
         </div>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
-            onClick={onCancel}>Cancel</button>
+            disabled={saving} onClick={onCancel}>Cancel</button>
           <button type="submit" className="btn btn-primary"
             disabled={saving || !reason || difference === 0}>
             {saving ? 'Submitting…' : 'Submit for approval'}
@@ -245,6 +251,7 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
         </div>
       </form>}
 
+      {!selected && <>
       {loading ? <p role="status" className="text-secondary">Loading adjustments…</p>
         : loadError ? null
           : items.length === 0 ? <p className="masters-empty">No stock adjustments yet.</p>
@@ -267,6 +274,9 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
                     </td>
                     <td>{item.reason}
                       {item.reviewRemarks && <span className="product-secondary">{item.reviewRemarks}</span>}
+                      {item.postedUnitCost != null && <span className="product-secondary">
+                        Unit cost {item.postedUnitCost} · {item.costEvidence}
+                      </span>}
                     </td>
                     <td className="text-end">{item.systemQuantity.toFixed(3)}</td>
                     <td className="text-end">{item.countedQuantity.toFixed(3)}</td>
@@ -299,15 +309,27 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
                         confirmPostId === item.id
                           ? <div>
                               <span className="product-secondary">This changes actual stock.</span>
+                              {item.difference > 0 && <div className="my-2">
+                                <label className="form-label" htmlFor="adjustment-unit-cost">Unit cost (optional)</label>
+                                <input className="form-control form-control-sm" id="adjustment-unit-cost"
+                                  type="number" min="0" step="0.0001" value={unitCost}
+                                  onChange={event => setUnitCost(event.target.value)} />
+                                <small className="text-body-secondary">Leave blank to use the current location average when known.</small>
+                                {unitCost.trim() && <>
+                                  <label className="form-label" htmlFor="adjustment-cost-evidence">Cost source</label>
+                                  <input className="form-control form-control-sm" id="adjustment-cost-evidence"
+                                    maxLength={500} value={costEvidence} onChange={event => setCostEvidence(event.target.value)} />
+                                </>}
+                              </div>}
                               <button className="btn btn-sm btn-primary me-2" type="button"
-                                disabled={busyId !== null}
+                                disabled={busyId !== null || (!!unitCost.trim() && !costEvidence.trim())}
                                 onClick={() => void postApproved(item.id)}>Confirm post</button>
                               <button className="btn btn-sm btn-outline-secondary" type="button"
                                 onClick={() => setConfirmPostId(null)}>Cancel</button>
                             </div>
                           : <button className="btn btn-sm btn-outline-primary" type="button"
                               disabled={busyId !== null}
-                              onClick={() => setConfirmPostId(item.id)}>Post stock</button>
+                              onClick={() => { setUnitCost(''); setCostEvidence(''); setConfirmPostId(item.id) }}>Post stock</button>
                       )}
                     </td>}
                   </tr>)}
@@ -315,7 +337,7 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
               </table>
             </div>}
 
-      {!loading && !loadError && total > 0 && <div className="masters-pages">
+      {!loading && !loadError && (page > 1 || total > 20) && <div className="masters-pages">
         <span className="small text-secondary">Page {page} · {total} adjustment requests</span>
         <div className="btn-group">
           <button type="button" className="btn btn-sm btn-outline-secondary"
@@ -324,6 +346,7 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
             disabled={page * 20 >= total} onClick={() => setPage(value => value + 1)}>Next</button>
         </div>
       </div>}
+      </>}
     </div>
   )
 }

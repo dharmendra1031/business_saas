@@ -17,4 +17,11 @@
   <ItemGroup>
     <ProjectReference Include="../BusinessSaas.Api/BusinessSaas.Api.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Copy the design-time sources for independent contract checks. -->
+    <None Include="../BusinessSaas.Api/Reports/*.rdlc"
+          Link="ReportFixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../BusinessSaas.Api/Reports/*.xsd"
+          Link="ReportFixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

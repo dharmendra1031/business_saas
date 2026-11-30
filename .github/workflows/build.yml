@@ -2,12 +2,12 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
     paths-ignore:
       - 'docs/**'
       - 'README.md'
   pull_request:
-    branches: [main]
+    branches: [main, development]
     paths-ignore:
       - 'docs/**'
       - 'README.md'
@@ -23,8 +23,48 @@ jobs:
       - name: Build and integration tests
         run: dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release
 
+  rdlc-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Render actual static RDLC PDFs
+        env:
+          RDLC_TEST_OUTPUT: ${{ github.workspace }}/rdlc-samples
+        run: dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release --filter "Renderer=Windows"
+      - name: Measure independent cold and warm renderer processes
+        env:
+          RDLC_TEST_OUTPUT: ${{ github.workspace }}/rdlc-samples/cold
+        shell: pwsh
+        run: |
+          foreach ($case in @("Cold_start_A4", "Cold_start_Thermal80_short", "Cold_start_Thermal80_long")) {
+            dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release --no-build --filter "FullyQualifiedName~$case"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Measure concurrent RDLC rendering baseline
+        env:
+          RDLC_TEST_OUTPUT: ${{ github.workspace }}/rdlc-samples/concurrent
+        run: dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release --no-build --filter "Renderer=ConcurrentWindows"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check PDF geometry and posted receipt content
+        run: |
+          python -m pip install pymupdf==1.26.7
+          python scripts/check-rdlc-samples.py rdlc-samples
+      - name: Upload synthetic receipt PDFs and render timings
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdlc-receipt-samples
+          path: rdlc-samples/
+          if-no-files-found: error
+          retention-days: 7
+
   sql-server:
-    runs-on: ubuntu-latest
+    # Match the supported Playwright runner used by Auth Browser QA.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -57,7 +97,114 @@ jobs:
           fi
           echo "SQLSERVER_TEST_CONNECTION=Server=127.0.0.1,14333;Database=BusinessSaasCi;User Id=sa;Password=$password;Encrypt=True;TrustServerCertificate=True;Connect Timeout=15" >> "$GITHUB_ENV"
       - name: SQL Server migration and tenant integration test
-        run: dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release --filter "Database=SqlServer"
+        run: dotnet test backend/BusinessSaas.Tests/BusinessSaas.Tests.csproj --configuration Release --filter "Database=SqlServer" --logger "console;verbosity=minimal" --logger "trx;LogFileName=sql-server.trx" --results-directory "${{ runner.temp }}/sql-test-results"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/web/package-lock.json
+      - name: Install real browser acceptance runner
+        working-directory: frontend/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm install --no-save --package-lock=false playwright@1.56.1
+          npx playwright install --with-deps --only-shell chromium
+      - name: Run browser against actual HTTPS API and SQL Server
+        shell: bash
+        run: |
+          set -eu
+          certdir="$RUNNER_TEMP/retail-acceptance-tls"
+          mkdir -p "$certdir/keys"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+            -keyout "$certdir/key.pem" -out "$certdir/cert.pem" 2>/dev/null
+          openssl pkcs12 -export -inkey "$certdir/key.pem" -in "$certdir/cert.pem" \
+            -out "$certdir/host.pfx" -passout "pass:$password"
+          export DOTNET_ENVIRONMENT=RetailAcceptance ASPNETCORE_ENVIRONMENT=RetailAcceptance
+          export RetailAcceptance__Enabled=true Payments__Enabled=false Payments__AllowLive=false Razorpay__Mode=Test
+          export ConnectionStrings__Default="$SQLSERVER_TEST_CONNECTION"
+          export ASPNETCORE_URLS=https://127.0.0.1:5081
+          export ASPNETCORE_Kestrel__Certificates__Default__Path="$certdir/host.pfx"
+          export ASPNETCORE_Kestrel__Certificates__Default__Password="$password"
+          export DataProtection__KeyDirectory="$certdir/keys" DataProtection__CertificatePath="$certdir/host.pfx"
+          export DataProtection__CertificatePassword="$password"
+          export RetailCashRegister__OpeningEnabled=true RetailCashRegister__LinkingEnabled=true RetailCashRegister__ClosingEnabled=true
+          export RetailReturns__PostingEnabled=true RetailExchanges__PostingEnabled=true RetailSales__AlternateUnitsEnabled=true
+          export RetailCredit__PostingEnabled=true RetailCredit__CollectionsEnabled=true RetailCredit__ReturnsEnabled=true
+          dotnet run --project backend/BusinessSaas.Api --configuration Release --no-build --no-launch-profile > "$RUNNER_TEMP/retail-acceptance-api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" ${vite_pid:-} 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -kfsS https://127.0.0.1:5081/api/ready >/dev/null 2>&1; then break; fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then echo "Acceptance API exited"; exit 1; fi
+            sleep 1
+          done
+          curl -kfsS https://127.0.0.1:5081/api/ready
+          cd frontend/web
+          export RETAIL_QA_CERTDIR="$certdir"
+          cat > .ci-vite.config.mjs <<'EOF'
+          import { readFileSync } from 'node:fs'
+          import react from '@vitejs/plugin-react'
+          const dir = process.env.RETAIL_QA_CERTDIR
+          export default { plugins: [react()], server: {
+            https: { key: readFileSync(dir + '/key.pem'), cert: readFileSync(dir + '/cert.pem') },
+            proxy: { '/api': { target: 'https://127.0.0.1:5081', secure: false } }
+          } }
+          EOF
+          npm run dev -- --config .ci-vite.config.mjs --port 5173 --strictPort > "$RUNNER_TEMP/retail-acceptance-vite.log" 2>&1 &
+          vite_pid=$!
+          for i in $(seq 1 60); do
+            if curl -kfsS https://127.0.0.1:5173/api/ready >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -kfsS https://127.0.0.1:5173/api/ready
+          node scripts/retail-acceptance-browser.mjs
+      - name: Rehearse SQL backup and restore with posted retail data
+        shell: bash
+        run: |
+          docker exec -i business-saas-sql bash -ec '
+            export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+            tool=/opt/mssql-tools18/bin/sqlcmd
+            if [ ! -x "$tool" ]; then tool=/opt/mssql-tools/bin/sqlcmd; fi
+            exec "$tool" -S localhost -U sa -C -b -r1 -d master
+          ' < scripts/retail-ci-restore.sql
+      - name: Upload real browser acceptance screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retail-acceptance-browser-screenshots
+          path: frontend/web/qa-acceptance/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Report SQL Server test failures
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for report in Path(os.environ["RUNNER_TEMP"], "sql-test-results").glob("*.trx"):
+              for result in ET.parse(report).getroot().findall(".//{*}UnitTestResult"):
+                  if result.get("outcome") != "Failed":
+                      continue
+                  print(result.get("testName"))
+                  for tag in ("Message", "StackTrace"):
+                      detail = result.find(".//{*}ErrorInfo/{*}" + tag)
+                      if detail is not None:
+                          print((detail.text or "")[:6000])
+          PY
+      - name: Upload SQL Server test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sql-server-test-results
+          path: ${{ runner.temp }}/sql-test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 7
 
   frontend:
     runs-on: ubuntu-latest
@@ -69,7 +216,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+          cache: npm
+          cache-dependency-path: frontend/web/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Validate performance smoke scripts
+        run: |
+          node --check ../../scripts/api-load-smoke.mjs
+          node --check ../../scripts/staging-preflight.mjs
+          node --test ../../scripts/auth-read-smoke.test.mjs
       - name: Typecheck and production build
         run: npm run build

@@ -1,8 +1,8 @@
 # Business SaaS
 
-**Status:** Phase 0 complete; P1 development slice committed. Build/tests and production readiness require independent verification.
+**Status:** Active development. Platform administration, Retail catalog, purchase/receiving and stock workflows have working API/UI slices. Cash-only POS and receipt workflows are enabled in Development, not production. Full Retail and platform acceptance is pending; **not production-ready**.
 
-A self-service multi-business SaaS platform. A person registers once, creates one or more independently managed businesses, selects a published business template and plan, configures a first location and begins operations in the workflow appropriate to that business.
+A multi-business SaaS platform with **Super Admin-controlled business creation** and separate Business Owner/Admin and Cashier/POS workspaces. The Platform Super Admin provisions businesses, assigns or invites verified Owners, and configures a compatible trial and first location. Authorized users operate only their assigned businesses. Production owner invitation email delivery and real-environment onboarding acceptance are still pending.
 
 ## Where to start
 
@@ -10,6 +10,9 @@ For a fresh Windows development run with a separate test database, use the [loca
 
 | Document | Purpose |
 | --- | --- |
+| [Master Screen Register — 145 tracked UI items](docs/MASTER_SCREEN_REGISTER.md) | **Canonical screen IDs, role boundaries, page/tab/modal flows, statuses, acceptance protocol and one-screen-at-a-time development queue** |
+| [Frontend-First Visual QA Tracker](docs/FRONTEND_FIRST_DESIGN_TRACKER.md) | Approved-image hashes, platform UI design progress, design-freeze requirements and backend-later release order |
+| [Approved POS + Payment Popup](docs/APPROVED_POS_UI_UX.md) | Approved full-width Ibdaa-inspired 61/39 checkout design and payment dialog acceptance |
 | [Business SaaS Master SRS](docs/BUSINESS_SAAS_MASTER_SRS.md) | **Authoritative** product requirements and the multi-business model |
 | [Database Architecture](docs/DATABASE_ARCHITECTURE.md) | **Authoritative** BusinessId tenant isolation, numeric SQL identity IDs, schema rules |
 | [White Label & Dedicated Database Plan](docs/WHITE_LABEL_DATABASE_IMPLEMENTATION.md) | Custom domains, safe tenant DB routing, provisioning, migration, provider support and release gates |
@@ -23,7 +26,11 @@ For a fresh Windows development run with a separate test database, use the [loca
 | [UX Standards](docs/UX_STANDARDS.md) | User-friendly forms, keyboard/navigation, task-based UX testing |
 | [CBK UI Reference](docs/CBK_UI_REFERENCE.md) | Compact blue/white UI patterns from read-only CBK source |
 | [Engineering Guardrails](docs/ENGINEERING_GUARDRAILS.md) | Financial, tenancy, security, privacy and release safety |
+| [Approved UI/UX Reference](docs/APPROVED_UI_UX.md) | Approved four Super Admin screenshots, exact navigation/features, visual fidelity and role-specific UX guardrails |
+| [Platform Owner Setup](docs/PLATFORM_OWNER_SETUP.md) | Single Super Admin identity, customer boundaries and secure provisioning |
 | [P1 Implementation](docs/P1_IMPLEMENTATION.md) | Run guide, committed endpoints, tests and launch blockers |
+| [Production Database Safety](docs/PRODUCTION_DATABASE_SAFETY.md) | Backup, tested restore, migrations and readiness checks before deployment |
+| [API Performance Baseline](docs/PERFORMANCE_BASELINE.md) | Lightweight read-only smoke tool and measurement guidance |
 
 ### Vertical-specific reference documents
 
@@ -56,4 +63,8 @@ The long-term goal of **1,000+ business categories** is a product coverage targe
 
 ## Work status
 
-The repository now contains a **development-only P1 foundation slice**: one API, one React app, numeric Identity IDs, Register/Login, Create Business, membership-scoped switching and Retail Dashboard shell. [Run instructions and limitations](docs/P1_IMPLEMENTATION.md). Retail transactions, verified email delivery, subscription payments and production security/scale testing remain pending. The InitialCreate EF migration is committed and SQL Server 2022 integration tests are passing; signup is intentionally disabled outside Development until verification is implemented.
+The `development` branch includes shared authentication and Platform Owner MFA, **Super Admin-only business provisioning**, tenant-scoped Retail Groups/Subgroups/Categories/Brands/Units and Products, Suppliers/Customers, stock ledger and adjustments, purchase approvals and partial goods receiving. Cash-only POS checkout, receipt recovery/printing and a daily cash-sales summary are implemented for **Development-only** operation. The UI also contains clearly labeled previews for unfinished workflows. GitHub CI tests backend APIs, SQL Server migration/integration, frontend builds and mocked-API Chromium journeys.
+
+**Still pending:** production-ready POS pricing/tax/payment decisions and hardware acceptance, returns/refunds, cash register/day closing, broader reports, language/RTL, verified hosted owner onboarding and email delivery, subscription-payment live acceptance, independent restore drills, security/load tests and real authenticated browser acceptance across roles. Passing CI or a design preview does not mean these are complete. Production self-registration stays disabled until verified-email onboarding is implemented.
+
+**Long-term change policy:** [Engineering Guardrails — Long-term maintainability contract](docs/ENGINEERING_GUARDRAILS.md#1a-long-term-maintainability-contract-24-november-2026). All feature changes stay on `development` until tested and approved for release.

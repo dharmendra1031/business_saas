@@ -45,8 +45,8 @@ public sealed class RetailProductTests
         await Register(cashier, "product-cashier@example.test");
         await Register(other, "product-other@example.test");
 
-        var businessId = await CreateBusiness(owner, "Product Retail A", "product-retail-a-20261112");
-        var otherBusinessId = await CreateBusiness(other, "Product Retail B", "product-retail-b-20261112");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner, "Product Retail A", "product-retail-a-20261112");
+        var otherBusinessId = await BusinessFixtures.SeedAsync(factory.Services, other, "Product Retail B", "product-retail-b-20261112");
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -59,7 +59,39 @@ public sealed class RetailProductTests
                 new BusinessUser { BusinessId = businessId, UserId = managerId, RoleCode = "Manager" },
                 new BusinessUser { BusinessId = businessId, UserId = cashierId, RoleCode = "Cashier" });
             await db.SaveChangesAsync();
+            await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
         }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.GlobalProducts.AddRange(
+                new GlobalProduct { Name = "Maggi 70g", NameKey = "MAGGI 70G",
+                    Barcode = "08901234567890", Brand = "Maggi", Category = "Noodles",
+                    PackSize = "70g", Unit = "PCS", CreatedAtUtc = DateTime.UtcNow },
+                new GlobalProduct { Name = "Maggi retired", NameKey = "MAGGI RETIRED",
+                    Unit = "PCS", IsActive = false, CreatedAtUtc = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var cataloguePath = $"/api/businesses/{businessId}/global-products";
+        var catalogue = await owner.GetFromJsonAsync<JsonElement>(cataloguePath + "?search=maggi");
+        Assert.Single(catalogue.GetProperty("items").EnumerateArray());
+        Assert.Equal("Maggi 70g", catalogue.GetProperty("items")[0].GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(cataloguePath + "?search=maggi")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(cataloguePath + "?search=maggi")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, "/api/platform/global-products",
+            new { name = "Unauthorized", unit = "PCS" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.GetAsync(cataloguePath + "?barcode=123")).StatusCode);
+
+        var defaultOptions = await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{businessId}/products/options");
+        var generalId = defaultOptions.GetProperty("categories").EnumerateArray()
+            .Single(x => x.GetProperty("name").GetString() == "General")
+            .GetProperty("id").GetInt64();
+        var itemId = defaultOptions.GetProperty("units").EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "ITEM")
+            .GetProperty("id").GetInt64();
+        Assert.True(generalId > 0 && itemId > 0);
 
         var categoryId = await CreateId(owner, $"/api/businesses/{businessId}/categories",
             new { name = "Stationery" });
@@ -69,15 +101,79 @@ public sealed class RetailProductTests
             $"/api/businesses/{otherBusinessId}/categories", new { name = "Other Category" });
         var foreignUnit = await CreateId(other,
             $"/api/businesses/{otherBusinessId}/units", new { code = "EA", name = "Each" });
+        var categoriesPath = $"/api/businesses/{businessId}/categories";
+        var brandsPath = $"/api/businesses/{businessId}/brands";
+        var groupId = await CreateId(owner, categoriesPath, new { name = "Clothing" });
+        var subgroupId = await CreateId(owner, categoriesPath,
+            new { name = "Menswear", parentId = groupId });
+        var leafId = await CreateId(manager, categoriesPath,
+            new { name = "Shirts", parentId = subgroupId });
+        var foreignParent = await CreateId(other,
+            $"/api/businesses/{otherBusinessId}/categories", new { name = "Foreign Group" });
+
+        // One tenant-scoped category tree is presented as three separate master tabs.
+        var groupPage = await owner.GetFromJsonAsync<JsonElement>(categoriesPath + "?level=1");
+        Assert.Contains(groupPage.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("id").GetInt64() == groupId);
+        Assert.DoesNotContain(groupPage.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("id").GetInt64() == subgroupId);
+        var subgroupPage = await manager.GetFromJsonAsync<JsonElement>(
+            categoriesPath + "?level=2&parentId=" + groupId);
+        Assert.Single(subgroupPage.GetProperty("items").EnumerateArray());
+        Assert.Equal(subgroupId, subgroupPage.GetProperty("items")[0].GetProperty("id").GetInt64());
+        var categoryPage = await owner.GetFromJsonAsync<JsonElement>(
+            categoriesPath + "?level=3&parentId=" + subgroupId);
+        Assert.Single(categoryPage.GetProperty("items").EnumerateArray());
+        Assert.Equal(leafId, categoryPage.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await owner.GetAsync(categoriesPath + "?level=4")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await other.GetAsync(categoriesPath + "?level=2&parentId=" + groupId)).StatusCode);
+
+
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(owner, categoriesPath, new { name = "Too Deep", parentId = leafId })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(owner, categoriesPath, new { name = "Foreign Child", parentId = foreignParent })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Put(owner, categoriesPath + "/" + groupId,
+                new { name = "Clothing", isActive = true, parentId = subgroupId })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Put(owner, categoriesPath + "/" + groupId,
+                new { name = "Clothing", isActive = true, parentId = leafId })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Put(owner, categoriesPath + "/" + groupId,
+                new { name = "Clothing", isActive = true, parentId = groupId })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await Put(owner, categoriesPath + "/" + groupId,
+                new { name = "Clothing", isActive = false, parentId = (long?)null })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await Post(other, categoriesPath, new { name = "Wrong Tenant" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await Post(cashier, brandsPath, new { name = "Cashier Brand" })).StatusCode);
+
+        var brandId = await CreateId(manager, brandsPath, new { name = "Raymond" });
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await Post(owner, brandsPath, new { name = " RAYMOND " })).StatusCode);
+        var foreignBrandId = await CreateId(other,
+            $"/api/businesses/{otherBusinessId}/brands", new { name = "Other Label" });
+        var allOptions = await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{businessId}/products/options");
+        Assert.Equal(subgroupId, allOptions.GetProperty("categories").EnumerateArray()
+            .Single(x => x.GetProperty("id").GetInt64() == leafId)
+            .GetProperty("parentId").GetInt64());
+        Assert.Contains(allOptions.GetProperty("brands").EnumerateArray(),
+            x => x.GetProperty("id").GetInt64() == brandId);
+
         var path = $"/api/businesses/{businessId}/products";
 
         object Product(string sku = "PEN-100", string? barcode = "890000010001",
             long? category = null, long? unit = null, decimal price = 12.50m,
-            bool? isActive = null) => new
+            bool? isActive = null, long? brand = null) => new
         {
             name = "Blue pen", sku, barcode,
             categoryId = category ?? categoryId, unitId = unit ?? unitId,
-            salePrice = price, taxClassification = "EXEMPT", isActive
+            brandId = brand, salePrice = price, taxClassification = "EXEMPT", isActive
         };
 
         Assert.Equal(HttpStatusCode.BadRequest,
@@ -90,12 +186,152 @@ public sealed class RetailProductTests
             (await Post(owner, path, Product(category: foreignCategory))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
             (await Post(owner, path, Product(unit: foreignUnit))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(owner, path, Product(brand: foreignBrandId))).StatusCode);
+
+        var brandedId = await CreateId(owner, path,
+            Product(sku: "SHIRT-001", barcode: null, category: leafId, brand: brandId));
+        var branded = await owner.GetFromJsonAsync<JsonElement>(path + "/" + brandedId);
+        Assert.Equal(brandId, branded.GetProperty("brandId").GetInt64());
+        Assert.Equal("Raymond", branded.GetProperty("brandName").GetString());
+        var groupProducts = await owner.GetFromJsonAsync<JsonElement>(
+            path + "?categoryId=" + groupId);
+        Assert.Contains(groupProducts.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("id").GetInt64() == brandedId);
+        var subgroupProducts = await owner.GetFromJsonAsync<JsonElement>(
+            path + "?categoryId=" + subgroupId);
+        Assert.Contains(subgroupProducts.GetProperty("items").EnumerateArray(),
+            item => item.GetProperty("id").GetInt64() == brandedId);
+
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, brandsPath + "/" + brandId,
+                new { name = "Raymond", isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(owner, path, Product(sku: "SHIRT-002", barcode: null,
+                category: leafId, brand: brandId))).StatusCode);
+        var stillReadable = await owner.GetFromJsonAsync<JsonElement>(path + "/" + brandedId);
+        Assert.Equal(brandId, stillReadable.GetProperty("brandId").GetInt64());
+        // A retired brand stays attached to historical products during a price edit.
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, path + "/" + brandedId, Product(sku: "SHIRT-001",
+                barcode: null, category: leafId, brand: brandId,
+                price: 19.25m, isActive: true))).StatusCode);
+        var brandedAfterEdit = await owner.GetFromJsonAsync<JsonElement>(path + "/" + brandedId);
+        Assert.Equal(brandId, brandedAfterEdit.GetProperty("brandId").GetInt64());
+        Assert.Equal(19.25m, brandedAfterEdit.GetProperty("salePrice").GetDecimal());
+
+        var quick = await Post(owner, path, new
+        {
+            name = "Quick product", sku = "", barcode = (string?)null,
+            categoryId = generalId, unitId = itemId, salePrice = 20.50m,
+            taxClassification = ""
+        });
+        Assert.Equal(HttpStatusCode.Created, quick.StatusCode);
+        var quickId = (await quick.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetInt64();
+        var quickDetails = await owner.GetFromJsonAsync<JsonElement>(path + "/" + quickId);
+        Assert.Equal($"AUTO-{quickId}", quickDetails.GetProperty("sku").GetString());
+        Assert.Equal(generalId, quickDetails.GetProperty("categoryId").GetInt64());
+        Assert.Equal(itemId, quickDetails.GetProperty("unitId").GetInt64());
+
+        // Base unit is editable before any order, stock balance or sale uses the product.
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, path + "/" + quickId, new
+            {
+                name = "Quick product", sku = $"AUTO-{quickId}", barcode = (string?)null,
+                categoryId = generalId, unitId, salePrice = 20.50m,
+                taxClassification = "", isActive = true
+            })).StatusCode);
+        Assert.Equal(unitId, (await owner.GetFromJsonAsync<JsonElement>(path + "/" + quickId))
+            .GetProperty("unitId").GetInt64());
 
         var first = await Post(owner, path, Product());
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         var productId = (await first.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("id").GetInt64();
         Assert.True(productId > 0);
+
+        var barcodeMatch = await owner.GetFromJsonAsync<JsonElement>(path + "?code=890000010001&status=active");
+        Assert.Equal(1, barcodeMatch.GetProperty("total").GetInt32());
+        Assert.Equal(productId, barcodeMatch.GetProperty("items")[0].GetProperty("id").GetInt64());
+        var exactSku = await owner.GetFromJsonAsync<JsonElement>(path + "?code=PEN-100&status=active");
+        Assert.Equal(productId, exactSku.GetProperty("items")[0].GetProperty("id").GetInt64());
+
+        var boxId = await CreateId(owner, $"/api/businesses/{businessId}/units",
+            new { code = "BOX", name = "Box" });
+        object WithConversions(params object[] conversions) => new {
+            name = "Blue pen", sku = "PEN-100", barcode = "890000010001",
+            categoryId, unitId, salePrice = 12.50m, taxClassification = "EXEMPT", isActive = true, conversions
+        };
+        object Conversion(long unit, decimal factor) => new { unitId = unit, factor };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, path + "/" + productId,
+            WithConversions(Conversion(unitId, 12m)))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, path + "/" + productId,
+            WithConversions(Conversion(foreignUnit, 12m)))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, path + "/" + productId,
+            WithConversions(Conversion(boxId, 0.0001m)))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, path + "/" + productId,
+            WithConversions(Conversion(boxId, 12m), Conversion(boxId, 24m)))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, path + "/" + productId,
+            WithConversions(Conversion(boxId, 12m)))).StatusCode);
+        var conversions = (await owner.GetFromJsonAsync<JsonElement>(path + "/" + productId)).GetProperty("conversions");
+        Assert.Equal(boxId, conversions[0].GetProperty("unitId").GetInt64());
+        Assert.Equal(12m, conversions[0].GetProperty("factor").GetDecimal());
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, path + "/" + productId,
+            Product(unit: itemId, isActive: true))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, $"/api/businesses/{businessId}/units/{boxId}",
+            new { code = "CASE", name = "Box", isActive = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, path + "/" + productId,
+            Product(isActive: true))).StatusCode);
+        Assert.Equal(12m, (await owner.GetFromJsonAsync<JsonElement>(path + "/" + productId))
+            .GetProperty("conversions")[0].GetProperty("factor").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, path + "/" + productId,
+            WithConversions())).StatusCode);
+        Assert.Empty((await owner.GetFromJsonAsync<JsonElement>(path + "/" + productId))
+            .GetProperty("conversions").EnumerateArray());
+
+        // A referenced master unit code is a stock quantity identity, not a cosmetic label.
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await Put(owner, $"/api/businesses/{businessId}/units/{unitId}",
+                new { code = "PACK", name = "Pack", isActive = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, $"/api/businesses/{businessId}/units/{unitId}",
+                new { code = "PCS", name = "Individual Pieces", isActive = true })).StatusCode);
+
+        // Keeping an already assigned inactive unit must not block normal product edits.
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, $"/api/businesses/{businessId}/units/{unitId}",
+                new { code = "PCS", name = "Individual Pieces", isActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, path + "/" + productId, Product(isActive: true))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(owner, path, Product(sku: "PEN-INACTIVE-UNIT", barcode: null))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, $"/api/businesses/{businessId}/units/{unitId}",
+                new { code = "PCS", name = "Individual Pieces", isActive = true })).StatusCode);
+
+        long locationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId)
+                .Select(x => x.Id).SingleAsync();
+        }
+        var supplierId = await CreateId(owner, $"/api/businesses/{businessId}/suppliers",
+            new { name = "Unit Test Supplier", phone = "9999999990", email = "" });
+        var orderId = await CreateId(owner, $"/api/businesses/{businessId}/purchase-orders",
+            new
+            {
+                locationId, supplierId, requestKey = "test-product-used-unit-20261123",
+                lines = new[] { new { productId, quantity = 2.5m, unitCost = 10m } }
+            });
+        var orderDetail = await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{businessId}/purchase-orders/{orderId}");
+        Assert.Equal("PCS", orderDetail.GetProperty("lines")[0].GetProperty("unitCode").GetString());
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await Put(owner, path + "/" + productId, Product(unit: itemId, isActive: true))).StatusCode);
+        Assert.Equal(unitId, (await owner.GetFromJsonAsync<JsonElement>(path + "/" + productId))
+            .GetProperty("unitId").GetInt64());
 
         Assert.Equal(HttpStatusCode.Conflict,
             (await Post(owner, path, Product(sku: "pen-100", barcode: "890000010002"))).StatusCode);
@@ -147,6 +383,15 @@ public sealed class RetailProductTests
                 new { name = "Stationery", isActive = false })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
             (await Post(owner, path, Product(sku: "PEN-300", barcode: null))).StatusCode);
+        var activeProductWithRetiredCategory = (await second.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK,
+            (await Put(owner, path + "/" + activeProductWithRetiredCategory,
+                Product(sku: "PEN-202", barcode: null,
+                    price: 17.50m, isActive: true))).StatusCode);
+        Assert.Equal(17.50m, (await owner.GetFromJsonAsync<JsonElement>(
+                path + "/" + activeProductWithRetiredCategory))
+            .GetProperty("salePrice").GetDecimal());
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -173,13 +418,6 @@ public sealed class RetailProductTests
             (await Post(client, "/api/auth/login",
                 new { email, password = "TestPassword123!" })).StatusCode);
     }
-
-    private static async Task<long> CreateBusiness(HttpClient client, string name, string key) =>
-        await CreateId(client, "/api/businesses", new
-        {
-            name, businessTypeId = 1, countryCode = "IN", currencyCode = "INR",
-            timeZoneId = "Asia/Kolkata", requestKey = key
-        });
 
     private static async Task<long> CreateId(HttpClient client, string url, object request)
     {

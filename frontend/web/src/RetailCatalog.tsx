@@ -1,48 +1,38 @@
-import { useState } from 'react'
 import RetailMasters from './RetailMasters'
 import RetailProducts from './RetailProducts'
 import RetailContacts from './RetailContacts'
 import RetailStock from './RetailStock'
 import RetailPurchases from './RetailPurchases'
 
-type CatalogTab = 'products' | 'masters' | 'suppliers' | 'customers' | 'stock' | 'purchases'
+export type RetailSection = 'products' | 'masters' | 'suppliers' | 'customers' | 'stock' | 'purchases'
 
-export default function RetailCatalog({ businessId, canOperate, currencyCode, locations, roleCode }: {
+export default function RetailCatalog({ section, businessId, canOperate, currencyCode, locations, roleCode, approvalsOnly, initialStockAlertLocationId, userId, globalCatalogueEnabled = false }: {
+  globalCatalogueEnabled?: boolean
+  userId: number
+  approvalsOnly: boolean
+  initialStockAlertLocationId: number | null
+  section: RetailSection
   businessId: number
   canOperate: boolean
   currencyCode: string
   locations: { id: number; name: string; code: string }[]
   roleCode: 'Owner' | 'Manager'
 }) {
-  const [tab, setTab] = useState<CatalogTab>('products')
-
-  return (
-    <>
-      <nav className="catalog-navigation" aria-label="Retail catalog">
-        {([
-          ['products', 'Products'],
-          ['masters', 'Categories & Units'],
-          ['suppliers', 'Suppliers'],
-          ['customers', 'Customers'],
-          ['stock', 'Stock'],
-          ['purchases', 'Purchase']
-        ] as const).map(([key, name]) =>
-          <button key={key} type="button"
-            className={`btn ${tab === key ? 'btn-primary' : 'btn-outline-secondary'}`}
-            aria-pressed={tab === key} onClick={() => setTab(key)}>{name}</button>
-        )}
-      </nav>
-      {tab === 'products'
-        ? <RetailProducts businessId={businessId} canOperate={canOperate} currencyCode={currencyCode} />
-        : tab === 'masters'
-          ? <RetailMasters businessId={businessId} canOperate={canOperate} />
-          : tab === 'purchases'
-            ? <RetailPurchases businessId={businessId} canOperate={canOperate}
-                locations={locations} roleCode={roleCode} currencyCode={currencyCode} />
-          : tab === 'stock'
-            ? <RetailStock businessId={businessId} canOperate={canOperate}
-                locations={locations} isOwner={roleCode === 'Owner'} />
-            : <RetailContacts key={tab} type={tab} businessId={businessId} canOperate={canOperate} />}
-    </>
-  )
+  switch (section) {
+    case 'products':
+      return <RetailProducts globalCatalogueEnabled={globalCatalogueEnabled} businessId={businessId} canOperate={canOperate} currencyCode={currencyCode} />
+    case 'masters':
+      return <RetailMasters businessId={businessId} canOperate={canOperate} />
+    case 'stock':
+      return <RetailStock userId={userId} businessId={businessId} canOperate={canOperate}
+        locations={locations} isOwner={roleCode === 'Owner'}
+        initialAlertLocationId={initialStockAlertLocationId} />
+    case 'purchases':
+      return <RetailPurchases userId={userId} globalCatalogueEnabled={globalCatalogueEnabled} initialApprovalsOnly={approvalsOnly} businessId={businessId} canOperate={canOperate}
+        locations={locations} roleCode={roleCode} currencyCode={currencyCode} />
+    case 'suppliers':
+    case 'customers':
+      return <RetailContacts type={section} businessId={businessId} canOperate={canOperate}
+        isOwner={roleCode === 'Owner'} currencyCode={currencyCode} userId={userId} />
+  }
 }
