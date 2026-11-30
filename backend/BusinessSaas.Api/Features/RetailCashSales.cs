@@ -13,6 +13,7 @@ public static class RetailCashSales
     {
         var group = app.MapGroup("/api/businesses/{businessId:long}/cash-sales").RequireAuthorization();
         group.MapGet("/products", Search);
+        group.MapGet("/catalogue-categories", CatalogueCategories);
         group.MapGet("/customers", SearchCustomers);
         group.MapGet("/receipt", FindReceipt);
         group.MapGet("/latest", Latest);
@@ -1040,16 +1041,33 @@ public static class RetailCashSales
         return Results.Ok(new { date, business.TimeZoneId, totals });
     }
 
+    private static async Task<IResult> CatalogueCategories(long businessId, long locationId,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await Shop(db, businessId, actor, locationId, cancellationToken: cancellationToken) is null) return Results.NotFound();
+        // Only categories with eligible products in this business; no cost or other master details.
+        return Results.Ok(await db.RetailCategories.AsNoTracking().Where(c => c.BusinessId == businessId && c.IsActive &&
+            db.RetailProducts.Any(p => p.BusinessId == businessId && p.CategoryId == c.Id && p.IsActive &&
+                p.SalePrice > 0 && p.TaxClassification == ""))
+            .OrderBy(c => c.Name).ThenBy(c => c.Id).Select(c => new { c.Id, c.Name }).ToListAsync(cancellationToken));
+    }
+
     private static async Task<IResult> Search(long businessId, long locationId, string? search,
-        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken cancellationToken, bool exact = false)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken cancellationToken, bool exact = false,
+        long? categoryId = null, int page = 1)
     {
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
             await Shop(db, businessId, actor, locationId, cancellationToken: cancellationToken) is null) return Results.NotFound();
         var term = search?.Trim().ToUpperInvariant() ?? "";
-        if (term.Length > 150 || (exact && term.Length == 0)) return Results.BadRequest();
+        if (term.Length > 150 || (exact && term.Length == 0) || page is < 1 or > 10000 || categoryId is <= 0 ||
+            (exact && (categoryId.HasValue || page != 1))) return Results.BadRequest();
         var eligible = db.RetailProducts.AsNoTracking()
             .Where(x => x.BusinessId == businessId && x.IsActive && x.SalePrice > 0 &&
                 x.TaxClassification == "");
+        if (categoryId.HasValue)
+            eligible = eligible.Where(p => p.CategoryId == categoryId && db.RetailCategories.Any(c =>
+                c.Id == p.CategoryId && c.BusinessId == businessId && c.IsActive));
         // Exact scans use the existing business/SKU and business/barcode indexes.
         // Both matches must be returned if a SKU collides with another product's barcode.
         var forms = GlobalProductEndpoints.BarcodeForms(term);
@@ -1058,13 +1076,13 @@ public static class RetailCashSales
                 x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
                 .OrderBy(x => x.Id).Take(2)
             : term.Length == 0
-                ? eligible.OrderBy(x => x.Name).ThenBy(x => x.Id).Take(30)
+                ? eligible.OrderBy(x => x.Name).ThenBy(x => x.Id).Skip((page - 1) * 30).Take(30)
                 : eligible.Where(x => x.Name.ToUpper().Contains(term) ||
                     x.Sku.Contains(term) || x.Barcode == term ||
                     x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
                     .OrderByDescending(x => x.Barcode == term || x.Sku == term ||
                         x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
-                    .ThenBy(x => x.Name).ThenBy(x => x.Id).Take(30);
+                    .ThenBy(x => x.Name).ThenBy(x => x.Id).Skip((page - 1) * 30).Take(30);
         return Results.Ok(await ReadCheckoutProducts(db, matches, businessId, locationId, config, cancellationToken));
     }
 

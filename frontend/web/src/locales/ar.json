@@ -82,5 +82,12 @@
   "pos.viewCart": "عرض السلة",
   "pos.quickCash": "نقد سريع",
   "pos.exactAmount": "المبلغ بالضبط",
-  "pos.remainingAmount": "المبلغ المتبقي"
+  "pos.remainingAmount": "المبلغ المتبقي",
+  "pos.categories": "الفئات",
+  "pos.categoryError": "تعذر تحميل الفئات. أغلق وأعد الفتح.",
+  "pos.loadingCategories": "جارٍ تحميل الفئات…",
+  "pos.allCategories": "جميع الفئات",
+  "pos.previousPage": "السابق",
+  "pos.nextPage": "التالي",
+  "pos.page": "صفحة"
 }

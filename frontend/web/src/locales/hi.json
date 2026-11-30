@@ -82,5 +82,12 @@
   "pos.viewCart": "कार्ट देखें",
   "pos.quickCash": "त्वरित नकद",
   "pos.exactAmount": "सटीक राशि",
-  "pos.remainingAmount": "शेष राशि"
+  "pos.remainingAmount": "शेष राशि",
+  "pos.categories": "श्रेणियाँ",
+  "pos.categoryError": "श्रेणियाँ लोड नहीं हो सकीं। पुनः खोलें।",
+  "pos.loadingCategories": "श्रेणियाँ लोड हो रही हैं…",
+  "pos.allCategories": "सभी श्रेणियाँ",
+  "pos.previousPage": "पिछला",
+  "pos.nextPage": "अगला",
+  "pos.page": "पृष्ठ"
 }

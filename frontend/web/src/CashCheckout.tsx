@@ -185,7 +185,13 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [historyRetry, setHistoryRetry] = useState(0)
   const validReceiptNumber = /^\d{1,19}$/.test(receiptNumber.trim()) && /[1-9]/.test(receiptNumber)
   const needsReview = basket.some(line => reviewProductIds.includes(line.productId))
-  const [search, setSearch] = useState('')
+  const [search, setSearchValue] = useState('')
+  const [cataloguePage, setCataloguePage] = useState(1)
+  const [categoryId, setCategoryId] = useState<number | null>(null)
+  const [categoryOpen, setCategoryOpen] = useState(false)
+  const [categories, setCategories] = useState<{ id: number; name: string }[] | null>(null)
+  const [categoryError, setCategoryError] = useState(false)
+  function setSearch(value: string) { setSearchValue(value); setCataloguePage(1) }
   const [products, setProducts] = useState<Product[]>([])
   const [catalogueView, setCatalogueView] = useState<'grid' | 'list'>('grid')
   const basketPanel = useRef<HTMLElement>(null)
@@ -315,7 +321,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     setProductsLoading(true)
     setHint('')
     const timer = setTimeout(() => {
-      api<Product[]>(`${base}/products?locationId=${locationId}&search=${encodeURIComponent(search)}`,
+      const query = new URLSearchParams({ locationId: String(locationId), search })
+      if (cataloguePage > 1) query.set('page', String(cataloguePage))
+      if (categoryId !== null) query.set('categoryId', String(categoryId))
+      api<Product[]>(`${base}/products?${query}`,
         { signal: controller.signal })
         .then(items => {
           if (controller.signal.aborted) return
@@ -325,7 +334,17 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         }).catch(cause => { if (!controller.signal.aborted) { setProductsLoading(false); setHint(cause instanceof Error ? cause.message : 'Unable to load products.') } })
     }, 200)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, search, locationId, dashboard.canOperate, pending, receipt, scanBusy, historyPage])
+  }, [base, search, locationId, dashboard.canOperate, pending, receipt, scanBusy, historyPage, cataloguePage, categoryId])
+
+  useEffect(() => {
+    if (!categoryOpen || !locationId || !dashboard.canOperate || pending || receipt) return
+    const controller = new AbortController()
+    setCategories(null); setCategoryError(false)
+    api<{ id: number; name: string }[]>(`${base}/catalogue-categories?locationId=${locationId}`, { signal: controller.signal })
+      .then(items => { if (!controller.signal.aborted) setCategories(items) })
+      .catch(() => { if (!controller.signal.aborted) setCategoryError(true) })
+    return () => controller.abort()
+  }, [base, categoryOpen, locationId, dashboard.canOperate, pending, receipt])
 
   useEffect(() => {
     if (!customerOpen || pending || receipt || !locationId || !dashboard.canOperate) return
@@ -856,7 +875,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               <MasterLookup id="pos-location" title="Select store location" value={locationId}
                 emptyLabel="Select location" options={locations}
                 disabled={busy || scanBusy || basket.length > 0 || !locations.length}
-                onChange={id => { setHistoryPage(0); setLocation(id); setCustomer(null) }} />}
+                onChange={id => { setHistoryPage(0); setLocation(id); setCustomer(null); setCategoryId(null); setCataloguePage(1) }} />}
           </div>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId}
             aria-expanded={historyPage > 0} aria-controls="pos-receipt-history"
@@ -882,6 +901,19 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             {scanBusy ? 'Checking…' : 'Scan / Enter'}
           </button>
         </form>}
+        {!historyPage && <div className="pos-catalogue-filters">
+          <button type="button" className="btn btn-outline-secondary btn-sm" aria-expanded={categoryOpen} onClick={() => setCategoryOpen(value => !value)}>{t('pos.categories')}</button>
+          {categoryOpen && (categoryError ? <span role="alert">{t('pos.categoryError')}</span> : categories === null ? <span role="status">{t('pos.loadingCategories')}</span> :
+            <select className="form-select form-select-sm" aria-label={t('pos.categories')} value={categoryId ?? ''} onChange={event => {
+              setCategoryId(event.target.value ? Number(event.target.value) : null); setCataloguePage(1)
+            }}><option value="">{t('pos.allCategories')}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>)}
+          {categoryId !== null && <button type="button" className="btn btn-link btn-sm" onClick={() => { setCategoryId(null); setCataloguePage(1) }}>{t('pos.allCategories')}</button>}
+          <div className="pos-catalogue-paging">
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || cataloguePage <= 1} onClick={() => setCataloguePage(page => page - 1)}>{t('pos.previousPage')}</button>
+            <span>{t('pos.page')} {cataloguePage}</span>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || products.length < 30 || cataloguePage >= 10000} onClick={() => setCataloguePage(page => page + 1)}>{t('pos.nextPage')}</button>
+          </div>
+        </div>}
         {productOpen && <LookupDialog title="Search items" searchId="pos-item-lookup-search"
           search={search} placeholder="Item code, name or barcode"
           columns={['Item code', 'Item name', 'Unit', 'Available stock', 'Sale price']}

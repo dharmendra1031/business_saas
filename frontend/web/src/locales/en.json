@@ -82,5 +82,12 @@
   "pos.viewCart": "View Cart",
   "pos.quickCash": "Quick cash",
   "pos.exactAmount": "Exact amount",
-  "pos.remainingAmount": "Remaining amount"
+  "pos.remainingAmount": "Remaining amount",
+  "pos.categories": "Categories",
+  "pos.categoryError": "Unable to load categories. Close and reopen to retry.",
+  "pos.loadingCategories": "Loading categories…",
+  "pos.allCategories": "All categories",
+  "pos.previousPage": "Previous",
+  "pos.nextPage": "Next",
+  "pos.page": "Page"
 }
