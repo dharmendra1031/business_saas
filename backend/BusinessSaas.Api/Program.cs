@@ -309,12 +309,31 @@ app.Use(async (context, next) =>
 });
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/api/ready", async (AppDbContext db, ILogger<Program> logger) =>
+app.MapGet("/api/ready", async (AppDbContext db, IDataProtectionProvider protection, ILogger<Program> logger) =>
 {
     if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(keyDirectory))
     {
         logger.LogError("Persistent encrypted Data Protection keys are required for readiness");
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    if (!app.Environment.IsDevelopment())
+    {
+        try
+        {
+            if (!Directory.Exists(keyDirectory))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            var protector = protection.CreateProtector("BusinessSaas.Readiness.v1");
+            const string probe = "ready";
+            if (protector.Unprotect(protector.Protect(probe)) != probe ||
+                !Directory.EnumerateFiles(keyDirectory!, "key-*.xml").Any())
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "Data Protection readiness check failed");
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
     }
 
     try
