@@ -130,6 +130,27 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.True(await db.BusinessTypes.AnyAsync(x => x.Code == "RETAIL" && x.IsSupported));
         }
 
+        // Simulate a newer schema history in the disposable CI database only.
+        // Never change a real applied migration or leave the synthetic entry behind.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            const string unknownMigration = "99991231000000_ReadinessSyntheticFutureMigration";
+            try
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion]) VALUES ({unknownMigration}, {"10.0.14"})");
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, (await owner.GetAsync("/api/ready")).StatusCode);
+                Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/health")).StatusCode);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM [__EFMigrationsHistory] WHERE [MigrationId] = {unknownMigration}");
+            }
+            Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/ready")).StatusCode);
+        }
+
         // Independent SQL Server contexts race on the same barcode-less identity.
         var duplicateName = "CATALOGUE-RACE-" + Guid.NewGuid().ToString("N");
         async Task<bool> AddCatalogueProduct(string brand, string pack)

@@ -319,9 +319,20 @@ app.MapGet("/api/ready", async (AppDbContext db, ILogger<Program> logger) =>
 
     try
     {
-        if (!await db.Database.CanConnectAsync() ||
-            db.Database.IsSqlServer() && (await db.Database.GetPendingMigrationsAsync()).Any())
+        if (!await db.Database.CanConnectAsync())
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+        if (db.Database.IsSqlServer())
+        {
+            // An older binary must not advertise readiness against a newer schema.
+            var applied = await db.Database.GetAppliedMigrationsAsync();
+            var expected = db.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
+            if (!expected.SetEquals(applied))
+            {
+                logger.LogError("Database migration history does not match this application release");
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }
 
         return Results.Ok(new { status = "ready" });
     }

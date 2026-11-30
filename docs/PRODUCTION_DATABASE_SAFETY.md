@@ -17,7 +17,11 @@ Use a private SQL Server staging environment and approved backup destination. Do
 
    Review any destructive statements before applying the script with an authorized SQL operator. Do not enable automatic production migration or edit an already-applied migration.
 
-5. Apply the approved script to the intended database, verify schema and tenant/business counts, then deploy the matching API/web build. Check `/api/ready` and run scoped smoke tests before accepting live traffic.
+5. Apply the approved script to the intended database, verify schema and tenant/business counts, then deploy the matching API/web build. Check `/api/ready` and run scoped smoke tests before accepting live traffic. Readiness requires the SQL Server migration history to match the running binary, rejecting both missing and unexpected migration IDs. It is not a full schema or data-integrity audit.
+
+### Financial schema rollback
+
+Do not run destructive EF downgrade scripts for posted inventory valuation, pricing and discount history. Some existing Down migrations remove financial snapshot columns. Do not edit already-applied migrations. Prefer a tested forward correction. If a restore is approved, first stop writes, preserve the current database and transaction logs, reconcile transactions after the backup point, and restore to a separate verified database before a controlled cutover. A previous binary must not be placed in service against an incompatible newer schema. Rehearse on a restored staging copy and obtain operator approval; CI backup/restore alone does not certify an actual merchant database upgrade.
 
 ## Backup and restore rehearsal (SQL Server)
 
