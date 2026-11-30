@@ -1507,6 +1507,48 @@ try {
   }
 
   {
+    const t = await scenario('pos-pricing-outage-recovery', { role: 'Cashier', hasProducts: true })
+    let settingsCalls = 0
+    let quoteCalls = 0
+    const item = { id: 451, name: 'Pricing Recovery Item', sku: 'REC-451',
+      barcode: '451002', salePrice: 25, available: 5, unitCode: 'PCS' }
+    await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [item]))
+    await t.page.route('**/api/businesses/1/cash-sales/pricing?*', route => {
+      settingsCalls++
+      return settingsCalls === 1 ? response(route, 503, {}) : response(route, 200, {
+        pricingRevision: 1, allowProductPriceEditing: false, enableDiscount: true, requiresQuote: true
+      })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/pricing-quote', route => {
+      quoteCalls++
+      assert.equal(route.request().postDataJSON().pricingRevision, 1)
+      return quoteCalls === 1 ? response(route, 409, { message: 'Temporary pricing conflict.' })
+        : response(route, 200, { maximumDiscount: 5 })
+    })
+    await t.login()
+    await t.page.getByRole('button', { name: /Add Pricing Recovery Item/ }).click()
+    const pay = t.page.getByRole('button', { name: /Pay \\/ Checkout/ })
+    const hold = t.page.getByRole('button', { name: 'Hold bill', exact: true })
+    await t.page.getByText('Unable to load pricing settings (HTTP 503).', { exact: false }).waitFor()
+    assert.equal(await pay.isDisabled(), true)
+    assert.equal(await hold.isDisabled(), true)
+    await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
+    await t.page.getByText('Temporary pricing conflict.', { exact: false }).waitFor()
+    assert.equal(await pay.isDisabled(), true)
+    assert.equal(await hold.isDisabled(), true)
+    await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
+    await t.page.waitForFunction(() => !document.querySelector('.pos-record-button')?.disabled)
+    assert.equal(await hold.isDisabled(), false)
+    assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Pricing Recovery Item' }).inputValue(), '1')
+    assert.match(await t.page.locator('.pos-total-row').innerText(), /₹25\.00/)
+    assert.equal(settingsCalls, 3)
+    assert.equal(quoteCalls, 2)
+    await t.check()
+    await t.context.close()
+    console.log('PASS POS pricing service failure and same-revision quote retry preserve basket and fail closed')
+  }
+
+  {
     const t = await scenario('pos-keyboard-shortcuts', { role: 'Cashier', hasProducts: true })
     const item = { id: 451, name: 'Keyboard Item', sku: 'KEY-451', barcode: '451001',
       salePrice: 25, available: 5, unitCode: 'PCS' }

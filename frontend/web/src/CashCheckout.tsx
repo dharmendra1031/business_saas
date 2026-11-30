@@ -175,7 +175,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [discountInput, setDiscountInput] = useState(String(pending?.discountAmount ?? heldInitial.active?.discountAmount ?? ''))
   const [pricingRefresh, setPricingRefresh] = useState(0)
   const [pricingOptions, setPricingOptions] = useState<(PricingOptions & { locationId: number }) | null>(null)
-  const [pricingLoadError, setPricingLoadError] = useState(false)
+  const [pricingLoadError, setPricingLoadError] = useState('')
   const [quote, setQuote] = useState<{ key: string; maximumDiscount: number; error: string } | null>(null)
   const [reviewProductIds, setReviewProductIds] = useState<number[]>(heldInitial.active?.reviewProductIds ?? [])
   const [receiptNumber, setReceiptNumber] = useState('')
@@ -222,7 +222,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const currentQuote = quote?.key === quoteKey ? quote : null
   const invalidDiscount = !Number.isFinite(discountCents) ||
     (discountCents > 0 && (!pricing?.enableDiscount || !currentQuote || discountCents > moneyCents(currentQuote.maximumDiscount)))
-  const invalidEditedPrice = basket.some(line => line.editedUnitPrice != null && !pricing?.allowProductPriceEditing)
+  const invalidEditedPrice = !!pricing && !pricing.allowProductPriceEditing && basket.some(line => line.editedUnitPrice != null)
   const pricingBlocked = !pricing || pricingLoadError || invalidDiscount || invalidEditedPrice ||
     (!!pricing?.requiresQuote && (!currentQuote || !!currentQuote.error))
 
@@ -230,10 +230,25 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     if (!locationId || pending) return
     const controller = new AbortController()
     setPricingOptions(null)
-    setPricingLoadError(false)
+    setPricingLoadError('')
     api<PricingOptions>(`${base}/pricing?locationId=${locationId}`, { signal: controller.signal })
-      .then(options => { if (!controller.signal.aborted) setPricingOptions({ ...options, locationId }) })
-      .catch(cause => { if (!controller.signal.aborted && !(cause instanceof SessionExpiredError)) setPricingLoadError(true) })
+      .then(options => {
+        if (controller.signal.aborted) return
+        if (!options || !Number.isSafeInteger(options.pricingRevision) ||
+          typeof options.allowProductPriceEditing !== 'boolean' ||
+          typeof options.enableDiscount !== 'boolean' || typeof options.requiresQuote !== 'boolean' ||
+          (options.enableDiscount && !options.requiresQuote)) {
+          setPricingLoadError('Pricing settings response is invalid. Check that the frontend and API versions match.')
+          return
+        }
+        setPricingOptions({ ...options, locationId })
+      })
+      .catch(cause => {
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
+        setPricingLoadError(cause instanceof ApiResponseError
+          ? 'Unable to load pricing settings (HTTP ' + cause.status + ').'
+          : 'Unable to connect to the pricing service.')
+      })
     return () => controller.abort()
   }, [base, locationId, pending, pricingRefresh])
 
@@ -251,7 +266,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       })
     }, 180)
     return () => { window.clearTimeout(timeout); controller.abort() }
-  }, [base, pricing?.requiresQuote, quoteKey, basket.length, pending, needsReview])
+  }, [base, pricing?.requiresQuote, quoteKey, basket.length, pending, needsReview, pricingRefresh])
 
   useEffect(() => { if (!basket.length) setDiscountInput('') }, [basket.length])
 
@@ -281,7 +296,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   }, [heldOpen, heldOperation, busy, heldBase, locationId])
 
   // Confirmation applies to the currently selected customer, basket and location.
-  useEffect(() => { setCreditConfirmed(false) }, [basket, customer, locationId])
+  useEffect(() => { setCreditConfirmed(false) }, [basket, customer, locationId, discountCents])
   const money = (amount: number) => Number.isFinite(amount)
     ? (business.currencyCode === 'INR' ? '₹' : business.currencyCode + ' ') + amount.toFixed(2) : '—'
 
@@ -1167,13 +1182,13 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           <div className="pos-subtotal-row"><span>{t('pricing.subtotal')}</span><strong>{money(subtotalCents / 100)}</strong></div>
           {basket.length > 0 && (pricingLoadError || currentQuote?.error || invalidEditedPrice || invalidDiscount) &&
             <p className="small text-danger" role="alert">
-              {currentQuote?.error || t(invalidDiscount ? 'pricing.discountInvalid' : 'pricing.review')}{' '}
+              {pricingLoadError || currentQuote?.error || t(invalidDiscount ? 'pricing.discountInvalid' : 'pricing.review')}{' '}
               {(pricingLoadError || currentQuote?.error || invalidEditedPrice || !pricing?.enableDiscount) &&
                 <button className="btn btn-link btn-sm p-0" type="button" onClick={() => {
                   setQuote(null)
                   setPricingRefresh(value => value + 1)
                   if (invalidEditedPrice) setBasket(lines => lines.map(line => ({ ...line, editedUnitPrice: undefined })))
-                  if (!pricing?.enableDiscount) setDiscountInput('')
+                  if (pricing && !pricing.enableDiscount) setDiscountInput('')
                 }}>{t('pricing.refresh')}</button>}
             </p>}
           {basket.length > 0 && pricing?.enableDiscount && <div className="pos-discount-row">
@@ -1182,7 +1197,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               max={currentQuote?.maximumDiscount} value={discountInput} disabled={busy || scanBusy}
               onFocus={event => event.currentTarget.select()}
               onClick={event => event.currentTarget.select()}
-              onChange={event => { setDiscountInput(event.target.value); setCash('') }} />
+              onChange={event => { setDiscountInput(event.target.value); setCash(''); setCreditConfirmed(false) }} />
             <small className="text-body-secondary" aria-live="polite">{t('pricing.availableDiscount')} {currentQuote && !currentQuote.error ? money(currentQuote.maximumDiscount) : '…'}</small>
           </div>}
           {hasUnsupportedAmount && <p role="alert" className="pos-field-status">
