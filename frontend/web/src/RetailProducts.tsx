@@ -7,6 +7,7 @@ import { moneyCents } from './posMoney'
 import { MasterLookup } from './LookupDialog'
 import GlobalProductPicker, { type AdoptedProduct } from './GlobalProductPicker'
 import BulkProductSetup from './BulkProductSetup'
+import { useLocalization } from './Localization'
 
 interface Product {
   id: number
@@ -72,15 +73,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed. Please try again.'
 }
 
-export default function RetailProducts({ businessId, canOperate, currencyCode, globalCatalogueEnabled = false, onCreated, onCancel }: {
+export default function RetailProducts({ businessId, canOperate, currencyCode, globalCatalogueEnabled = false, simpleEntry = false, onCreated, onCancel }: {
   onCreated?: (product: AdoptedProduct) => void
   onCancel?: () => void
   globalCatalogueEnabled?: boolean
+  simpleEntry?: boolean
   businessId: number
   canOperate: boolean
   currencyCode: string
 }) {
   const { run } = useActionFeedback()
+  const { t } = useLocalization()
   const embedded = !!onCreated
   const initialized = useRef(false)
   const writeLock = useRef(false)
@@ -458,6 +461,32 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               disabled={saving || inlineSaving} onChange={id => changeForm('categoryId', id)} />
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('categories')}>+ Add group</button>
           </div>
+          <div>
+            <label className="form-label" htmlFor="product-unit">Stock unit *</label>
+            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
+              options={[...options.units, ...(!unitSelected && form.unitId > 0
+                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
+              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={id => changeForm('unitId', id)} />
+            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
+          </div>
+          <div>
+            <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
+            <input id="product-sku" className="form-control" required={editingId !== null} maxLength={50}
+              minLength={2} pattern="[a-zA-Z0-9._/-]{2,50}" autoComplete="off"
+              aria-invalid={Boolean(skuError)} aria-describedby={skuError ? 'product-code-error' : undefined}
+              value={form.sku} onChange={event => changeForm('sku', event.target.value.toUpperCase())} />
+            {skuError && <div id="product-code-error" className="field-help text-danger">{skuError}</div>}
+          </div>
+          <div>
+            <label className="form-label" htmlFor="product-barcode">Barcode</label>
+            <input id="product-barcode" className="form-control" maxLength={64}
+              autoComplete="off" value={form.barcode} readOnly={products.some(item => item.id === editingId && item.globalProductId != null)}
+              onChange={event => changeForm('barcode', event.target.value)} />
+          </div>
+          <details className="form-wide product-extra-details" open={!simpleEntry || editingId !== null ? true : undefined}
+            onInvalid={event => { event.currentTarget.open = true }}>
+            <summary>{t('product.moreDetails')}</summary>
+            <div className="form-grid">
           {selectedGroup > 0 && <div>
             <label className="form-label" htmlFor="product-subgroup">Subgroup (optional)</label>
             <MasterLookup id="product-subgroup" title="Select subgroup" value={selectedSubgroup} emptyLabel="No subgroup"
@@ -478,14 +507,6 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onClick={() => beginInline('categories', selectedSubgroup)}>+ Add category</button>
           </div>}
           <div>
-            <label className="form-label" htmlFor="product-unit">Stock unit *</label>
-            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
-              options={[...options.units, ...(!unitSelected && form.unitId > 0
-                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
-              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={id => changeForm('unitId', id)} />
-            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
-          </div>
-          <div>
             <label className="form-label" htmlFor="product-brand">Brand (optional)</label>
             <MasterLookup id="product-brand" title="Select brand" value={form.brandId} emptyLabel="No brand"
               options={[{ id: 0, name: 'No brand' }, ...options.brands,
@@ -495,26 +516,14 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('brands')}>+ Add brand</button>
           </div>
           <div>
-            <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
-            <input id="product-sku" className="form-control" required={editingId !== null} maxLength={50}
-              minLength={2} pattern="[a-zA-Z0-9._/-]{2,50}" autoComplete="off"
-              aria-invalid={Boolean(skuError)} aria-describedby={skuError ? 'product-code-error' : undefined}
-              value={form.sku} onChange={event => changeForm('sku', event.target.value.toUpperCase())} />
-            {skuError && <div id="product-code-error" className="field-help text-danger">{skuError}</div>}
-          </div>
-          <div>
-            <label className="form-label" htmlFor="product-barcode">Barcode</label>
-            <input id="product-barcode" className="form-control" maxLength={64}
-              autoComplete="off" value={form.barcode} readOnly={products.some(item => item.id === editingId && item.globalProductId != null)}
-              onChange={event => changeForm('barcode', event.target.value)} />
-          </div>
-          <div>
             <label className="form-label" htmlFor="product-reorder">Low stock alert</label>
             <input id="product-reorder" className="form-control" type="number" min="0"
               max="9999999999.999" step="0.001" inputMode="decimal"
               value={form.reorderLevel} onChange={event => changeForm('reorderLevel', event.target.value)} />
             <div className="field-help">Leave blank to disable.</div>
           </div>
+            </div>
+          </details>
           {editingId !== null && <div className="form-check form-wide">
             <input id="product-status" type="checkbox" className="form-check-input" checked={form.isActive}
               onChange={event => changeForm('isActive', event.target.checked)} />

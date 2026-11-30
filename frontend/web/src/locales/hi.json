@@ -69,6 +69,8 @@
   "nav.myBusinesses": "मेरे व्यवसाय",
   "nav.open": "मेनू खोलें",
   "nav.close": "मेनू बंद करें",
+  "product.moreDetails": "उत्पाद की अतिरिक्त जानकारी (वैकल्पिक)",
+  "dashboard.optionalMasters": "श्रेणियाँ और इकाइयाँ देखें (वैकल्पिक)",
   "dashboard.quickActions": "रोज़ के काम",
   "dashboard.startBilling": "बिलिंग शुरू करें",
   "dashboard.managePurchases": "खरीद प्रबंधन",

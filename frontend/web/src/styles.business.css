@@ -329,3 +329,9 @@
   .business-owner-actions-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .owner-start-billing { width: 100%; }
 }
+
+/* Keep optional classification and reorder fields out of basic entry until requested. */
+.product-extra-details { min-width: 0; border: 1px solid #dce5f2; border-radius: 8px; padding: 10px 12px; }
+.product-extra-details > summary { cursor: pointer; color: #23476f; font-size: .87rem; font-weight: 730; min-height: 28px; }
+.product-extra-details[open] > summary { margin-bottom: 12px; }
+.product-extra-details > .form-grid { min-width: 0; padding: 0; }

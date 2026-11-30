@@ -69,6 +69,8 @@
   "nav.myBusinesses": "My Businesses",
   "nav.open": "Open navigation",
   "nav.close": "Close navigation",
+  "product.moreDetails": "More product details (optional)",
+  "dashboard.optionalMasters": "Review categories & units (optional)",
   "dashboard.quickActions": "Daily work",
   "dashboard.startBilling": "Start Billing",
   "dashboard.managePurchases": "Manage purchases",

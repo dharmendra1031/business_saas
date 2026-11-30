@@ -45,17 +45,20 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
       <p>{hasProducts ? 'Your catalog is ready for opening stock.' : 'Prepare your product catalog before recording stock.'}</p>
       <p>{locations.length ? 'Store location assigned' : 'A store location must be assigned before posting stock.'}</p>
       <ol className="business-setup-list">
-        <li><span>1</span><button type="button" onClick={() => onNavigate('masters')}>
-          Review categories &amp; units <ArrowRight size={15} /></button></li>
-        <li><span>2</span>{hasProducts ? <span>First product added</span> :
+        {!isOwner && <li><span>1</span><button type="button" onClick={() => onNavigate('masters')}>
+          Review categories &amp; units <ArrowRight size={15} /></button></li>}
+        <li><span>{isOwner ? 1 : 2}</span>{hasProducts ? <span>First product added</span> :
           <button type="button" onClick={() => onNavigate('products')}>
             Add your first product <ArrowRight size={15} /></button>}</li>
-        <li><span>3</span>{hasProducts && locations.length > 0 && dashboard.canOperate
+        <li><span>{isOwner ? 2 : 3}</span>{hasProducts && locations.length > 0 && dashboard.canOperate
           ? <button type="button" onClick={() => onNavigate('stock')}>
             Record opening stock <ArrowRight size={15} /></button>
           : <span>Record opening stock <small>{!hasProducts ? 'After adding products' :
             locations.length === 0 ? 'Requires a location' : 'Requires an active subscription'}</small></span>}</li>
       </ol>
+      {isOwner && <button type="button" className="business-setup-alert-link" onClick={() => onNavigate('masters')}>
+        {t('dashboard.optionalMasters')} <ArrowRight size={15} aria-hidden="true" />
+      </button>}
     </section>}
     {hasProducts && <>
       <section className="business-operational-section" aria-labelledby="business-overview-title">

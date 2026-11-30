@@ -69,6 +69,8 @@
   "nav.myBusinesses": "أنشطتي التجارية",
   "nav.open": "فتح القائمة",
   "nav.close": "إغلاق القائمة",
+  "product.moreDetails": "تفاصيل إضافية للمنتج (اختياري)",
+  "dashboard.optionalMasters": "مراجعة الفئات والوحدات (اختياري)",
   "dashboard.quickActions": "الأعمال اليومية",
   "dashboard.startBilling": "بدء البيع",
   "dashboard.managePurchases": "إدارة المشتريات",
