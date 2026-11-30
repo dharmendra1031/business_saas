@@ -778,7 +778,8 @@ try {
     await t.page.route(/\/api\/businesses\/1\/stock\/locations\/1(?:\?|$)/, route =>
       response(route, 200, {
         items: [{ id: 11, name: 'Blue Shirt', sku: 'BLUE-11',
-          isActive: true, reorderLevel: 4, quantity: stock, hasStockRecord: stock > 0 }],
+          isActive: true, reorderLevel: 4, quantity: stock, hasStockRecord: stock > 0,
+          inventoryValue: stock > 0 ? 80 : null }],
         total: 1, page: 1, pageSize: 20
       }))
 
@@ -849,7 +850,8 @@ try {
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
     const stockRow = t.page.locator('.retail-stock-list tbody tr').filter({ hasText: 'Blue Shirt' })
     await stockRow.getByText((2 * factor).toFixed(3)).waitFor()
-    assert.equal(await stockRow.locator('td').nth(2).innerText(), (2 * factor).toFixed(3))
+    assert.equal(await stockRow.locator('td').nth(2).locator('strong').innerText(), (2 * factor).toFixed(3))
+    await stockRow.getByText('Stock value: 80.00', { exact: true }).waitFor()
     await t.check()
     await t.context.close()
     console.log(converted ? 'PASS converted purchase and receiving validates exact base quantity' : retryPosting
