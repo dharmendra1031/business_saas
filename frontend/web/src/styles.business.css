@@ -335,3 +335,7 @@
 .product-extra-details > summary { cursor: pointer; color: #23476f; font-size: .87rem; font-weight: 730; min-height: 28px; }
 .product-extra-details[open] > summary { margin-bottom: 12px; }
 .product-extra-details > .form-grid { min-width: 0; padding: 0; }
+
+.purchase-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.purchase-action-hint { flex-basis: 100%; color: #405367; font-size: .8rem; text-align: end; }
+.purchase-receiving-summary { margin: 12px 0 0; padding: 10px 12px; background: #f4f7fc; border: 1px solid #dce5f2; border-radius: 7px; color: #23476f; font-size: .86rem; font-weight: 650; }

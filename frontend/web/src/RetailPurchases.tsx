@@ -162,6 +162,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     focusQuantity.current = null
   }, [lines])
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const receiveOnOpen = useRef(false)
   const [detail, setDetail] = useState<OrderDetail | null>(null)
   const [detailError, setDetailError] = useState('')
   const [receiving, setReceiving] = useState<Record<number, string>>({})
@@ -258,13 +259,14 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         if (controller.signal.aborted) return
         setDetail(value)
         setReceiving({})
-        setReceivingOpen(false)
+        setReceivingOpen(receiveOnOpen.current && roleCode === 'Owner' && canOperate && value.status === 'Approved' && value.lines.some(line => line.remainingQuantity > 0))
+        receiveOnOpen.current = false
       })
       .catch(cause => {
         if (!controller.signal.aborted && !(cause instanceof SessionExpiredError)) setDetailError(message(cause))
       })
     return () => controller.abort()
-  }, [basePath, selectedId, reload])
+  }, [basePath, selectedId, reload, roleCode, canOperate])
 
   function closeSupplierForm() {
     supplierDialog.current?.close()
@@ -364,6 +366,22 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       return quantity === 0 || (quantity <= line.remainingQuantity &&
         baseQuantity(quantity, line.conversionFactor ?? 1) !== null)
     })
+
+  function openOrder(id: number, receive = false) {
+    receiveOnOpen.current = receive
+    setSelectedId(id)
+    setReceivingKey(operationKey())
+    setReceiving({})
+    setReceivingOpen(false)
+    setError('')
+    setNotice('')
+  }
+
+  const fullReceiving = validReceiving && !!detail && detail.lines.every(line =>
+    Number(receiving[line.id] ?? '') === line.remainingQuantity)
+  const statusLabel = (status: string) => roleCode === 'Owner'
+    ? status === 'Draft' ? 'Pending approval' : status === 'Approved' ? 'Ready to receive' : status === 'Closed' ? 'Completed' : status
+    : status
 
   function toggleReceiving() {
     if (!detail || busy) return
@@ -511,7 +529,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         <h2>Purchase Orders</h2>
         {canOperate && !creating && selectedId === null && <button type="button" className="btn btn-primary"
           onClick={() => { setOrderKey(operationKey()); setCreating(true); setError(''); setNotice('') }}>
-          <Plus size={17} /> New Purchase Order</button>}
+          <Plus size={17} /> {roleCode === 'Owner' ? 'New Purchase' : 'New Purchase Order'}</button>}
       </div>
       {!canOperate && <div className="alert alert-warning" role="status">
         Subscription is inactive. Purchase records are read-only.
@@ -524,7 +542,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
 
       {creating && <form className="product-form" onSubmit={event => void createOrder(event)}>
-        <h3>New purchase order</h3>
+        <h3>{roleCode === 'Owner' ? 'New purchase' : 'New purchase order'}</h3>
         <div className="form-grid">
           <div>
             <label className="form-label" htmlFor={locations.length !== 1 ? 'purchase-location' : undefined}>Location *</label>
@@ -593,7 +611,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   <label className="visually-hidden" htmlFor="purchase-product">Item code or name</label>
                   <div className="input-group">
                     <input id="purchase-product" className="form-control" value={productSearch} autoComplete="off"
-                      placeholder="Item code" disabled={busy || resolving} maxLength={100}
+                      placeholder={roleCode === 'Owner' ? 'Product code or barcode' : 'Item code'} disabled={busy || resolving} maxLength={100}
                       onChange={event => setProductSearch(event.target.value)}
                       onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void resolveItemCode() } }} />
                     <button type="button" className="btn btn-outline-secondary" aria-label="Search items"
@@ -622,12 +640,13 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
             onClick={() => { resetOrderDraft(); setCreating(false) }}>Cancel</button>
           <button type="submit" className="btn btn-primary"
             disabled={busy || resolving || addingSupplier || supplierFormOpen || !supplierId || !validOrderLines}>
-            {busy ? 'Saving…' : roleCode === 'Owner' ? 'Save & Approve' : 'Submit for Approval'}
+            {busy ? 'Saving…' : roleCode === 'Owner' ? 'Save Purchase' : 'Submit for Approval'}
           </button>
           {roleCode === 'Owner' && <button type="submit" data-action="draft"
             className="btn btn-outline-secondary" disabled={busy || resolving || addingSupplier || supplierFormOpen || !supplierId || !validOrderLines}>
             Save Draft
           </button>}
+          {roleCode === 'Owner' && <small className="purchase-action-hint">Save Purchase approves the order. Stock changes only when you receive goods.</small>}
         </div>
         {lookup === 'supplier' && <LookupDialog title="Search suppliers" searchId="purchase-supplier-search"
           search={supplierSearch} placeholder="Supplier name, phone or email" columns={['Supplier', 'Phone']}
@@ -657,7 +676,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         onSelect={product => { setCatalogueOpen(false); addLine(product) }} />}
       {creating && privateProductOpen && canOperate && <dialog ref={privateProductDialog} className="entry-dialog" aria-label="New private product"
         onCancel={event => event.preventDefault()}>
-        <RetailProducts businessId={businessId} currencyCode={currencyCode} canOperate={canOperate}
+        <RetailProducts simpleEntry={roleCode === 'Owner'} businessId={businessId} currencyCode={currencyCode} canOperate={canOperate}
           onCancel={() => setPrivateProductOpen(false)} onCreated={product => { setPrivateProductOpen(false); addLine(product) }} />
       </dialog>}
       {creating && supplierFormOpen && <dialog ref={supplierDialog} className="entry-dialog" aria-labelledby="new-supplier-heading"
@@ -711,17 +730,13 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   <thead><tr><th>Order</th><th>Supplier</th><th>Location</th><th>Status</th><th></th></tr></thead>
                   <tbody>{orders.map(order => <tr key={order.id}>
                     <td>#{order.id}</td><td>{order.supplierName}</td>
-                    <td>{order.locationName}</td><td>{order.status}</td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary"
-                      onClick={() => {
-                setSelectedId(order.id)
-                setReceivingKey(operationKey())
-                setReceiving({})
-                setReceivingOpen(false)
-                setError('')
-                setNotice('')
-              }}>
-                      Details</button></td>
+                    <td>{order.locationName}</td><td>{statusLabel(order.status)}</td>
+                    <td><div className="purchase-row-actions">
+                      {roleCode === 'Owner' && canOperate && order.status === 'Approved' &&
+                        <button type="button" className="btn btn-sm btn-primary"
+                          aria-label={'Receive goods for purchase #' + order.id} onClick={() => openOrder(order.id, true)}>Receive goods</button>}
+                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => openOrder(order.id)}>Details</button>
+                    </div></td>
                   </tr>)}</tbody>
                 </table>
               </div>}
@@ -748,7 +763,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         {detailError && <div className="alert alert-danger">{detailError}</div>}
         {!detail && !detailError && <p role="status">Loading order…</p>}
         {detail && !receivingOpen && <>
-          <p>Status: <strong>{detail.status === 'Draft' && roleCode === 'Manager' ? 'Awaiting owner approval' : detail.status}</strong></p>
+          <p>Status: <strong>{detail.status === 'Draft' && roleCode === 'Manager' ? 'Awaiting owner approval' : statusLabel(detail.status)}</strong></p>
           {canOperate && roleCode === 'Owner' && detail.status === 'Draft' &&
             <button type="button" className="btn btn-primary mb-3" disabled={busy}
               onClick={() => void approve()}>{busy ? 'Saving…' : 'Approve purchase order'}</button>}
@@ -831,7 +846,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 <div className="table-responsive">
                   <table className="table table-sm align-middle business-record-table">
                     <thead><tr><th>Product</th><th className="text-end">Remaining</th>
-                      <th>Receive now</th></tr></thead>
+                      <th>Receive now</th>{roleCode === 'Owner' && <th className="text-end">Pending after</th>}</tr></thead>
                     <tbody>{detail.lines.filter(x => x.remainingQuantity > 0).map(line => <tr key={line.id}>
                       <td>{line.name}{line.unitCode && <span className="product-secondary">{line.unitCode}</span>}</td>
                       <td className="text-end">{line.remainingQuantity.toFixed(3)}</td>
@@ -846,13 +861,19 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                               ? 'Enter an exact base stock quantity.'
                               : `${baseQuantity(Number(receiving[line.id]), line.conversionFactor)} ${line.baseUnitCode} stock`}
                           </small>}</td>
+                      {roleCode === 'Owner' && <td className="text-end">{Number.isFinite(Number(receiving[line.id] ?? '')) &&
+                        Number(receiving[line.id] ?? '') >= 0 && Number(receiving[line.id] ?? '') <= line.remainingQuantity
+                        ? (Math.round((line.remainingQuantity - Number(receiving[line.id] ?? '')) * 1000) / 1000).toFixed(3) : '—'}</td>}
                     </tr>)}</tbody>
                   </table>
                 </div>
+                {roleCode === 'Owner' && validReceiving && <p className="purchase-receiving-summary" role="status">
+                  {fullReceiving ? 'Complete receiving — all remaining items will be received.' : 'Partial receiving — remaining items can be received later.'}
+                </p>}
                 <div className="form-footer">
                   <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={toggleReceiving}>Cancel</button>
                   <button className="btn btn-primary" type="submit" disabled={busy || !validReceiving}>
-                    {busy ? 'Processing…' : 'Receive & Post Stock'}
+                    {busy ? 'Processing…' : roleCode === 'Owner' ? 'Confirm & Update Stock' : 'Receive & Post Stock'}
                   </button>
                   <button className="btn btn-outline-secondary" type="submit"
                     data-action="draft" disabled={busy || !validReceiving}>Save Draft</button>

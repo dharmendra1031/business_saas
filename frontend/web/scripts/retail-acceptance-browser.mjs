@@ -181,7 +181,7 @@ try {
   // Continue with the same SQL-backed product through purchase, unpaid credit, return and collection.
   async function preparePurchase(actorPage, quantity) {
     await actorPage.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await actorPage.getByRole('button', { name: 'New Purchase Order' }).click()
+    await actorPage.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     if (await actorPage.locator('#purchase-location').count()) {
       await actorPage.locator('#purchase-location').click()
       await actorPage.locator('#purchase-location-search-option-' + source.id).click()
@@ -196,7 +196,7 @@ try {
   }
   await preparePurchase(page, 2)
   const purchaseCreated = page.waitForResponse(r => r.url().endsWith('/purchase-orders') && r.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Save & Approve' }).click()
+  await page.getByRole('button', { name: 'Save Purchase' }).click()
   const purchaseResponse = await purchaseCreated
   assert.equal(purchaseResponse.status(), 201)
   const purchase = await purchaseResponse.json()
@@ -207,7 +207,7 @@ try {
   await page.getByRole('button', { name: 'Receive goods' }).click()
   await page.getByRole('button', { name: 'Receive all remaining' }).click()
   const stockPosted = page.waitForResponse(r => r.url().includes('/purchase-orders/' + purchase.id + '/receivings/') && r.url().endsWith('/post') && r.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Receive & Post Stock' }).click()
+  await page.getByRole('button', { name: 'Confirm & Update Stock' }).click()
   assert.equal((await stockPosted).status(), 200)
   await page.getByText(/posted\. Stock and remaining PO quantity updated\./).waitFor()
   const receivedPurchase = await get(purchasePath)
@@ -447,6 +447,7 @@ try {
     return master.id
   }
   const groupId = await inlineMaster('group', 'Browser Group', 'categories')
+  await page.getByText('More product details (optional)', { exact: true }).click()
   const subgroupId = await inlineMaster('subgroup', 'Browser Subgroup', 'categories')
   const categoryId = await inlineMaster('category', 'Browser Category', 'categories')
   const unitId = await inlineMaster('unit', 'Browser Pieces', 'units', 'BRPCS')

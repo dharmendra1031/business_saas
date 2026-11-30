@@ -472,8 +472,8 @@ try {
     assert.equal(catalogReads.length, 0,
       'Reviewing purchase orders should not fetch supplier or product creation catalogs')
 
-    await t.page.getByRole('button', { name: /New Purchase Order/ }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor()
     assert.equal(await t.page.getByRole('heading', { name: 'Purchase order list' }).count(), 0,
       'Order entry must not show the unrelated register')
     const purchaseLayout = () => t.page.evaluate(() => {
@@ -548,7 +548,7 @@ try {
     await t.page.waitForFunction(() => document.activeElement?.id === 'purchase-qty-11')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).inputValue(), '',
       'Rate must be entered intentionally, not silently defaulted to zero')
-    assert.equal(await t.page.getByRole('button', { name: 'Save & Approve' }).isDisabled(), true)
+    assert.equal(await t.page.getByRole('button', { name: 'Save Purchase' }).isDisabled(), true)
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('4')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('25')
     await t.page.locator('.purchase-entry-table tbody tr').filter({ hasText: 'Blue Shirt' })
@@ -597,9 +597,9 @@ try {
     }
     await t.page.setViewportSize({ width: 1440, height: 900 })
     await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor()
     assert.equal(await t.page.locator('#purchase-supplier').inputValue(), '',
       'Canceled order must not keep the previous supplier')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).count(), 0,
@@ -641,7 +641,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.locator('#purchase-product').fill('BLUE-11')
@@ -772,7 +772,7 @@ try {
     await t.login()
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
@@ -781,22 +781,24 @@ try {
       await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('0.001')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
-      assert.equal(await t.page.getByRole('button', { name: 'Save & Approve' }).isDisabled(), true)
+      assert.equal(await t.page.getByRole('button', { name: 'Save Purchase' }).isDisabled(), true)
     }
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('2')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
     assert.equal(await t.page.getByRole('button', { name: 'Save Draft', exact: true }).count(), 1,
       'Owner can still save unfinished purchase orders as Draft')
     if (converted) await t.page.getByText('25 KG stock', { exact: true }).waitFor()
-    await t.page.getByRole('button', { name: 'Save & Approve' }).click()
+    await t.page.getByRole('button', { name: 'Save Purchase' }).click()
     await t.page.getByRole('heading', { name: 'Purchase order #71' }).waitFor()
     assert.equal(await t.page.getByRole('heading', { name: 'Purchase order list' }).count(), 0)
     await t.page.getByRole('button', { name: 'Receive goods' }).waitFor()
     assert.equal(order.status, 'Approved', 'Owner save must approve without a second click')
     assert.equal(stock, 0, 'Approval must not update stock')
     assert.equal(await t.page.getByRole('button', { name: 'Approve purchase order' }).count(), 0)
-    await t.page.getByRole('button', { name: 'Receive goods' }).click()
+    await t.page.getByRole('button', { name: 'Back to orders' }).click()
+    await t.page.getByRole('button', { name: 'Receive goods for purchase #71', exact: true }).click()
     await t.page.getByRole('form', { name: 'Goods receiving' }).waitFor()
+    assert.equal(await t.page.getByRole('columnheader', { name: 'Pending after', exact: true }).count(), 1)
     assert.equal(await t.page.getByRole('heading', { name: 'Receiving history' }).count(), 0)
     assert.equal(await t.page.getByRole('columnheader', { name: 'Ordered', exact: true }).count(), 0)
     await t.page.getByRole('button', { name: 'Back to purchase order' }).click()
@@ -804,13 +806,16 @@ try {
     await t.page.getByRole('button', { name: 'Receive goods' }).click()
     if (converted) {
       await t.page.getByRole('spinbutton', { name: 'Receive Blue Shirt' }).fill('0.001')
-      assert.equal(await t.page.getByRole('button', { name: 'Receive & Post Stock' }).isDisabled(), true)
+      assert.equal(await t.page.getByRole('button', { name: 'Confirm & Update Stock' }).isDisabled(), true)
     }
+    await t.page.getByRole('spinbutton', { name: 'Receive Blue Shirt' }).fill('1')
+    await t.page.getByText('Partial receiving — remaining items can be received later.', { exact: true }).waitFor()
     await t.page.getByRole('button', { name: 'Receive all remaining' }).click()
+    await t.page.getByText('Complete receiving — all remaining items will be received.', { exact: true }).waitFor()
     if (converted) await t.page.getByText('25 KG stock', { exact: true }).waitFor()
     assert.equal(await t.page.getByRole('button', { name: 'Save Draft', exact: true }).count(), 1,
       'Unfinished receivings can still be saved as Draft')
-    await t.page.getByRole('button', { name: 'Receive & Post Stock' }).click()
+    await t.page.getByRole('button', { name: 'Confirm & Update Stock' }).click()
     if (retryPosting) {
       await t.page.getByText('Receiving #91 was saved, but stock posting could not be confirmed.',
         { exact: false }).waitFor()
@@ -877,7 +882,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
@@ -923,7 +928,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
@@ -2576,6 +2581,7 @@ try {
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-unit')?.getAttribute('data-selected-id') === '32')
 
+    await t.page.getByRole('button', { name: '+ Add brand' }).scrollIntoViewIfNeeded()
     const brandLayout = await productLayout()
     await t.page.getByRole('button', { name: '+ Add brand' }).click()
     const brandDialog = t.page.getByRole('dialog', { name: 'Add brand', exact: true })
