@@ -33,8 +33,10 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   const [ownerEmail, setOwnerEmail] = useState('')
   const [owner, setOwner] = useState<VerifiedOwner | null>(null)
   const [missingOwner, setMissingOwner] = useState(false)
-  const [invitationReason, setInvitationReason] = useState('')
-  const [invitedEmail, setInvitedEmail] = useState('')
+  const [ownerPassword, setOwnerPassword] = useState('')
+  const [ownerPasswordConfirm, setOwnerPasswordConfirm] = useState('')
+  const [accountReason, setAccountReason] = useState('')
+  const [accountConfirmed, setAccountConfirmed] = useState(false)
   const [location, setLocation] = useState('Main Shop')
   const [key] = useState(operationKey)
   const [busy, setBusy] = useState(false)
@@ -71,9 +73,10 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
     try {
       const result = await api<VerifiedOwner>('/platform/owner-lookup?email=' +
         encodeURIComponent(ownerEmail.trim()))
-      if (!result.verified) throw new Error('The selected owner account is not email-verified.')
+      if (!result.verified) throw new Error('The selected owner account is not approved.')
       setOwner(result)
-      setInvitedEmail('')
+      setOwnerPassword('')
+      setOwnerPasswordConfirm('')
       setStep(2)
     } catch (cause) {
       if (!(cause instanceof SessionExpiredError)) {
@@ -83,23 +86,35 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
     } finally { setBusy(false) }
   }
 
-  async function sendOwnerInvitation() {
-    if (busy || !missingOwner || invitationReason.trim().length < 10) return
+  async function createOwnerAccount() {
+    if (busy || !missingOwner || !accountConfirmed || ownerPassword.length < 12 ||
+        ownerPassword.length > 128 || ownerPassword !== ownerPasswordConfirm ||
+        accountReason.trim().length < 10) return
     setBusy(true)
     setError('')
     try {
-      const issued = await post<{ email: string; status: string }>(
-        '/platform/owner-invitations', {
-          email: ownerEmail.trim(), reason: invitationReason.trim()
-        })
-      if (issued.status !== 'Sent') throw new Error('Email delivery was not confirmed.')
-      setInvitedEmail(issued.email)
+      const created = await post<VerifiedOwner>('/platform/owner-accounts', {
+        email: ownerEmail.trim(), password: ownerPassword, reason: accountReason.trim(), confirmed: true
+      })
+      if (!created?.verified || !Number.isSafeInteger(created.id) || created.id <= 0 ||
+          created.email.toLowerCase() !== ownerEmail.trim().toLowerCase())
+        throw new Error('Account creation status is uncertain.')
+      setOwner(created)
       setMissingOwner(false)
-      setInvitationReason('')
+      setAccountReason('')
+      setAccountConfirmed(false)
+      setStep(2)
     } catch (cause) {
-      if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to deliver invitation.')
-    } finally { setBusy(false) }
+      if (!(cause instanceof SessionExpiredError)) {
+        setMissingOwner(false)
+        setError((cause instanceof Error ? cause.message : 'Unable to create account.') +
+          ' Use Verify Owner before creating another account.')
+      }
+    } finally {
+      setOwnerPassword('')
+      setOwnerPasswordConfirm('')
+      setBusy(false)
+    }
   }
 
   async function create(event: FormEvent) {
@@ -163,7 +178,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
           <ArrowLeft size={16} /> Businesses
         </button>
         <h1>Create Business</h1>
-        <p>Provision one independent business and assign its verified Owner.</p>
+        <p>Provision one independent business and assign its approved Owner.</p>
       </div>
       <span className="provision-security"><ShieldCheck size={16} /> Platform Owner · MFA protected</span>
     </div>
@@ -244,7 +259,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
         {step === 1 && <>
           <div className="provision-form-intro"><span className="provision-intro-icon"><UserRound size={23} /></span>
             <div><h2 id="provision-title">Owner & Access</h2>
-              <p>Verify an existing account or invite the Owner by email before provisioning.</p></div>
+              <p>Find an existing account or create credentials directly for the Owner.</p></div>
           </div>
           <form onSubmit={event => void verifyOwner(event)}>
             <label className="form-label" htmlFor="provision-owner">Owner Email Address *</label>
@@ -255,25 +270,35 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
                 setOwnerEmail(event.target.value)
                 setOwner(null)
                 setMissingOwner(false)
-                setInvitedEmail('')
+                setOwnerPassword('')
+                setOwnerPasswordConfirm('')
+                setAccountReason('')
+                setAccountConfirmed(false)
                 setError('')
               }} />
-            <p className="field-help">Only an email-verified Owner can be assigned.</p>
-            {invitedEmail && <div className="alert alert-success" role="status">
-              Invitation emailed to {invitedEmail}. Ask the Owner to complete setup, then select Verify Owner.
-            </div>}
+            <p className="field-help">Email is the login ID. No invitation or email delivery is required.</p>
             {missingOwner && <div className="border rounded p-3 mt-3">
-              <h3 className="h6">Invite new Owner</h3>
-              <p className="field-help">An invitation email will be sent only if secure mail delivery is configured. The link expires after 48 hours.</p>
-              <label className="form-label" htmlFor="owner-invite-reason">Reason (audit log)</label>
-              <textarea id="owner-invite-reason" className="form-control" rows={2}
-                minLength={10} maxLength={200} value={invitationReason} disabled={busy}
-                placeholder="Reason for inviting this Owner"
-                onChange={event => setInvitationReason(event.target.value)} />
+              <h3 className="h6">Create Owner account</h3>
+              <label className="form-label" htmlFor="owner-password">Password (at least 12 characters)</label>
+              <input id="owner-password" type="password" className="form-control mb-2" autoComplete="new-password"
+                value={ownerPassword} maxLength={128} disabled={busy} onChange={event => setOwnerPassword(event.target.value)} />
+              <label className="form-label" htmlFor="owner-password-confirm">Confirm password</label>
+              <input id="owner-password-confirm" type="password" className="form-control mb-2" autoComplete="new-password"
+                value={ownerPasswordConfirm} maxLength={128} disabled={busy} onChange={event => setOwnerPasswordConfirm(event.target.value)} />
+              <label className="form-label" htmlFor="owner-account-reason">Reason (audit log)</label>
+              <textarea id="owner-account-reason" className="form-control mb-2" rows={2}
+                minLength={10} maxLength={200} value={accountReason} disabled={busy}
+                onChange={event => setAccountReason(event.target.value)} />
+              <label className="form-check">
+                <input type="checkbox" className="form-check-input" checked={accountConfirmed} disabled={busy}
+                  onChange={event => setAccountConfirmed(event.target.checked)} />
+                I confirm this account belongs to the intended Owner.
+              </label>
               <button type="button" className="btn btn-outline-primary mt-2"
-                disabled={busy || invitationReason.trim().length < 10}
-                onClick={() => void sendOwnerInvitation()}>
-                {busy ? 'Sending…' : 'Send secure email invitation'}
+                disabled={busy || !accountConfirmed || ownerPassword.length < 12 ||
+                  ownerPassword !== ownerPasswordConfirm || accountReason.trim().length < 10}
+                onClick={() => void createOwnerAccount()}>
+                {busy ? 'Creating…' : 'Create Owner account'}
               </button>
             </div>}
             <div className="form-footer"><button className="btn btn-outline-secondary" type="button" disabled={busy}
@@ -316,7 +341,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
           <dl className="provision-review">
             <div><dt>Business</dt><dd>{name.trim()}</dd></div>
             <div><dt>Type</dt><dd>{currentType?.name}</dd></div>
-            <div><dt>Owner</dt><dd>{owner?.email} <span className="provision-verified">Verified</span></dd></div>
+            <div><dt>Owner</dt><dd>{owner?.email} <span className="provision-verified">Approved</span></dd></div>
             <div><dt>Market</dt><dd>{market?.name} · {currency}</dd></div>
             <div><dt>Timezone</dt><dd>{timeZone}</dd></div>
             <div><dt>Plan</dt><dd>Starter · {trialDays}-day trial</dd></div>

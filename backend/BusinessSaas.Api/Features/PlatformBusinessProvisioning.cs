@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System.Data.Common;
 using System.Security.Claims;
 using BusinessSaas.Api.Data;
@@ -44,10 +45,40 @@ public static class PlatformBusinessProvisioning
             if (!owner.EmailConfirmed)
                 return Results.Conflict(new
                 {
-                    message = "This account's email has not been verified. Confirm ownership before assigning a business."
+                    message = "This account is not approved. Confirm ownership before assigning a business."
                 });
 
             return Results.Ok(new { owner.Id, owner.Email, verified = true });
+        });
+
+        // Manual account approval by the MFA-verified platform owner, not mailbox verification.
+        group.MapPost("/owner-accounts", async (CreateOwnerAccountRequest request,
+            ClaimsPrincipal actor, IConfiguration config, UserManager<AppUser> users, AppDbContext db) =>
+        {
+            if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
+            var email = request.Email?.Trim() ?? "";
+            var reason = request.Reason?.Trim() ?? "";
+            if (email.Length is < 5 or > 254 || !new EmailAddressAttribute().IsValid(email) ||
+                reason.Length is < 10 or > 200 || !request.Confirmed ||
+                request.Password is not { Length: >= 12 and <= 128 })
+                return Results.BadRequest(new { message = "Enter a valid login email, a 12–128 character password, an audit reason and confirm the account." });
+
+            await using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            if (await users.FindByEmailAsync(email) is not null)
+                return Results.Conflict(new { message = "Account already exists. Use Owner lookup; credentials will not be changed." });
+            var owner = new AppUser { UserName = email, Email = email, EmailConfirmed = true };
+            var result = await users.CreateAsync(owner, request.Password);
+            if (!result.Succeeded)
+                return Results.BadRequest(new { message = string.Join(" ", result.Errors.Select(x => x.Description)) });
+            db.PlatformAuditEvents.Add(new PlatformAuditEvent {
+                ActorUserId = long.Parse(actor.FindFirstValue(ClaimTypes.NameIdentifier)!),
+                Action = "OwnerAccount.CreatedByAdmin", TargetType = "User", TargetId = owner.Id,
+                Reason = reason, NewValue = "Account approved manually; no email verification performed"
+            });
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return Results.Created("/api/platform/owner-lookup?email=" + Uri.EscapeDataString(email),
+                new { owner.Id, owner.Email, verified = true });
         });
 
         group.MapPost("/businesses", async (ProvisionBusinessRequest request,
@@ -80,7 +111,7 @@ public static class PlatformBusinessProvisioning
             if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config))
                 return Results.BadRequest(new { message = "Choose an existing verified business owner account." });
             if (!owner.EmailConfirmed)
-                return Results.Conflict(new { message = "The owner must verify their email before assignment." });
+                return Results.Conflict(new { message = "The owner account must be approved before assignment." });
 
             // The current CreatedByUserId column is also used by existing owner
             // directories. Keep its legacy owner association; the actual platform
@@ -161,7 +192,7 @@ public static class PlatformBusinessProvisioning
                     Action = "Business.Provisioned",
                     TargetType = "Business",
                     TargetId = business.Id,
-                    Reason = "Platform provisioning: verified account assigned as Owner",
+                    Reason = "Platform provisioning: approved account assigned as Owner",
                     NewValue = $"OwnerUserId:{owner.Id}"
                 });
                 await db.SaveChangesAsync();
@@ -203,6 +234,8 @@ public static class PlatformBusinessProvisioning
     }
 
     private sealed record ProvisioningBlock(string Code, string Message);
+
+    private sealed record CreateOwnerAccountRequest(string? Email, string? Password, string? Reason, bool Confirmed);
 
     private sealed record ProvisionBusinessRequest(
         string? Name, long BusinessTypeId, string? CountryCode,

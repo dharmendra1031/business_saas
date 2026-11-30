@@ -60,7 +60,7 @@ public static class BusinessStaffEndpoints
             if (account is null)
                 return Results.BadRequest(new
                 {
-                    message = "This account does not exist. Ask the user to register first."
+                    message = "This account does not exist. Ask the platform administrator to create it first."
                 });
             if (PlatformOwner.IsOwnerId(account.Id, configuration))
                 return Results.BadRequest(new { message = "Platform owner cannot join a customer business." });

@@ -23,7 +23,7 @@ public static class AuthEndpoints
         {
             if (!environment.IsDevelopment())
                 return Results.Problem(
-                    "Registration is unavailable until verified email delivery is configured.",
+                    "Public registration is disabled. Contact the administrator for an account.",
                     statusCode: StatusCodes.Status503ServiceUnavailable);
 
             var email = request.Email?.Trim() ?? "";
