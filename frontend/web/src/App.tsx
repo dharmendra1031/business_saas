@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, ArrowRight, BarChart3, Boxes, Building2, CreditCard, LayoutDashboard, LogOut, Menu, Package, ReceiptText, Search, Settings2, ShieldCheck, ShoppingCart, Store, Tags, Truck, UserRound, Users } from 'lucide-react'
+import { Activity, ArrowRight, BarChart3, Boxes, Building2, CreditCard, LayoutDashboard, LogOut, Menu, Package, ReceiptText, Search, Settings2, ShieldCheck, ShoppingCart, Store, Tags, Truck, Users } from 'lucide-react'
 import { api, ApiResponseError, resetCsrf, SessionExpiredError, setSessionExpiredHandler, type Business, type RetailDashboard, type User } from './api'
 import CashCheckout from './CashCheckout'
-import TeamMembers from './TeamMembers'
 import RetailCatalog, { type RetailSection } from './RetailCatalog'
 import BusinessOverview from './BusinessOverview'
-import BusinessPreview, { type BusinessPreviewModule } from './BusinessPreview'
+import BusinessPreview, { type BusinessPreviewModule, type SettingsTab } from './BusinessPreview'
 import PlatformAdmin, { type PlatformSection } from './PlatformAdmin'
 import PlatformMfaSetup from './PlatformMfaSetup'
 import AuthPage from './AuthPage'
@@ -45,6 +44,7 @@ export default function App() {
   const [stockAlertLocationId, setStockAlertLocationId] = useState<number | null>(null)
   const [billingBusiness, setBillingBusiness] = useState<{ id: number; name: string } | null>(null)
   const [retailPage, setRetailPage] = useState<RetailPage>('overview')
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
   const [error, setError] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
@@ -180,6 +180,7 @@ export default function App() {
       }
       setApprovalList(false)
       setStockAlertLocationId(null)
+      setSettingsTab('general')
       setDashboard(details)
       setRetailPage(!showOverview && details.cashSaleEnabled && details.roleCode === 'Cashier' ? 'cash' : 'overview')
       setPage('retail')
@@ -264,6 +265,10 @@ export default function App() {
     setApprovalList(false)
     setError('')
     if (section === 'stock') setStockAlertLocationId(null)
+    if (dashboard?.roleCode === 'Owner' && (section === 'team' || section === 'masters' || section === 'settings')) {
+      setSettingsTab(section === 'team' ? 'staff' : section === 'masters' ? 'masters' : 'general')
+      section = 'settings'
+    }
     if (section === 'overview' && dashboard) void refreshDashboard()
     else {
       dashboardRefreshVersion.current++
@@ -329,7 +334,27 @@ export default function App() {
           }}>
           <Building2 size={18} /> {page === 'retail' ? t('nav.switch') : t('nav.myBusinesses')}
         </button>}
-        {page === 'retail' && dashboard && <>
+        {page === 'retail' && dashboard?.roleCode === 'Owner' && <>
+          <div className="sidebar-heading">{t('nav.businessOps')}</div>
+          {([
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['cash', 'nav.pos', ShoppingCart],
+            ['products', 'nav.products', Package],
+            ['purchases', 'nav.purchases', Truck],
+            ['stock', 'nav.stock', Boxes],
+            ['sales', 'nav.sales', ReceiptText],
+            ['customers', 'nav.customers', Users],
+            ['suppliers', 'nav.suppliers', Truck],
+            ['reports', 'nav.reports', BarChart3],
+            ['settings', 'nav.settings', Settings2]
+          ] as const).filter(([section]) => section !== 'cash' || dashboard.cashSaleEnabled)
+            .map(([section, label, Icon]) => <button key={section} type="button"
+              ref={section === 'overview' && businesses.length <= 1 ? businessNav : undefined}
+              className={`nav-entry${section === 'cash' ? ' pos-nav-entry' : ''}${['sales', 'reports', 'settings'].includes(section) ? ' business-preview-nav' : ''}${retailPage === section ? ' active' : ''}`}
+              aria-current={retailPage === section ? 'page' : undefined}
+              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{t(label)}</span></button>)}
+        </>}
+        {page === 'retail' && dashboard && dashboard.roleCode !== 'Owner' && <>
           <div className="sidebar-heading">{dashboard.roleCode === 'Cashier' ? t('nav.checkout') : t('nav.businessOps')}</div>
           {([
             ['overview', 'nav.dashboard', LayoutDashboard],
@@ -356,24 +381,6 @@ export default function App() {
               aria-current={retailPage === section ? 'page' : undefined}
               onClick={() => navigateRetail(section)}><Icon size={18} /> {t(label)}</button>)}
           </>}
-          {dashboard.roleCode === 'Owner' && <>
-            <div className="sidebar-heading">{t('nav.salesReports')}</div>
-            {([
-              ['sales', 'nav.sales', ReceiptText],
-              ['reports', 'nav.reports', BarChart3]
-            ] as const).map(([section, label, Icon]) => <button key={section} type="button"
-              className={`nav-entry business-preview-nav${retailPage === section ? ' active' : ''}`}
-              aria-current={retailPage === section ? 'page' : undefined}
-              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{t(label)}</span></button>)}
-          </>}
-          {dashboard.roleCode === 'Owner' && <button type="button"
-            className={`nav-entry${retailPage === 'team' ? ' active' : ''}`}
-            aria-current={retailPage === 'team' ? 'page' : undefined}
-            onClick={() => navigateRetail('team')}><UserRound size={18} /> {t('nav.staff')}</button>}
-          {dashboard.roleCode === 'Owner' && <button type="button"
-            className={`nav-entry business-preview-nav${retailPage === 'settings' ? ' active' : ''}`}
-            aria-current={retailPage === 'settings' ? 'page' : undefined}
-            onClick={() => navigateRetail('settings')}><Settings2 size={18} /> <span>{t('nav.settings')}</span></button>}
         </>}
         {canViewPlatform && page === 'platform' && <>
           <div className="sidebar-heading">{t('nav.superAdmin')}</div>
@@ -545,9 +552,8 @@ export default function App() {
               {retailPage === 'overview' && dashboard.roleCode !== 'Cashier' && <>
                 <BusinessOverview dashboard={dashboard}
                   onNavigate={(section, alertLocationId) => {
-                    setApprovalList(false)
+                    navigateRetail(section)
                     if (section === 'stock') setStockAlertLocationId(alertLocationId ?? null)
-                    setRetailPage(section)
                   }}
                   onReviewApprovals={() => { setApprovalList(true); setRetailPage('purchases') }} />
               </>}
@@ -564,11 +570,10 @@ export default function App() {
                   businessId={dashboard.business.id} canOperate={dashboard.canOperate}
                   currencyCode={dashboard.business.currencyCode} locations={dashboard.locations}
                   roleCode={dashboard.roleCode} initialStockAlertLocationId={stockAlertLocationId} />}
-              {retailPage === 'team' && dashboard.roleCode === 'Owner' &&
-                <TeamMembers businessId={dashboard.business.id} canOperate={dashboard.canOperate} cashSaleEnabled={!!dashboard.cashSaleEnabled} locations={dashboard.locations} />}
               {(retailPage === 'sales' || retailPage === 'reports' || retailPage === 'settings') &&
                 dashboard.roleCode === 'Owner' && user && <BusinessPreview key={user.id + '-' + dashboard.business.id + '-' + retailPage}
                   module={retailPage} dashboard={dashboard} userId={user.id}
+                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab}
                   onBillingUpdated={() => void refreshDashboard(true)} />}
             </>
           )}

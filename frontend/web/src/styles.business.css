@@ -313,3 +313,19 @@
 .lookup-status { min-height: 1.25rem; }
 .lookup-results tbody tr { cursor: pointer; }
 .lookup-results thead { position: sticky; top: 0; background: #fff; }
+
+/* Owner shortcuts are deliberately limited to daily work; settings stay grouped. */
+.business-owner-actions { margin-bottom: 14px; padding: 14px; }
+.business-owner-actions-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.business-shell .business-owner-actions-header h2 { margin: 0; font-size: 1.06rem; font-weight: 780; color: #000; }
+.owner-start-billing { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 46px; font-weight: 730; }
+.business-owner-actions-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.business-owner-actions-grid button { display: flex; align-items: center; text-align: start; gap: 10px; min-width: 0; min-height: 46px; padding: 10px 12px; border: 1px solid #dce5f2; border-radius: 8px; color: #23476f; background: #f8faff; font-weight: 700; font-size: .85rem; }
+.business-owner-actions-grid button svg { flex-shrink: 0; }
+.business-owner-actions-grid button span { overflow-wrap: anywhere; }
+.business-owner-actions-grid button:hover { background: #edf3fd; border-color: #a1bbeb; }
+.business-owner-actions-grid button:focus-visible { outline: 3px solid #80aef2; outline-offset: 2px; }
+@media (max-width: 680px) {
+  .business-owner-actions-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .owner-start-billing { width: 100%; }
+}

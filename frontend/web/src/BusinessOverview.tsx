@@ -1,13 +1,15 @@
-import { ArrowRight, ClipboardCheck } from 'lucide-react'
+import { ArrowRight, Boxes, ClipboardCheck, Package, ShoppingCart, Truck, Users, UserRound } from 'lucide-react'
+import { useLocalization } from './Localization'
 import type { RetailDashboard } from './api'
 
-type SetupAction = 'masters' | 'products' | 'stock'
+type SetupAction = 'masters' | 'products' | 'stock' | 'cash' | 'purchases' | 'customers' | 'suppliers' | 'team'
 
 export default function BusinessOverview({ dashboard, onNavigate, onReviewApprovals }: {
   dashboard: RetailDashboard
   onNavigate: (page: SetupAction, alertLocationId?: number) => void
   onReviewApprovals: () => void
 }) {
+  const { t } = useLocalization()
   const { roleCode, locations, subscription, accessStatus, hasProducts, pendingApprovals } = dashboard
   const isOwner = roleCode === 'Owner'
   // Owner-only figures must remain hidden even if a server response is malformed.
@@ -69,6 +71,28 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
             </div>
         </div>}
       </section>
+      {isOwner && <section className="content-section business-owner-actions" aria-label={t('dashboard.quickActions')}>
+        <div className="business-owner-actions-header">
+          <h2>{t('dashboard.quickActions')}</h2>
+          {dashboard.cashSaleEnabled && dashboard.canOperate && locations.length > 0 &&
+            <button type="button" className="btn btn-primary owner-start-billing" onClick={() => onNavigate('cash')}>
+              <ShoppingCart size={20} /> {t('dashboard.startBilling')} <ArrowRight size={17} aria-hidden="true" />
+            </button>}
+        </div>
+        <div className="business-owner-actions-grid">
+          {([
+            ['purchases', 'dashboard.managePurchases', Truck],
+            ['products', 'dashboard.manageProducts', Package],
+            ['stock', 'dashboard.manageStock', Boxes],
+            ['customers', 'dashboard.manageCustomers', Users],
+            ['suppliers', 'dashboard.manageSuppliers', Truck],
+            ['team', 'dashboard.manageStaff', UserRound]
+          ] as const).map(([section, label, Icon]) =>
+            <button type="button" key={section} onClick={() => onNavigate(section)}>
+              <Icon size={19} aria-hidden="true" /><span>{t(label)}</span>
+            </button>)}
+        </div>
+      </section>}
 
       {(isOwner || locations.length === 0) && <section className="content-section business-dashboard-panel" aria-labelledby="business-attention-title">
         <h2 id="business-attention-title">Attention Needed</h2>

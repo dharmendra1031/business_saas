@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { LanguageSelect, useLocalization } from './Localization'
 import {
-  CreditCard, FileText, ReceiptText, RotateCcw, Store
+  CreditCard, FileText, ReceiptText, RotateCcw, Store, Tags, Users
 } from 'lucide-react'
 import type { RetailDashboard } from './api'
 import BusinessPostedSales from './BusinessPostedSales'
@@ -12,8 +12,12 @@ import BusinessRegisterClosing from './BusinessRegisterClosing'
 import BusinessBillingSettings from './BusinessBillingSettings'
 import BusinessReceiptSettings from './BusinessReceiptSettings'
 import SubscriptionCheckout from './SubscriptionCheckout'
+import TeamMembers from './TeamMembers'
+import RetailMasters from './RetailMasters'
 
 export type BusinessPreviewModule = 'sales' | 'reports' | 'settings'
+export type SettingsTab = 'general' | 'print' | 'billing' | 'subscription' | 'staff' | 'masters'
+const settingsTabs: SettingsTab[] = ['general', 'print', 'billing', 'subscription', 'staff', 'masters']
 
 const modules = {
   sales: {
@@ -37,20 +41,27 @@ const modules = {
       { name: 'General', Icon: Store, title: 'Business Identity', description: 'Registered business and market information.' },
       { name: 'Invoice & Print', Icon: FileText, title: 'Invoice & Print', description: '80mm/A4 templates and visible receipt fields.' },
       { name: 'Billing & Payments', Icon: CreditCard, title: 'Billing & Payments', description: 'Choose which released payment methods are available for your store.' },
-      { name: 'Subscription & billing', Icon: CreditCard, title: 'Subscription & billing', description: 'Manage your business subscription.' }
+      { name: 'Subscription & billing', Icon: CreditCard, title: 'Subscription & billing', description: 'Manage your business subscription.' },
+      { name: 'Staff & Access', Icon: Users, title: 'Staff & Access', description: 'Manage staff accounts and branch permissions.' },
+      { name: 'Product Masters', Icon: Tags, title: 'Product Masters', description: 'Manage product groups, categories, brands and units.' }
     ]
   }
 } as const
 
-export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated }: {
+export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated, settingsTab, onSettingsTabChange }: {
   module: BusinessPreviewModule
   dashboard: RetailDashboard
   userId: number
   onBillingUpdated?: () => void
+  settingsTab: SettingsTab
+  onSettingsTabChange: (tab: SettingsTab) => void
 }) {
   const { t } = useLocalization()
   const item = modules[module]
-  const [tab, setTab] = useState(0)
+  const [reportTab, setReportTab] = useState(0)
+  const tab = module === 'settings' ? settingsTabs.indexOf(settingsTab) : reportTab
+  const selectTab = (index: number) => module === 'settings'
+    ? onSettingsTabChange(settingsTabs[index]) : setReportTab(index)
   const selected = item.tabs[tab]
   const generalSettings = module === 'settings' && tab === 0
   const subscriptionSettings = module === 'settings' && tab === 3 && dashboard.roleCode === 'Owner'
@@ -71,13 +82,18 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
         const TabIcon = entry.Icon
         return <button type="button" role="tab" aria-selected={index === tab}
           className={index === tab ? 'is-active' : ''} key={entry.name}
-          onClick={() => setTab(index)}>
-          <TabIcon size={17} /> {entry.name}
+          onClick={() => selectTab(index)}>
+          <TabIcon size={17} /> {module === 'settings' && index === 4 ? t('nav.staff') : module === 'settings' && index === 5 ? t('nav.masters') : entry.name}
         </button>
       })}
     </div>
 
-    <section className="content-section business-preview-content" role="tabpanel">
+    {module === 'settings' && tab === 4 ? <div role="tabpanel">
+      <TeamMembers businessId={dashboard.business.id} canOperate={dashboard.canOperate}
+        cashSaleEnabled={!!dashboard.cashSaleEnabled} locations={dashboard.locations} />
+    </div> : module === 'settings' && tab === 5 ? <div role="tabpanel">
+      <RetailMasters businessId={dashboard.business.id} canOperate={dashboard.canOperate} />
+    </div> : <section className="content-section business-preview-content" role="tabpanel">
       {!subscriptionSettings && <h3>{selected.title}</h3>}
       {!subscriptionSettings && !postedSales && !postedReturns && <p className="business-preview-description">{dailySales ? 'Daily sales, returns and cash receipts by payment scope.' : selected.description}</p>}
       {subscriptionSettings ? <SubscriptionCheckout key={dashboard.business.id} businessId={dashboard.business.id} /> :
@@ -99,6 +115,6 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
         <div><dt>Authorized locations</dt><dd>{dashboard.locations.length.toLocaleString()}</dd></div>
       </dl> : null}
       {generalSettings && <div className="mt-3"><p>{t('settings.languageHint')}</p><LanguageSelect /></div>}
-    </section>
+    </section>}
   </div>
 }

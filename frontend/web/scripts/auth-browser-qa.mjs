@@ -437,6 +437,13 @@ try {
       'An unsupported activity feed must not be an empty panel')
     assert.equal(await t.page.getByRole('heading', { name: 'Complete store setup' }).count(), 0)
     assert.equal(await t.page.locator('.business-action-card').count(), 0)
+    const actions = t.page.getByRole('region', { name: 'Daily work' })
+    assert.equal(await actions.getByRole('button').count(), 6)
+    for (const width of [1366, 768, 360]) {
+      await t.page.setViewportSize({ width, height: 820 })
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1)
+    }
+    await t.page.setViewportSize({ width: 1366, height: 768 })
     await t.screenshot('BUS-01-owner-operational-desktop')
     await t.page.getByRole('button', { name: /Review 3 draft purchase orders/ }).click()
     await t.page.getByRole('heading', { name: 'Purchase Orders', level: 2 }).waitFor()
@@ -2239,7 +2246,8 @@ try {
       }))
     await t.login()
     if (width === 360) await t.page.getByRole('button', { name: 'Open navigation' }).click()
-    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Product Masters' }).click()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Business Settings' }).click()
+    await t.page.getByRole('tab', { name: 'Product Masters', exact: true }).click()
     await t.page.getByRole('heading', { name: 'Product Masters' }).waitFor()
     assert.equal(await t.page.locator('.business-master-tabs button').count(), 5)
     await t.page.getByRole('button', { name: 'Subgroups', exact: true }).click()
@@ -2815,6 +2823,12 @@ try {
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
     assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Cash Register' }).count(), 0,
       'Unreleased cash register must not appear in the owner workspace')
+    assert.ok(await t.page.locator('.app-sidebar .nav-entry').count() <= 10)
+    assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Staff & Access' }).count(), 0)
+    assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Product Masters' }).count(), 0)
+    await t.page.getByRole('button', { name: 'Manage staff', exact: true }).click()
+    await t.page.getByRole('heading', { name: 'Team Access', exact: true }).waitFor()
+    assert.equal(await t.page.getByRole('tab', { name: 'Staff & Access' }).getAttribute('aria-selected'), 'true')
     const modules = [
       ['Products', 'Products', 'BUS-06-products-compact'],
       ['Purchase Orders', 'Purchase Orders', 'BUS-20-purchases-compact'],
@@ -2828,7 +2842,9 @@ try {
       ['Business Settings', 'Business Settings', null]
     ]
     for (const [label, heading, shot] of modules) {
-      await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: label }).first().click()
+      const settingsChild = ['Product Masters', 'Staff & Access'].includes(label)
+      await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: settingsChild ? 'Business Settings' : label }).first().click()
+      if (settingsChild) await t.page.getByRole('tab', { name: label, exact: true }).click()
       await t.page.getByRole('heading', { name: heading, exact: true, level: 2 }).waitFor()
       assert.equal(await t.page.locator('.business-page-header').count(), 0,
         label + ': duplicated page hero must not render')
