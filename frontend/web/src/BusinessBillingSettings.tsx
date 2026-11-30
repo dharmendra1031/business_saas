@@ -91,10 +91,14 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       setReason('')
       onSaved()
     } catch (cause) {
+      if (cause instanceof ApiResponseError && cause.code === 'CREDIT_NOT_RELEASED') {
+        setSettings({ ...settings, creditAvailable: false })
+        setCreditEnabled(settings.creditSalesEnabled)
+      }
       // A stale revision or a lost write response must be reconciled before retry.
       // The shared popup reports the error; do not duplicate it in this form.
       if (cause instanceof UncertainWriteError ||
-          (cause instanceof ApiResponseError && cause.status === 409))
+          (cause instanceof ApiResponseError && cause.code === 'BILLING_SETTINGS_CHANGED'))
         setNeedsRefresh(true)
     } finally {
       setBusy(false)
@@ -134,7 +138,9 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
         <p id="billing-credit-help" className="small text-body-secondary mb-0">
           {settings.creditAvailable
             ? 'Allow Owner credit checkout for customers with approved limits. Existing collections remain accessible when new credit is off.'
-            : 'Under construction. Credit requires both sales and collection release gates.'}
+            : creditEnabled
+              ? 'Your credit preference is saved. Credit checkout is unavailable until both release gates are active.'
+              : 'Credit checkout requires both sales and collection release gates.'}
         </p>
       </div>
       {!cashEnabled && !(creditEnabled && settings.creditAvailable) && <p className="alert alert-warning" role="status">

@@ -621,6 +621,26 @@ public sealed class RetailPurchaseTests
             $"/api/businesses/{businessId}/dashboard"))
             .GetProperty("cashPaymentEnabled").GetBoolean());
 
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            business.CreditSalesEnabled = true;
+            await db.SaveChangesAsync();
+        }
+        var pricingSave = await Put(owner, settingsPath, new {
+            cashSalesEnabled = true, creditSalesEnabled = true, expectedRevision = 2,
+            allowProductPriceEditing = true, reason = "Allow owner to adjust selling prices"
+        });
+        Assert.Equal(HttpStatusCode.OK, pricingSave.StatusCode);
+        var updatedBilling = await owner.GetFromJsonAsync<JsonElement>(settingsPath);
+        Assert.True(updatedBilling.GetProperty("allowProductPriceEditing").GetBoolean());
+        Assert.True(updatedBilling.GetProperty("creditSalesEnabled").GetBoolean());
+        Assert.False(updatedBilling.GetProperty("creditAvailable").GetBoolean());
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{businessId}/dashboard"))
+            .GetProperty("creditPaymentEnabled").GetBoolean());
+
         // Static RDLC layout settings are owner-only, tenant-scoped and audited.
         // No report is rendered by these routes.
         var printPath = $"/api/businesses/{businessId}/receipt-settings";

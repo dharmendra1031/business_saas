@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, Banknote, Check, Minus, Package, Plus, ReceiptText, Search, ShoppingBag, Trash2 } from 'lucide-react'
 import PosCashPaymentDialog from './PosCashPaymentDialog'
 import CashRegisterOpening, { type CurrentRegister } from './CashRegisterOpening'
@@ -123,8 +124,8 @@ function restore(key: string): SaleRequest | null {
   }
 }
 
-export default function CashCheckout({ userId, dashboard, onExit }: {
-  userId: number; dashboard: RetailDashboard; onExit: () => void
+export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
+  userId: number; dashboard: RetailDashboard; posHeader: HTMLDivElement | null; onExit: () => void
 }) {
   const { t } = useLocalization()
   const { business, locations } = dashboard
@@ -223,7 +224,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const invalidDiscount = !Number.isFinite(discountCents) ||
     (discountCents > 0 && (!pricing?.enableDiscount || !currentQuote || discountCents > moneyCents(currentQuote.maximumDiscount)))
   const invalidEditedPrice = !!pricing && !pricing.allowProductPriceEditing && basket.some(line => line.editedUnitPrice != null)
-  const pricingBlocked = !pricing || pricingLoadError || invalidDiscount || invalidEditedPrice ||
+  const pricingBlocked = !pricing || !!pricingLoadError || invalidDiscount || invalidEditedPrice ||
     (!!pricing?.requiresQuote && (!currentQuote || !!currentQuote.error))
 
   useEffect(() => {
@@ -830,20 +831,33 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     }} />
 
   return <section className="pos-checkout" aria-label="Point of Sale checkout">
-    <header className="pos-header">
-      <div>
+    {posHeader && createPortal(<div className="pos-header">
+      <div className="pos-sale-context">
         <h2>{pending ? 'Recover Pending Sale' : 'New Sale'}</h2>
+        {!pending && !heldOperation && <div className="pos-location-field">
+          {locations.length === 1 ? <strong>{locations[0].name}</strong> : <>
+            <label className="visually-hidden" htmlFor="pos-location">Store location</label>
+            <MasterLookup id="pos-location" title="Select store location" value={locationId}
+              emptyLabel="Select location" options={locations}
+              disabled={busy || scanBusy || basket.length > 0 || !locations.length}
+              onChange={id => { setHistoryPage(0); setLocation(id); setCustomer(null); setCategoryId(null); setCataloguePage(1) }} />
+          </>}
+        </div>}
         {pending && <p>Check the previous transaction before recording it again.</p>}
       </div>
       <div className="pos-header-actions">
-        {!pending && dashboard.canOperate && saleAvailable && <span className="small text-dark">F2 Search · F4 Customer · F9 Checkout</span>}
+        {!pending && !heldOperation && <button type="button" className="btn btn-outline-secondary btn-sm pos-history-toggle" disabled={busy || scanBusy || !locationId}
+            aria-expanded={historyPage > 0} aria-controls="pos-receipt-history"
+            onClick={() => setHistoryPage(page => page ? 0 : 1)}>
+            <ReceiptText size={16} /> {historyPage > 0 ? 'Back to products' : 'Receipt history'}
+          </button>}
         <span className="pos-mode"><Check size={15} /> {pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash'} checkout · {business.currencyCode}</span>
         <button type="button" className="btn btn-outline-secondary btn-sm pos-exit-button"
           disabled={busy || scanBusy || !!pending || !!heldOperation} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
           <ArrowLeft size={15} /> Exit POS
         </button>
       </div>
-    </header>
+    </div>, posHeader)}
     {exitArmed && <div className="pos-exit-confirm" role="alert">
       <span>Unposted basket items will be discarded when you leave checkout.</span>
       <button type="button" className="btn btn-outline-danger btn-sm" disabled={scanBusy} onClick={() => { forgetResumedDraft(); onExit() }}>Discard and exit</button>
@@ -875,59 +889,37 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         onClick={() => { setLookupState('checking'); setRefresh(n => n + 1) }}>Check status again</button>
     </section> : <div className="pos-grid">
       <section className="content-section pos-catalog" aria-label="Product selection">
-        <div className="pos-panel-heading">
-          <h2>Products</h2>
-          <div className="pos-catalogue-tools"><span className="pos-count-pill">{productsLoading ? 'Loading…' : `${products.length} shown`}</span>
-            <div className="btn-group btn-group-sm" role="group" aria-label={t('pos.catalogueView')}>
-              <button type="button" className={`btn btn-outline-secondary${catalogueView === 'grid' ? ' active' : ''}`} aria-pressed={catalogueView === 'grid'} onClick={() => setCatalogueView('grid')}>{t('pos.grid')}</button>
-              <button type="button" className={`btn btn-outline-secondary${catalogueView === 'list' ? ' active' : ''}`} aria-pressed={catalogueView === 'list'} onClick={() => setCatalogueView('list')}>{t('pos.list')}</button>
-            </div>
-          </div>
-        </div>
-        <div className="pos-location-row">
-          <div className="pos-location-field">
-            <label className="form-label mb-0" htmlFor={locations.length > 1 ? 'pos-location' : undefined}>Store location</label>
-            {locations.length === 1 ? <strong>{locations[0].name}</strong> :
-              <MasterLookup id="pos-location" title="Select store location" value={locationId}
-                emptyLabel="Select location" options={locations}
-                disabled={busy || scanBusy || basket.length > 0 || !locations.length}
-                onChange={id => { setHistoryPage(0); setLocation(id); setCustomer(null); setCategoryId(null); setCataloguePage(1) }} />}
-          </div>
-          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId}
-            aria-expanded={historyPage > 0} aria-controls="pos-receipt-history"
-            onClick={() => setHistoryPage(page => page ? 0 : 1)}>
-            <ReceiptText size={16} /> {historyPage > 0 ? 'Back to products' : 'Receipt history'}
-          </button>
-        </div>
+        <h2 className="visually-hidden">Products</h2>
         {!historyPage && (dashboard.cashRegisterOpeningEnabled || registerRequired) &&
           dashboard.roleCode !== 'Manager' && locationId > 0 &&
           <CashRegisterOpening key={locationId + ':' + registerRefresh} userId={userId} businessId={business.id} locationId={locationId}
             canOperate={dashboard.canOperate} disabled={busy || scanBusy} required={registerRequired} compact />}
-        {!historyPage && <form className="pos-search" role="search" onSubmit={event => void submitBarcode(event)}>
-          <label className="visually-hidden" htmlFor="pos-product-search">Search product or scan barcode</label>
-          <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Search items"
-            aria-haspopup="dialog" aria-expanded={productOpen}
-            disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable}
-            onClick={() => setProductOpen(true)}><Search size={19} aria-hidden="true" /></button>
-          <input ref={searchInput} id="pos-product-search" aria-keyshortcuts="F2" autoFocus className="form-control" type="search"
-            placeholder="Search product, SKU or scan barcode…" maxLength={150} value={search}
-            disabled={!dashboard.canOperate || busy} readOnly={scanBusy} onChange={event => setSearch(event.target.value)} />
-          <button type="submit" className="btn btn-outline-primary btn-sm"
-            disabled={!search.trim() || scanBusy || busy || !dashboard.canOperate || !saleAvailable} aria-label="Add exact barcode or SKU">
-            {scanBusy ? 'Checking…' : 'Scan / Enter'}
-          </button>
-        </form>}
-        {!historyPage && <div className="pos-catalogue-filters">
-          <button type="button" className="btn btn-outline-secondary btn-sm" aria-expanded={categoryOpen} onClick={() => setCategoryOpen(value => !value)}>{t('pos.categories')}</button>
-          {categoryOpen && (categoryError ? <span role="alert">{t('pos.categoryError')}</span> : categories === null ? <span role="status">{t('pos.loadingCategories')}</span> :
-            <select className="form-select form-select-sm" aria-label={t('pos.categories')} value={categoryId ?? ''} onChange={event => {
-              setCategoryId(event.target.value ? Number(event.target.value) : null); setCataloguePage(1)
-            }}><option value="">{t('pos.allCategories')}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>)}
-          {categoryId !== null && <button type="button" className="btn btn-link btn-sm" onClick={() => { setCategoryId(null); setCataloguePage(1) }}>{t('pos.allCategories')}</button>}
-          <div className="pos-catalogue-paging">
-            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || cataloguePage <= 1} onClick={() => setCataloguePage(page => page - 1)}>{t('pos.previousPage')}</button>
-            <span>{t('pos.page')} {cataloguePage}</span>
-            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || products.length < 30 || cataloguePage >= 10000} onClick={() => setCataloguePage(page => page + 1)}>{t('pos.nextPage')}</button>
+        {!historyPage && <div className="pos-product-toolbar">
+          <form className="pos-search" role="search" onSubmit={event => void submitBarcode(event)}>
+            <label className="visually-hidden" htmlFor="pos-product-search">Search product or scan barcode</label>
+            <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Search items"
+              aria-haspopup="dialog" aria-expanded={productOpen}
+              disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable}
+              onClick={() => setProductOpen(true)}><Search size={19} aria-hidden="true" /></button>
+            <input ref={searchInput} id="pos-product-search" aria-keyshortcuts="F2" autoFocus className="form-control" type="search"
+              placeholder="Search product, SKU or scan barcode…" maxLength={150} value={search}
+              disabled={!dashboard.canOperate || busy} readOnly={scanBusy} onChange={event => setSearch(event.target.value)} />
+            <button type="submit" className="btn btn-outline-primary btn-sm"
+              disabled={!search.trim() || scanBusy || busy || !dashboard.canOperate || !saleAvailable} aria-label="Add exact barcode or SKU">
+              {scanBusy ? 'Checking…' : 'Scan / Enter'}
+            </button>
+          </form>
+          <div className="pos-catalogue-filters">
+            <button type="button" className="btn btn-outline-secondary btn-sm" aria-expanded={categoryOpen} onClick={() => setCategoryOpen(value => !value)}>{t('pos.categories')}</button>
+            {categoryOpen && (categoryError ? <span role="alert">{t('pos.categoryError')}</span> : categories === null ? <span role="status">{t('pos.loadingCategories')}</span> :
+              <select className="form-select form-select-sm" aria-label={t('pos.categories')} value={categoryId ?? ''} onChange={event => {
+                setCategoryId(event.target.value ? Number(event.target.value) : null); setCataloguePage(1)
+              }}><option value="">{t('pos.allCategories')}</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>)}
+            {categoryId !== null && <button type="button" className="btn btn-link btn-sm" onClick={() => { setCategoryId(null); setCataloguePage(1) }}>{t('pos.allCategories')}</button>}
+              <div className="btn-group btn-group-sm" role="group" aria-label={t('pos.catalogueView')}>
+                <button type="button" className={`btn btn-outline-secondary${catalogueView === 'grid' ? ' active' : ''}`} aria-pressed={catalogueView === 'grid'} onClick={() => setCatalogueView('grid')}>{t('pos.grid')}</button>
+                <button type="button" className={`btn btn-outline-secondary${catalogueView === 'list' ? ' active' : ''}`} aria-pressed={catalogueView === 'list'} onClick={() => setCatalogueView('list')}>{t('pos.list')}</button>
+              </div>
           </div>
         </div>}
         {productOpen && <LookupDialog title="Search items" searchId="pos-item-lookup-search"
@@ -1020,6 +1012,12 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             <p>{hint || 'Only available products for the selected location can be sold.'}</p>
           </div>}
         </div>
+        {!historyPage && <div className="pos-catalogue-paging">
+            <span role="status">{productsLoading ? 'Loading...' : `${products.length} shown`}</span>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || cataloguePage <= 1} onClick={() => setCataloguePage(page => page - 1)}>{t('pos.previousPage')}</button>
+            <span>{t('pos.page')} {cataloguePage}</span>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={productsLoading || products.length < 30 || cataloguePage >= 10000} onClick={() => setCataloguePage(page => page + 1)}>{t('pos.nextPage')}</button>
+          </div>}
       </section>
       <section ref={basketPanel} className="content-section pos-basket" aria-label="Current sale basket">
         <div className="pos-panel-heading">

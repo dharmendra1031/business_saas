@@ -24,6 +24,7 @@ export default function App() {
   const { t } = useLocalization()
   const { clearResolved } = useActionFeedback()
   const [page, setPage] = useState<Page>('loading')
+  const [posHeader, setPosHeader] = useState<HTMLDivElement | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [businesses, setBusinesses] = useState<Business[]>([])
   const canViewPlatform = !!user?.isPlatformOwner && user.mfaVerified
@@ -411,13 +412,10 @@ export default function App() {
       <div className="app-main">
         <header className={`app-topbar${page === 'platform' ? ' platform-topbar' : ''}`}>
           {isPosView && dashboard ? <>
-            <div className="pos-topbar-brand"><span className="pos-brand-mark">B</span>
-              <span><strong>Business SaaS</strong><small>POINT OF SALE</small></span>
+            <div className="pos-topbar-store">
+              <strong>{dashboard.business.name}</strong>
             </div>
-            <div className="pos-topbar-store"><Store size={17} />
-              <span><strong>{dashboard.business.name}</strong>
-                <small>{dashboard.locations.length === 1 ? dashboard.locations[0].name : 'Location selected below'} · {dashboard.roleCode}</small></span>
-            </div>
+            <div className="pos-topbar-sale" ref={setPosHeader} />
             <div className="pos-topbar-account">
               <LanguageSelect />
               <span className="pos-topbar-email">{user?.email}</span>
@@ -559,7 +557,7 @@ export default function App() {
                   <p>This environment has not enabled POS billing. Ask your shop owner or administrator about checkout availability.</p>
                 </section>}
               {retailPage === 'cash' && dashboard.cashSaleEnabled && user && <CashCheckout
-                key={user.id + '-' + dashboard.business.id} userId={user.id} dashboard={dashboard}
+                key={user.id + '-' + dashboard.business.id} userId={user.id} dashboard={dashboard} posHeader={posHeader}
                 onExit={() => dashboard.roleCode === 'Cashier' ? void loadBusinesses() : navigateRetail('overview')} />}
               {isRetailSection(retailPage) && dashboard.roleCode !== 'Cashier' && user &&
                 <RetailCatalog globalCatalogueEnabled={user.globalCatalogueEnabled} userId={user.id} key={user.id + '-' + dashboard.business.id + '-' + retailPage} section={retailPage} approvalsOnly={approvalList}

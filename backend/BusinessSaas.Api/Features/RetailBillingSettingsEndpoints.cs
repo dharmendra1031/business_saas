@@ -28,10 +28,6 @@ public static class RetailBillingSettingsEndpoints
             if (request.ExpectedRevision < 0 || request.Reason?.Trim().Length is not (>= 10 and <= 200))
                 return Results.BadRequest(new { message = "Enter a 10–200 character change reason and valid revision." });
             var creditAvailable = CreditAvailable(config, environment);
-            if (request.CreditSalesEnabled && !creditAvailable)
-                return Results.Conflict(new { code = "CREDIT_NOT_RELEASED",
-                    message = "Customer Credit requires both sales and collection release gates." });
-
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
@@ -43,6 +39,9 @@ public static class RetailBillingSettingsEndpoints
                 if (business.BillingSettingsRevision != request.ExpectedRevision)
                     return Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
                         message = "Billing settings changed. Reload before saving." });
+                if (request.CreditSalesEnabled && !business.CreditSalesEnabled && !creditAvailable)
+                    return Results.Conflict(new { code = "CREDIT_NOT_RELEASED",
+                        message = "Customer Credit requires both sales and collection release gates." });
 
                 var allowPriceEditing = request.AllowProductPriceEditing ?? business.AllowProductPriceEditing;
                 var preventBelowCost = request.PreventSellingBelowCost ?? business.PreventSellingBelowCost;
