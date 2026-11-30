@@ -3399,7 +3399,7 @@ try {
     const t = await scenario('cashier', { role: 'Cashier' })
     await t.login()
     await t.page.locator('.pos-shell').waitFor()
-    assert.equal(await t.page.locator('.pos-topbar-brand small').evaluate(el =>
+    assert.equal(await t.page.locator('.pos-topbar-store strong').evaluate(el =>
       getComputedStyle(el).color), 'rgb(255, 255, 255)',
       'POS dark header labels remain pure white')
     await t.page.getByText('Loading products…').waitFor({ state: 'hidden' })
