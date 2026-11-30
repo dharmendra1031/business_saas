@@ -8,9 +8,27 @@ interface ReturnRow { id: number; receivingLineId: number; quantity: number; rea
 interface ReturnData { lines: Line[]; history: ReturnRow[] }
 interface Request { receivingLineId: number; quantity: number; expectedReturned: number; reason: string; requestKey: string }
 
-export default function PurchaseReturn({ path, receiptId, canOperate, onClose }: {
-  path: string; receiptId: number; canOperate: boolean; onClose: () => void
+function readPending(key: string): { request: Request | null; error: string } {
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return { request: null, error: '' }
+    const request = JSON.parse(raw) as Request
+    if (!request || !Number.isSafeInteger(request.receivingLineId) || request.receivingLineId <= 0 ||
+        !Number.isFinite(request.quantity) || request.quantity <= 0 ||
+        !Number.isFinite(request.expectedReturned) || request.expectedReturned < 0 ||
+        typeof request.reason !== 'string' || request.reason.trim().length < 3 || request.reason.length > 200 ||
+        typeof request.requestKey !== 'string' || !/^[a-f0-9]{32}$/.test(request.requestKey)) throw new Error()
+    return { request, error: '' }
+  } catch {
+    return { request: null, error: 'Saved return recovery cannot be read. Reconcile this receiving before posting another return.' }
+  }
+}
+
+export default function PurchaseReturn({ path, receiptId, userId, canOperate, onClose }: {
+  path: string; receiptId: number; userId: number; canOperate: boolean; onClose: () => void
 }) {
+  const storageKey = 'purchase-return:' + userId + ':' + path
+  const [recovery] = useState(() => readPending(storageKey))
   const dialog = useRef<HTMLDialogElement>(null)
   const lock = useRef(false)
   const [data, setData] = useState<ReturnData | null>(null)
@@ -21,7 +39,7 @@ export default function PurchaseReturn({ path, receiptId, canOperate, onClose }:
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
-  const [pending, setPending] = useState<Request | null>(null)
+  const [pending, setPending] = useState<Request | null>(recovery.request)
   useLayoutEffect(() => {
     const element = dialog.current
     element?.showModal()
@@ -37,7 +55,7 @@ export default function PurchaseReturn({ path, receiptId, canOperate, onClose }:
   }, [path, reload])
   const line = data?.lines.find(item => item.id === lineId)
   const amount = Number(quantity)
-  const valid = !!line && amount > 0 && amount <= line.remaining &&
+  const valid = !recovery.error && !!line && amount > 0 && amount <= line.remaining &&
     baseQuantity(amount, line.factor) !== null && reason.trim().length >= 3
   function close() {
     if (lock.current) return
@@ -46,16 +64,20 @@ export default function PurchaseReturn({ path, receiptId, canOperate, onClose }:
   }
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!canOperate || lock.current || (!pending && (!valid || !line))) return
+    if (!canOperate || recovery.error || lock.current || (!pending && (!valid || !line))) return
     if (!pending && !window.confirm('Confirm goods were returned to the supplier. This reduces available stock, not the supplier balance.')) return
     const request = pending ?? { receivingLineId: line!.id, quantity: amount,
       expectedReturned: line!.returned, reason: reason.trim(), requestKey: operationKey() }
-    lock.current = true; setBusy(true); setPending(request); setError(''); setNotice('')
+    lock.current = true; setBusy(true); setError(''); setNotice('')
     try {
+      // Persist before posting; never start an unrecoverable stock mutation.
+      sessionStorage.setItem(storageKey, JSON.stringify(request))
+      setPending(request)
       const result = await post<{ id: number; receivingLineId: number; quantity: number; requestKey: string }>(path, request)
       if (!(result.id > 0) || result.receivingLineId !== request.receivingLineId ||
           result.quantity !== request.quantity || result.requestKey !== request.requestKey)
         throw new UncertainWriteError('Return confirmation did not match the request.')
+      sessionStorage.removeItem(storageKey)
       setPending(null); setLineId(0); setQuantity(''); setReason('')
       setNotice('Purchase return #' + result.id + ' posted. Stock updated.')
       setReload(value => value + 1)
@@ -71,6 +93,8 @@ export default function PurchaseReturn({ path, receiptId, canOperate, onClose }:
     </div>
     <p className="small">Return quantities use the original purchase unit. This posts stock only, not a refund or supplier payment.</p>
     {notice && <p role="status" className="text-success">{notice}</p>}
+    {recovery.error && <p role="alert" className="text-danger">{recovery.error}</p>}
+    {pending && <p role="status" className="border rounded p-2">Unresolved return: item #{pending.receivingLineId}, quantity {pending.quantity}. Retry the original request; do not return goods again.</p>}
     {error && <p role="alert" className="text-danger">{error}</p>}
     {!data && !error && <p role="status">Loading return details…</p>}
     {!data && error && <button type="button" className="btn btn-outline-secondary" onClick={() => setReload(value => value + 1)}>Retry</button>}
@@ -95,7 +119,7 @@ export default function PurchaseReturn({ path, receiptId, canOperate, onClose }:
           <input id="purchase-return-reason" required minLength={3} maxLength={200} className="form-control mb-2"
             value={reason} onChange={event => setReason(event.target.value)} />
         </fieldset>
-        <ActionButton busy={busy} disabled={!pending && !valid}>{pending ? 'Retry same return' : 'Post purchase return'}</ActionButton>
+        <ActionButton busy={busy} disabled={!!recovery.error || (!pending && !valid)}>{pending ? 'Retry same return' : 'Post purchase return'}</ActionButton>
       </form>}
       <h4 className="h6 mt-3">Recent posted returns (up to 50)</h4>
       {data.history.length === 0 ? <p>No returns posted.</p> : <div className="table-responsive"><table className="table table-sm">

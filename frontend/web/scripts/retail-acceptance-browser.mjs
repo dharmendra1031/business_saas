@@ -691,11 +691,35 @@ try {
   await purchaseReturnDialog.getByLabel('Item', { exact: true }).selectOption(String(purchaseReturnLine.id))
   await purchaseReturnDialog.getByLabel('Return quantity').fill('0.5')
   await purchaseReturnDialog.getByLabel('Reason', { exact: true }).fill('Browser supplier goods return')
-  const purchaseReturnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  // Commit the actual SQL-backed return, then deliberately lose its response.
+  let firstReturnRequest
+  let committedReturn
+  const lostReturnUrl = '**/api' + purchaseReturnPath
+  await page.route(lostReturnUrl, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    firstReturnRequest = route.request().postDataJSON()
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    committedReturn = await response.json()
+    await route.abort('failed')
+  })
   await purchaseReturnDialog.getByRole('button', { name: 'Post purchase return' }).click()
+  await purchaseReturnDialog.getByRole('alert').filter({ hasText: 'Connection lost' }).waitFor()
+  assert.ok(committedReturn)
+  assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
+  await page.unroute(lostReturnUrl)
+  await purchaseReturnDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await receiptRow.getByRole('button', { name: 'Returns', exact: true }).click()
+  await purchaseReturnDialog.getByText(/Unresolved return: item/).waitFor()
+  const purchaseReturnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  await purchaseReturnDialog.getByRole('button', { name: 'Retry same return' }).click()
   const returnResponse = await purchaseReturnPosted
   assert.equal(returnResponse.status(), 200)
+  assert.deepEqual(returnResponse.request().postDataJSON(), firstReturnRequest)
   const postedPurchaseReturn = await returnResponse.json()
+  assert.equal(postedPurchaseReturn.id, committedReturn.id)
+  assert.equal((await get(purchaseReturnPath)).history.filter(x => x.id === postedPurchaseReturn.id).length, 1)
+  console.log('PASS real purchase return response loss and dialog reopen recover original request without duplicate stock movement')
   assert.equal(postedPurchaseReturn.quantity, 0.5)
   await purchaseReturnDialog.getByText('Purchase return #' + postedPurchaseReturn.id + ' posted. Stock updated.').waitFor()
   assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
