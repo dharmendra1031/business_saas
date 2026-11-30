@@ -2778,8 +2778,31 @@ try {
     await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
       ...dashboard('Owner', true), cashRegisterRequired: true
     }))
-    await t.page.route('**/api/businesses/1/staff', route =>
-      response(route, 200, [{ userId: 10, email: 'qa@example.test', roleCode: 'Owner' }]))
+    const team = [{ userId: 10, email: 'qa@example.test', roleCode: 'Owner', isActive: true }]
+    let staffResets = 0
+    let staffStatusWrites = 0
+    await t.page.route('**/api/businesses/1/staff', route => {
+      if (route.request().method() === 'GET') return response(route, 200, team)
+      const input = route.request().postDataJSON()
+      assert.deepEqual(input, { email: 'new@example.test', password: 'StaffPassword123!', roleCode: 'Manager', locationIds: [1] })
+      const member = { userId: 81, email: input.email, roleCode: input.roleCode, locationIds: input.locationIds, isActive: true }
+      team.push(member)
+      return response(route, 200, member)
+    })
+    await t.page.route('**/api/businesses/1/staff/81/reset-password', route => {
+      assert.equal(route.request().method(), 'POST')
+      assert.deepEqual(route.request().postDataJSON(), { password: 'ChangedPassword123!', reason: 'Approved staff password reset' })
+      staffResets++
+      return response(route, 204)
+    })
+    await t.page.route('**/api/businesses/1/staff/81/status', route => {
+      assert.equal(route.request().method(), 'PUT')
+      const input = route.request().postDataJSON()
+      assert.deepEqual(input, { isActive: staffStatusWrites !== 0, expectedIsActive: staffStatusWrites === 0 })
+      team[1].isActive = input.isActive
+      staffStatusWrites++
+      return response(route, 204)
+    })
     await t.login()
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
     assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Cash Register' }).count(), 0,
@@ -2817,6 +2840,30 @@ try {
         await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
         await t.page.getByRole('cell', { name: 'qa@example.test', exact: true }).waitFor()
         assert.equal(await t.page.locator('#staff-email').count(), 0)
+        await t.page.getByRole('button', { name: 'Add Team Member', exact: true }).click()
+        await t.page.locator('#staff-email').fill('new@example.test')
+        await t.page.locator('#staff-password').fill('StaffPassword123!')
+        await t.page.locator('#staff-password-confirm').fill('DifferentPassword123!')
+        assert.equal(await t.page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true)
+        await t.page.locator('#staff-password-confirm').fill('StaffPassword123!')
+        await t.page.getByRole('button', { name: 'Save', exact: true }).click()
+        const staffRow = t.page.getByRole('row').filter({ hasText: 'new@example.test' })
+        await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
+        await staffRow.getByRole('button', { name: 'Reset password', exact: true }).click()
+        await t.page.locator('#reset-staff-password').fill('ChangedPassword123!')
+        await t.page.locator('#reset-staff-confirm').fill('ChangedPassword123!')
+        await t.page.locator('#reset-staff-reason').fill('Approved staff password reset')
+        await t.page.getByRole('button', { name: 'Reset password', exact: true }).click()
+        await staffRow.waitFor()
+        assert.equal(staffResets, 1)
+        t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Deactivate', exact: true }).click()
+        await staffRow.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
+        t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Activate', exact: true }).click()
+        await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
+        assert.equal(staffStatusWrites, 2)
+        console.log('PASS Owner staff creation, password reset and active/inactive controls (mocked API)')
       }
       if (label === 'Sales & Returns') {
         assert.equal(await t.page.getByRole('tab', { name: 'Exchanges' }).count(), 0)
@@ -3982,13 +4029,13 @@ try {
         return response(route, 200, { items, total: items.length, page: 1, pageSize: 20 })
       })
       await t.page.route('**/api/platform/customers/20', route => response(route, 200, {
-        id: 20, email: 'owner@example.test', emailConfirmed: true,
+        id: 20, email: 'owner@example.test', emailConfirmed: true, canResetPassword: true,
         businesses: [{ id: 42, name: 'Matching Retail', typeName: 'Retail', planCode: 'STARTER',
           subscriptionStatus: 'Active', accessStatus: 'Inactive' }]
       }))
       if (width === 360) await t.page.getByRole('button', { name: 'Open navigation' }).click()
       await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Customers', exact: true }).click()
-      const verification = t.page.getByLabel('Filter by email verification')
+      const verification = t.page.getByLabel('Filter by account approval')
       await verification.selectOption('false')
       await t.page.getByRole('button', { name: 'View customer pending@example.test' }).waitFor()
       await t.page.getByRole('button', { name: 'View customer owner@example.test' }).waitFor({ state: 'hidden' })
@@ -3996,6 +4043,24 @@ try {
       await t.page.getByRole('button', { name: 'View customer owner@example.test' }).click()
       await t.page.getByRole('heading', { name: 'Customer Details' }).waitFor()
       assert.equal(await t.page.locator('.platform-customer-summary').count(), 0)
+      let resetCalls = 0
+      await t.page.route('**/api/platform/owner-accounts/20/reset-password', route => {
+        assert.equal(route.request().method(), 'POST')
+        assert.deepEqual(route.request().postDataJSON(), { password: 'NewOwnerPassword123!', reason: 'Approved owner password reset' })
+        resetCalls++
+        return response(route, 204)
+      })
+      await t.page.getByRole('button', { name: 'Reset password', exact: true }).click()
+      await t.page.locator('#reset-owner-password').fill('NewOwnerPassword123!')
+      await t.page.locator('#reset-owner-confirm').fill('DifferentPassword123!')
+      await t.page.locator('#reset-owner-reason').fill('Approved owner password reset')
+      assert.equal(await t.page.getByRole('button', { name: 'Confirm reset' }).isDisabled(), true)
+      await t.page.locator('#reset-owner-confirm').fill('NewOwnerPassword123!')
+      await t.page.getByRole('button', { name: 'Confirm reset' }).click()
+      await t.page.getByText('Owner password reset. Previous sessions signed out.', { exact: true }).waitFor()
+      assert.equal(resetCalls, 1)
+      assert.equal(await t.page.locator('#reset-owner-password').count(), 0)
+      console.log('PASS Super Admin Owner password reset UI at ' + width + 'px (mocked API)')
       const ownedBusiness = t.page.getByRole('row').filter({ hasText: 'Matching Retail' })
       await ownedBusiness.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
       assert.equal(await ownedBusiness.getByRole('cell', { name: 'Active', exact: true }).count(), 0)

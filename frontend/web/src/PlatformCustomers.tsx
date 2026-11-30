@@ -36,7 +36,7 @@ interface CustomerDetails {
 function VerificationBadge({ confirmed }: { confirmed: boolean }) {
   return <span className={`platform-state-pill ${confirmed ? 'is-active' : 'is-muted'}`}>
     {confirmed ? <CheckCircle2 size={13} aria-hidden="true" /> : <XCircle size={13} aria-hidden="true" />}
-    {confirmed ? 'Verified' : 'Not verified'}
+    {confirmed ? 'Approved' : 'Not approved'}
   </span>
 }
 
@@ -172,7 +172,7 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
       {details.businesses.length === 0 ? <div className="platform-directory-empty">
         <Building2 size={30} />
         <h3>No businesses assigned</h3>
-        <p>A Super Admin must provision a business and assign this verified account as Owner.</p>
+        <p>A Super Admin must provision a business and assign this approved account as Owner.</p>
       </div> : <div className="table-responsive">
         <table className="table table-sm platform-table platform-directory-table">
           <thead><tr><th scope="col">Business</th><th scope="col">Type</th>
@@ -220,11 +220,11 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
             placeholder="Search by customer email" maxLength={100} value={search}
             onChange={event => setSearch(event.target.value)} />
         </div>
-        <select className="form-select platform-directory-filter" aria-label="Filter by email verification"
+        <select className="form-select platform-directory-filter" aria-label="Filter by account approval"
           value={verification} onChange={event => { setVerification(event.target.value); setPage(1) }}>
-          <option value="">All verification statuses</option>
-          <option value="true">Verified</option>
-          <option value="false">Not verified</option>
+          <option value="">All approval statuses</option>
+          <option value="true">Approved</option>
+          <option value="false">Not approved</option>
         </select>
         <button className="btn btn-primary" type="submit">Search</button>
         {(filtered || search) && <button className="btn btn-outline-secondary" type="button"
@@ -241,11 +241,11 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
         <Users size={32} />
         <h3>{filtered ? 'No matching accounts' : 'No registered customer accounts'}</h3>
         <p>{filtered ? 'Try another email address or clear the filters.' :
-          'New customer accounts will appear after secure registration and provisioning.'}</p>
+          'New customer accounts will appear after administrator account creation and provisioning.'}</p>
       </div> : list && <>
         <div className="table-responsive">
           <table className="table table-sm platform-table platform-directory-table">
-            <thead><tr><th scope="col">Customer</th><th scope="col">Email Verification</th>
+            <thead><tr><th scope="col">Customer</th><th scope="col">Account Approval</th>
               <th scope="col">Owned Businesses</th><th scope="col" className="text-end">Action</th></tr></thead>
             <tbody>{list.items.map(customer => <tr key={customer.id}>
               <td><span className="platform-business-cell">

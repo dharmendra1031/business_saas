@@ -87,6 +87,20 @@ public sealed class OwnerAccountTests
         Assert.Equal(HttpStatusCode.NotFound, (await Send(admin, $"/api/platform/owner-accounts/{staffId}/reset-password", reset)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, staffPath + $"/{id}/reset-password", reset)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, staffPath + $"/{id}/reset-password", reset)).StatusCode);
+        // A real second business owner cannot mutate credentials from the first tenant.
+        using var otherOwner = factory.CreateClient();
+        const string otherEmail = "other-manual-owner@example.test";
+        Assert.Equal(HttpStatusCode.Created, (await Send(admin, path, new { email = otherEmail, password, body.reason, body.confirmed })).StatusCode);
+        var otherBusiness = new { request.name, request.businessTypeId, request.countryCode, request.currencyCode,
+            request.timeZoneId, ownerEmail = otherEmail, request.locationName, request.planCode,
+            requestKey = "manual-owner-other-business-20261130" };
+        Assert.Equal(HttpStatusCode.Created, (await Send(admin, "/api/platform/businesses", otherBusiness)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(otherOwner, "/api/auth/login", new { email = otherEmail, password })).StatusCode);
+        var otherId = (await otherOwner.GetFromJsonAsync<JsonElement>("/api/businesses"))[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(otherOwner, $"/api/businesses/{otherId}/staff/{staffId}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(otherOwner, $"/api/businesses/{otherId}/staff/{staffId}/status", new { isActive = false, expectedIsActive = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(otherOwner, $"/api/businesses/{otherId}/staff", new { email = managerEmail, password = staffPassword, roleCode = "Manager" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync("/api/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, staffPath + $"/{staffId}/reset-password", reset)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await manager.GetAsync("/api/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(manager, "/api/auth/login", new { email = managerEmail, password = staffPassword })).StatusCode);
