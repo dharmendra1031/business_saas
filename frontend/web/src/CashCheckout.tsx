@@ -1128,6 +1128,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                 onClick={() => stepQuantity(line, -1)}><Minus size={15} /></button>
               <input className="form-control form-control-sm" aria-label={`Quantity of ${line.name}`}
                 type="number" min="0.001" max="1000000" step="0.001" disabled={busy || scanBusy} value={line.quantity}
+                onFocus={event => event.currentTarget.select()}
+                onClick={event => event.currentTarget.select()}
                 onChange={event => updateQuantity(line, Number(event.target.value))} />
               <button type="button" aria-label={`Increase quantity of ${line.name}`}
                 disabled={busy || scanBusy || (line.unitId != null
@@ -1178,6 +1180,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             <label className="form-label" htmlFor="pos-discount">{t('pricing.discount')}</label>
             <input className="form-control form-control-sm" id="pos-discount" type="number" min="0" step="0.01"
               max={currentQuote?.maximumDiscount} value={discountInput} disabled={busy || scanBusy}
+              onFocus={event => event.currentTarget.select()}
+              onClick={event => event.currentTarget.select()}
               onChange={event => { setDiscountInput(event.target.value); setCash('') }} />
             <small className="text-body-secondary" aria-live="polite">{t('pricing.availableDiscount')} {currentQuote && !currentQuote.error ? money(currentQuote.maximumDiscount) : '…'}</small>
           </div>}
