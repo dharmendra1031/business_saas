@@ -1182,7 +1182,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           <div className="pos-subtotal-row"><span>{t('pos.totalProducts')}</span><strong>{basket.length}</strong></div>
           <div className="pos-subtotal-row"><span>{t('pricing.subtotal')}</span><strong>{money(subtotalCents / 100)}</strong></div>
           {basket.length > 0 && (pricingLoadError || currentQuote?.error || invalidEditedPrice || invalidDiscount) &&
-            <p className="small text-danger" role="alert">
+            <p className="small text-danger pos-pricing-warning" role="alert">
               {pricingLoadError || currentQuote?.error || t(invalidDiscount ? 'pricing.discountInvalid' : 'pricing.review')}{' '}
               {(pricingLoadError || currentQuote?.error || invalidEditedPrice || !pricing?.enableDiscount) &&
                 <button className="btn btn-link btn-sm p-0" type="button" onClick={() => {

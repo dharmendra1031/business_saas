@@ -1592,6 +1592,15 @@ try {
     await itemDialog.waitFor({ state: 'hidden' })
     const keyboardQuantity = t.page.getByRole('spinbutton', { name: 'Quantity of Keyboard Item' })
     await keyboardQuantity.waitFor()
+    const originalViewport = t.page.viewportSize()
+    for (const width of [360, 768, 1024, 1366]) {
+      await t.page.setViewportSize({ width, height: 820 })
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'POS must fit viewport ' + width)
+      const quantityBox = await keyboardQuantity.boundingBox()
+      assert.ok(quantityBox && quantityBox.width >= 25 && quantityBox.height >= 32, 'Quantity input must remain usable at ' + width)
+      assert.ok(await pay.isVisible(), 'Checkout must remain available at ' + width)
+    }
+    if (originalViewport) await t.page.setViewportSize(originalViewport)
     await keyboardQuantity.click()
     await t.page.keyboard.type('2')
     assert.equal(await keyboardQuantity.inputValue(), '2', 'Click selects the current quantity for replacement')

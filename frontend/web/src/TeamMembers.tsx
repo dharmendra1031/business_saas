@@ -244,12 +244,10 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
                         {t('staff.manage')} <ChevronDown size={14} aria-hidden="true" />
                       </button>}
                       {member.roleCode !== 'Owner' && expandedId === member.userId && <div className="staff-row-actions">
-                      <>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
                           onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>Reset password</button>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
                           onClick={() => void changeStatus(member)}>{member.isActive === false ? 'Activate' : 'Deactivate'}</button>
-                      </>}
                       {member.roleCode !== 'Owner' && confirmRemove !== member.userId && <button type="button" className="btn btn-outline-secondary btn-sm me-1"
                         disabled={!canOperate || busy} onClick={() => { setEditing(member); setLocationIds(member.locationIds ?? []); setConfirmRemove(null) }}
                         aria-label={`Edit branches for ${member.email}`}>Branches</button>}
