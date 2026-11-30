@@ -536,7 +536,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   }
 
   function holdBasket() {
-    if (!basket.length || heldOperation || needsReview || pricingBlocked || !saleAvailable || !locationId) return
+    if (!basket.length || heldOperation || needsReview || pricingBlocked || !saleAvailable || !locationId ||
+        !Number.isFinite(total) || total <= 0) return
     void executeHeld({ kind: 'hold', locationId, requestKey: operationKey(), customerId: customer?.id ?? null,
       pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
       items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
@@ -1025,7 +1026,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           <span className="pos-count-pill">{basket.length} {basket.length === 1 ? 'product' : 'products'}</span>
         </div>
         <div className="pos-basket-toolbar">
-          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine || pricingBlocked}
+          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine || pricingBlocked || !Number.isFinite(total) || total <= 0}
             onClick={holdBasket}>Hold bill</button>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId || basket.length > 0}
             onClick={() => { setHeldError(''); setHeldOpen(true) }}>Held bills</button>
@@ -1041,6 +1042,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           </div>}
         </div>}
         </div>
+        {basket.length > 0 && !pricingBlocked && total === 0 &&
+          <p className="small mb-2" role="status">A held bill must have a positive total.</p>}
         {heldOpen && <dialog ref={heldDialog} className="entry-dialog" aria-label="Held bills"
           onCancel={event => { event.preventDefault(); if (!busy && !heldOperation) setHeldOpen(false) }}>
           <div className="d-flex justify-content-between align-items-center gap-2 mb-3">

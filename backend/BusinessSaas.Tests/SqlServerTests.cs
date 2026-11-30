@@ -2471,6 +2471,35 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(238.99m, rounded.GetProperty("total").GetDecimal());
         Assert.Equal(.51m, rounded.GetProperty("lines")[1].GetProperty("allocatedDiscount").GetDecimal());
         Assert.Equal(.50m, rounded.GetProperty("lines")[0].GetProperty("allocatedDiscount").GetDecimal());
+        // Fully discounted drafts previously reached the SQL Total > 0 constraint.
+        using var fullDiscountPolicy = await Put(owner, billingSettingsPath, policy with {
+            expectedRevision = pricingRevision, preventSellingBelowCost = false,
+            discountType = "TotalBillPercentage", maximumDiscountLimit = 100m });
+        Assert.Equal(HttpStatusCode.OK, fullDiscountPolicy.StatusCode);
+        pricingRevision = (await fullDiscountPolicy.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("settings").GetProperty("revision").GetInt32();
+        var zeroLines = new[] { new { productId = pricedProduct, quantity = 1m, expectedUnitPrice = 1000m } };
+        using var zeroQuote = await Post(cashier, pricingPath, new { locationId, pricingRevision, discountAmount = 1000m, lines = zeroLines });
+        Assert.Equal(HttpStatusCode.OK, zeroQuote.StatusCode);
+        Assert.Equal(0m, (await zeroQuote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("total").GetDecimal());
+        const string zeroHoldKey = "sql-zero-value-held-bill-001";
+        async Task<(int Drafts, int Sales, int Movements, decimal Quantity, decimal? Value)> HoldState()
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == pricedProduct);
+            return (await db.RetailHeldBills.CountAsync(x => x.BusinessId == businessId),
+                await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId),
+                await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId),
+                balance.Quantity, balance.InventoryValue);
+        }
+        var beforeZeroHold = await HoldState();
+        using var zeroHold = await Post(cashier, prefix + "/held-bills", new {
+            locationId, pricingRevision, requestKey = zeroHoldKey, discountAmount = 1000m, items = zeroLines });
+        Assert.Equal(HttpStatusCode.BadRequest, zeroHold.StatusCode);
+        Assert.Equal("HELD_BILL_TOTAL_REQUIRED", (await zeroHold.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.Equal(beforeZeroHold, await HoldState());
         var concurrentPolicy = policy with { expectedRevision = pricingRevision, maximumDiscountLimit = 30m };
         var policyWrites = await Task.WhenAll(Put(owner, billingSettingsPath, concurrentPolicy),
             Put(owner, billingSettingsPath, concurrentPolicy with { maximumDiscountLimit = 20m }));

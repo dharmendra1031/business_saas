@@ -82,6 +82,11 @@ internal static class RetailHeldBills
             var (pricingError, _) = await RetailCashSales.ApplyPricing(db, shop, request.LocationId,
                 basket, request.Items, request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;
+            // The persisted held-draft invariant requires a strictly positive total.
+            // A fully discounted basket may still use the existing checkout workflow.
+            if (basket.Total <= 0m)
+                return Results.BadRequest(new { code = "HELD_BILL_TOTAL_REQUIRED",
+                    message = "A held bill must have a positive total." });
             var bill = new RetailHeldBill { BusinessId = businessId, LocationId = request.LocationId,
                 ActorUserId = actor, CustomerId = request.CustomerId, RequestKey = key, ItemsJson = itemsJson, Total = basket.Total,
                 PricingRevision = basket.PricingRevision, DiscountAmount = basket.DiscountAmount };
