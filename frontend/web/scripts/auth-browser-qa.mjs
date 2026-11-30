@@ -1527,7 +1527,7 @@ try {
     })
     await t.login()
     await t.page.getByRole('button', { name: /Add Pricing Recovery Item/ }).click()
-    const pay = t.page.getByRole('button', { name: /Pay \\/ Checkout/ })
+    const pay = t.page.getByRole('button', { name: 'Pay / Checkout', exact: true })
     const hold = t.page.getByRole('button', { name: 'Hold bill', exact: true })
     await t.page.getByText('Unable to load pricing settings (HTTP 503).', { exact: false }).waitFor()
     assert.equal(await pay.isDisabled(), true)
