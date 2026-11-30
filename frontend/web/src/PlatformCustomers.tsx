@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, RefreshCw, Search, ShieldCheck, UserRound, Users, XCircle } from 'lucide-react'
-import { api, SessionExpiredError } from './api'
+import { api, post, SessionExpiredError } from './api'
 
 interface Customer {
   id: number
@@ -30,6 +30,7 @@ interface CustomerDetails {
   email: string
   emailConfirmed: boolean
   businesses: OwnedBusiness[]
+  canResetPassword?: boolean
 }
 
 function VerificationBadge({ confirmed }: { confirmed: boolean }) {
@@ -51,6 +52,31 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [password, setPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [reason, setReason] = useState('')
+  const [resetBusy, setResetBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+
+  function clearReset() {
+    setResetting(false); setPassword(''); setConfirmation(''); setReason('')
+  }
+
+  async function resetPassword(event: FormEvent) {
+    event.preventDefault()
+    if (!details?.canResetPassword || resetBusy || password.length < 12 ||
+        password !== confirmation || reason.trim().length < 10) return
+    setResetBusy(true); setError(''); setNotice('')
+    try {
+      await post<void>('/platform/owner-accounts/' + details.id + '/reset-password',
+        { password, reason: reason.trim() })
+      setNotice('Owner password reset. Previous sessions signed out.')
+    } catch (cause) {
+      if (!(cause instanceof SessionExpiredError))
+        setError((cause instanceof Error ? cause.message : 'Unable to confirm password reset.') + ' Verify the account before retrying.')
+    } finally { clearReset(); setResetBusy(false) }
+  }
 
   useEffect(() => {
     let active = true
@@ -72,6 +98,7 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
   async function openCustomer(id: number) {
     setError('')
     setDetailLoading(true)
+    clearReset(); setNotice('')
     try {
       setDetails(await api<CustomerDetails>(`/platform/customers/${id}`))
     } catch (cause) {
@@ -91,13 +118,14 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
 
   function closeDetails() {
     setDetails(null)
+    clearReset(); setNotice('')
     setError('')
   }
 
   if (details) return <div className="platform-customer-page">
     <div className="page-header">
       <div>
-        <button type="button" className="back-link" onClick={closeDetails}>
+        <button type="button" className="back-link" disabled={resetBusy} onClick={closeDetails}>
           <ArrowLeft size={16} /> All Customers
         </button>
         <span className="platform-kicker">CUSTOMER ACCOUNTS</span>
@@ -113,8 +141,29 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
         <p>{details.businesses.length} linked {details.businesses.length === 1 ? 'business' : 'businesses'}</p>
         <VerificationBadge confirmed={details.emailConfirmed} />
       </div>
-      <span className="platform-customer-account-state"><ShieldCheck size={16} /> Read-only access</span>
+      {details.canResetPassword ? <button type="button" className="btn btn-outline-primary btn-sm" disabled={resetBusy || resetting}
+        onClick={() => { setResetting(true); setNotice(''); setError('') }}>Reset password</button> :
+        <span className="platform-customer-account-state"><ShieldCheck size={16} /> Read-only access</span>}
     </section>
+    {notice && <div className="alert alert-success" role="status">{notice}</div>}
+    {resetting && <section className="content-section"><h2>Reset Owner password</h2>
+      <p>Set a new password for {details.email}. All previous sessions will be signed out.</p>
+      <form onSubmit={event => void resetPassword(event)}>
+        <div className="form-grid">
+          <div><label className="form-label" htmlFor="reset-owner-password">New password</label>
+            <input id="reset-owner-password" type="password" className="form-control" autoComplete="new-password"
+              required minLength={12} maxLength={128} disabled={resetBusy} value={password} onChange={e => setPassword(e.target.value)} /></div>
+          <div><label className="form-label" htmlFor="reset-owner-confirm">Confirm password</label>
+            <input id="reset-owner-confirm" type="password" className="form-control" autoComplete="new-password"
+              required minLength={12} maxLength={128} disabled={resetBusy} value={confirmation} onChange={e => setConfirmation(e.target.value)} /></div>
+          <div><label className="form-label" htmlFor="reset-owner-reason">Reason</label>
+            <input id="reset-owner-reason" className="form-control" required minLength={10} maxLength={200} disabled={resetBusy}
+              value={reason} onChange={e => setReason(e.target.value)} /></div>
+        </div>
+        <div className="form-footer"><button type="button" className="btn btn-outline-secondary" disabled={resetBusy} onClick={clearReset}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={resetBusy || password.length < 12 || password !== confirmation || reason.trim().length < 10}>Confirm reset</button></div>
+      </form>
+    </section>}
     <section className="content-section platform-directory-card" aria-label="Owned businesses">
       <div className="platform-directory-heading">
         <div><h2>Associated Businesses</h2><p>Subscription and ownership metadata only</p></div>
@@ -225,6 +274,6 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
         </div>
       </>}
     </section>
-    <p className="platform-directory-note">Account restrictions and new-customer invitation actions require approved backend workflows and audit before they can be enabled.</p>
+    <p className="platform-directory-note">Owner passwords are managed by Super Admin. Staff credentials are managed only by their business owner.</p>
   </div>
 }

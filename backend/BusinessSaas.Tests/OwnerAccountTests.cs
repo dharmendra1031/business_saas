@@ -74,14 +74,42 @@ public sealed class OwnerAccountTests
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Single(await db.BusinessUsers.Where(x => x.UserId == id && x.RoleCode == "Owner").ToListAsync());
         }
+        using var manager = factory.CreateClient();
+        const string managerEmail = "manual-manager@example.test";
+        const string staffPassword = "StaffPassword123!";
+        var businessId = (await owner.GetFromJsonAsync<JsonElement>("/api/businesses"))[0].GetProperty("id").GetInt64();
+        var staffPath = $"/api/businesses/{businessId}/staff";
+        var staff = await Send(owner, staffPath, new { email = managerEmail, password = staffPassword, roleCode = "Manager" });
+        Assert.Equal(HttpStatusCode.OK, staff.StatusCode);
+        var staffId = (await staff.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetInt64();
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(manager, "/api/auth/login", new { email = managerEmail, password = staffPassword })).StatusCode);
+        var reset = new { password = "ChangedPassword123!", reason = "Owner requested password reset" };
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(admin, $"/api/platform/owner-accounts/{staffId}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, staffPath + $"/{id}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, staffPath + $"/{id}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, staffPath + $"/{staffId}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await manager.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(manager, "/api/auth/login", new { email = managerEmail, password = staffPassword })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(manager, "/api/auth/login", new { email = managerEmail, reset.password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Put(owner, staffPath + $"/{staffId}/status", new { isActive = false, expectedIsActive = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await manager.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(manager, "/api/auth/login", new { email = managerEmail, reset.password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Put(owner, staffPath + $"/{staffId}/status", new { isActive = true, expectedIsActive = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(manager, "/api/auth/login", new { email = managerEmail, reset.password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(admin, $"/api/platform/owner-accounts/{id}/reset-password", reset)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await owner.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(owner, "/api/auth/login", new { email, password })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, "/api/auth/login", new { email, reset.password })).StatusCode);
         foreach (var old in new[] { "/api/platform/owner-invitations", "/api/auth/owner-invitations/inspect", "/api/auth/owner-invitations/accept" })
             Assert.Equal(HttpStatusCode.NotFound, (await Send(admin, old, new { token = "obsolete" })).StatusCode);
     }
 
-    private static async Task<HttpResponseMessage> Send(HttpClient client, string path, object input)
+    private static Task<HttpResponseMessage> Put(HttpClient client, string path, object input) => Send(client, path, input, HttpMethod.Put);
+
+    private static async Task<HttpResponseMessage> Send(HttpClient client, string path, object input, HttpMethod? method = null)
     {
         var csrf = await client.GetFromJsonAsync<JsonElement>("/api/auth/csrf");
-        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(input) };
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Post, path) { Content = JsonContent.Create(input) };
         request.Headers.Add("X-CSRF-TOKEN", csrf.GetProperty("token").GetString()!);
         return await client.SendAsync(request);
     }

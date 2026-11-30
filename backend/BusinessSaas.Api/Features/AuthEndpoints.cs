@@ -50,7 +50,7 @@ public static class AuthEndpoints
             AppDbContext db, IConfiguration configuration, ILogger<Program> logger) =>
         {
             var user = await users.FindByEmailAsync(request.Email?.Trim() ?? "");
-            if (user is null)
+            if (user is null || !user.IsActive)
                 return Results.Unauthorized();
 
             var result = await signIn.PasswordSignInAsync(

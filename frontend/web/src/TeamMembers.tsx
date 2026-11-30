@@ -6,6 +6,10 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   const { run } = useActionFeedback()
   const [members, setMembers] = useState<StaffMember[]>([])
   const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [passwordConfirm, setPasswordConfirm] = useState('')
+  const [resetting, setResetting] = useState<StaffMember | null>(null)
+  const [reason, setReason] = useState('')
   const [locationIds, setLocationIds] = useState<number[]>([])
   const [editing, setEditing] = useState<StaffMember | null>(null)
   const [adding, setAdding] = useState(false)
@@ -38,20 +42,52 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
 
   async function add(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || !canOperate || loading || loadFailed || !adding || !locationIds.length) return
+    if (busy || !canOperate || loading || loadFailed || !adding || !locationIds.length || password.length < 12 || password !== passwordConfirm) return
     setBusy(true)
     setError('')
     try {
       const member = await run('Adding team member…', 'Team member added.',
-        () => post<StaffMember>(path, { email: email.trim(), roleCode: role, locationIds }))
+        () => post<StaffMember>(path, { email: email.trim(), password, roleCode: role, locationIds }))
       setMembers(current => [...current, member])
       setEmail('')
+      setPassword(''); setPasswordConfirm('')
       setAdding(false)
     } catch {
-      // The app-wide status popup handles the failed or ambiguous mutation.
+      // Reconcile possible committed account creation before a retry.
+      setAdding(false); setPassword(''); setPasswordConfirm(''); setReload(value => value + 1)
     } finally {
       setBusy(false)
     }
+  }
+
+  async function resetPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!resetting || busy || !canOperate || password.length < 12 ||
+        password !== passwordConfirm || reason.trim().length < 10) return
+    setBusy(true)
+    try {
+      await run('Resetting password…', 'Password reset. Previous sessions signed out.', () =>
+        post<void>(path + '/' + resetting.userId + '/reset-password', { password, reason: reason.trim() }))
+      setResetting(null)
+    } catch {
+      // Do not retain passwords after uncertain requests.
+      setResetting(null)
+    } finally { setPassword(''); setPasswordConfirm(''); setReason(''); setBusy(false) }
+  }
+
+  async function changeStatus(member: StaffMember) {
+    if (busy || !canOperate || member.roleCode === 'Owner') return
+    const active = member.isActive !== false
+    if (!window.confirm(active ? 'Deactivate this account and sign out its sessions?' : 'Activate this account?')) return
+    setBusy(true)
+    try {
+      await run('Updating account status…', 'Account status updated.', () =>
+        api<void>(path + '/' + member.userId + '/status', {
+          method: 'PUT', body: JSON.stringify({ isActive: !active, expectedIsActive: active })
+        }))
+    } catch {
+      // Reload authoritative state even after ambiguous responses.
+    } finally { setReload(value => value + 1); setBusy(false) }
   }
 
   async function saveLocations(event: FormEvent<HTMLFormElement>) {
@@ -102,11 +138,11 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
     <section className="content-section" aria-labelledby="team-heading">
       <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
         <h2 id="team-heading" className="mb-0">Team Access</h2>
-        {canOperate && !adding && !editing && <button type="button" className="btn btn-primary" disabled={busy || loading || loadFailed}
-          onClick={() => { setEmail(''); setRole('Manager'); setLocationIds(locations.length === 1 ? [locations[0].id] : []); setConfirmRemove(null); setAdding(true) }}>Add Team Member</button>}
+        {canOperate && !adding && !editing && !resetting && <button type="button" className="btn btn-primary" disabled={busy || loading || loadFailed}
+          onClick={() => { setEmail(''); setPassword(''); setPasswordConfirm(''); setRole('Manager'); setLocationIds(locations.length === 1 ? [locations[0].id] : []); setConfirmRemove(null); setAdding(true) }}>Add Team Member</button>}
       </div>
       <p className="text-secondary small mb-3">
-        Only existing accounts can be added. Managers and cashiers can work only in assigned branches. {cashSaleEnabled ? "Cashiers can record cash sales." : "Cash checkout is unavailable."}
+        Create staff login credentials directly. No email invitation is required. Managers and cashiers can work only in assigned branches. {cashSaleEnabled ? "Cashiers can record cash sales." : "Cash checkout is unavailable."}
       </p>
       {error && <div className="alert alert-danger" role="alert">{error}</div>}
       {!canOperate && <p role="status">Team access is read-only while the subscription is inactive.</p>}
@@ -120,6 +156,18 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
             placeholder="person@example.com" maxLength={256} required />
         </div>
         <div>
+          <label className="form-label" htmlFor="staff-password">Password</label>
+          <input id="staff-password" type="password" className="form-control" autoComplete="new-password"
+            minLength={12} maxLength={128} required disabled={busy} value={password}
+            onChange={event => setPassword(event.target.value)} />
+        </div>
+        <div>
+          <label className="form-label" htmlFor="staff-password-confirm">Confirm password</label>
+          <input id="staff-password-confirm" type="password" className="form-control" autoComplete="new-password"
+            minLength={12} maxLength={128} required disabled={busy} value={passwordConfirm}
+            onChange={event => setPasswordConfirm(event.target.value)} />
+        </div>
+        <div>
           <label className="form-label" htmlFor="staff-role">Access level</label>
           <select id="staff-role" className="form-select" value={role} disabled={busy}
             onChange={event => setRole(event.target.value as 'Manager' | 'Cashier')}>
@@ -130,8 +178,28 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
         </div>
         {branchChoices()}
         <div className="form-footer">
-          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
-          <ActionButton busy={busy} disabled={!canOperate || loading || loadFailed || !locationIds.length}>Save</ActionButton>
+          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => { setAdding(false); setPassword(''); setPasswordConfirm('') }}>Cancel</button>
+          <ActionButton busy={busy} disabled={!canOperate || loading || loadFailed || !locationIds.length || password.length < 12 || password !== passwordConfirm}>Save</ActionButton>
+        </div>
+      </form>}
+
+      {resetting && <form className="product-form" onSubmit={event => void resetPassword(event)} aria-busy={busy}>
+        <h3>Reset password — {resetting.email}</h3>
+        <p>Existing sessions will be signed out. Share the new password privately.</p>
+        <div className="form-grid">
+          <div><label className="form-label" htmlFor="reset-staff-password">New password</label>
+            <input id="reset-staff-password" type="password" className="form-control" autoComplete="new-password" required
+              minLength={12} maxLength={128} disabled={busy} value={password} onChange={e => setPassword(e.target.value)} /></div>
+          <div><label className="form-label" htmlFor="reset-staff-confirm">Confirm password</label>
+            <input id="reset-staff-confirm" type="password" className="form-control" autoComplete="new-password" required
+              minLength={12} maxLength={128} disabled={busy} value={passwordConfirm} onChange={e => setPasswordConfirm(e.target.value)} /></div>
+          <div><label className="form-label" htmlFor="reset-staff-reason">Reason</label>
+            <input id="reset-staff-reason" className="form-control" minLength={10} maxLength={200} required disabled={busy}
+              value={reason} onChange={e => setReason(e.target.value)} /></div>
+        </div>
+        <div className="form-footer"><button type="button" className="btn btn-outline-secondary" disabled={busy}
+          onClick={() => { setResetting(null); setPassword(''); setPasswordConfirm(''); setReason('') }}>Cancel</button>
+          <ActionButton busy={busy} disabled={!canOperate || password.length < 12 || password !== passwordConfirm || reason.trim().length < 10}>Reset password</ActionButton>
         </div>
       </form>}
 
@@ -144,20 +212,27 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
           <ActionButton busy={busy} disabled={!canOperate}>Save</ActionButton>
         </div>
       </form>}
-      {!adding && !editing && (loading ? <p className="text-secondary" role="status">Loading team…</p>
+      {!adding && !editing && !resetting && (loading ? <p className="text-secondary" role="status">Loading team…</p>
         : loadFailed ? <button type="button" className="btn btn-outline-secondary"
             onClick={() => setReload(value => value + 1)}>Retry loading team</button>
           : members.length === 0 ? <p className="text-secondary">No team members yet.</p>
             : <div className="table-responsive">
             <table className="table table-sm align-middle mb-0">
-              <thead><tr><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Branches</th><th scope="col" className="text-end">Action</th></tr></thead>
+              <thead><tr><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Branches</th><th scope="col" className="text-end">Action</th></tr></thead>
               <tbody>
                 {members.map(member => (
                   <tr key={member.userId}>
                     <td className="text-break">{member.email}</td>
                     <td>{member.roleCode}</td>
+                    <td>{member.isActive === false ? 'Inactive' : 'Active'}</td>
                     <td>{member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</td>
                     <td className="text-end">
+                      {member.roleCode !== 'Owner' && <>
+                        <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
+                          onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>Reset password</button>
+                        <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
+                          onClick={() => void changeStatus(member)}>{member.isActive === false ? 'Activate' : 'Deactivate'}</button>
+                      </>}
                       {member.roleCode !== 'Owner' && confirmRemove !== member.userId && <button type="button" className="btn btn-outline-secondary btn-sm me-1"
                         disabled={!canOperate || busy} onClick={() => { setEditing(member); setLocationIds(member.locationIds ?? []); setConfirmRemove(null) }}
                         aria-label={`Edit branches for ${member.email}`}>Branches</button>}

@@ -32,7 +32,7 @@ public static class PlatformBusinessProvisioning
         });
 
         group.MapGet("/owner-lookup", async (string? email, ClaimsPrincipal actor,
-            IConfiguration config, UserManager<AppUser> users) =>
+            IConfiguration config, UserManager<AppUser> users, AppDbContext db) =>
         {
             if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
             var requestedEmail = email?.Trim() ?? "";
@@ -40,7 +40,8 @@ public static class PlatformBusinessProvisioning
                 return Results.BadRequest(new { message = "Enter a valid owner email address." });
 
             var owner = await users.FindByEmailAsync(requestedEmail);
-            if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config))
+            if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config) ||
+                !owner.IsActive || await db.BusinessUsers.AnyAsync(x => x.UserId == owner.Id && x.RoleCode != "Owner"))
                 return Results.NotFound();
             if (!owner.EmailConfirmed)
                 return Results.Conflict(new
@@ -81,6 +82,24 @@ public static class PlatformBusinessProvisioning
                 new { owner.Id, owner.Email, verified = true });
         });
 
+        group.MapPost("/owner-accounts/{userId:long}/reset-password", async (long userId, AccountCredentials.ResetRequest request,
+            ClaimsPrincipal actor, IConfiguration config, UserManager<AppUser> users, AppDbContext db) =>
+        {
+            if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
+            if (!AccountCredentials.ValidReset(request)) return AccountCredentials.InvalidReset();
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            if (PlatformOwner.IsOwnerId(userId, config) || !await AccountCredentials.IsOwnerAccount(db, userId))
+                return Results.NotFound();
+            var account = await users.FindByIdAsync(userId.ToString());
+            if (account is null) return Results.NotFound();
+            var result = await AccountCredentials.Reset(users, account, request.Password!);
+            if (!result.Succeeded) return AccountCredentials.Failed(result);
+            AccountCredentials.Audit(db, actor, userId, "OwnerAccount.PasswordReset", request.Reason!);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return Results.NoContent();
+        });
+
         group.MapPost("/businesses", async (ProvisionBusinessRequest request,
             ClaimsPrincipal actor, IConfiguration config, AppDbContext db,
             UserManager<AppUser> users, IWebHostEnvironment environment) =>
@@ -108,8 +127,8 @@ public static class PlatformBusinessProvisioning
                 return Results.BadRequest(new { message = "Choose a supported country, currency and timezone." });
 
             var owner = await users.FindByEmailAsync(email);
-            if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config))
-                return Results.BadRequest(new { message = "Choose an existing verified business owner account." });
+            if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config) || !owner.IsActive)
+                return Results.BadRequest(new { message = "Choose an existing approved business owner account." });
             if (!owner.EmailConfirmed)
                 return Results.Conflict(new { message = "The owner account must be approved before assignment." });
 
@@ -157,6 +176,8 @@ public static class PlatformBusinessProvisioning
                     .Select(x => x.Code).SingleOrDefaultAsync();
                 var block = typeCode is null ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
                 if (block is not null) return Results.Conflict(block);
+                if (await db.BusinessUsers.AnyAsync(x => x.UserId == owner.Id && x.RoleCode != "Owner"))
+                    return Results.Conflict(new { message = "A staff account cannot be assigned as a business owner." });
 
                 var business = new Business
                 {

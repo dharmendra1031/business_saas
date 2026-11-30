@@ -617,6 +617,7 @@ public static class PlatformEndpoints
             return Results.Ok(new
             {
                 customer.Id, customer.Email, customer.EmailConfirmed,
+                canResetPassword = await AccountCredentials.IsOwnerAccount(db, customer.Id),
                 businesses = businesses.Select(x => new
                 {
                     x.Id, x.Name, x.TypeName, x.PlanCode, x.SubscriptionStatus,
