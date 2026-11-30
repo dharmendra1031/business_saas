@@ -14,6 +14,28 @@ public static class RetailModule
         environment.IsDevelopment() || environment.IsEnvironment("RetailAcceptance") ||
         ((environment.IsProduction() || environment.IsStaging()) && config.GetValue<bool>("RetailRelease:Enabled"));
 
+    internal static void ValidateReleaseConfiguration(IWebHostEnvironment environment, IConfiguration config)
+    {
+        if ((!environment.IsProduction() && !environment.IsStaging()) || !ReleaseEnabled(environment, config))
+            return;
+
+        // A released retail host must support the full cash lifecycle; never silently
+        // post unlinked cash or create sessions that cannot be closed.
+        if (!config.GetValue<bool>("RetailCashRegister:OpeningEnabled") ||
+            !config.GetValue<bool>("RetailCashRegister:LinkingEnabled") ||
+            !config.GetValue<bool>("RetailCashRegister:ClosingEnabled"))
+            throw new InvalidOperationException("Retail release requires OpeningEnabled, LinkingEnabled and ClosingEnabled cash register settings.");
+
+        if (config.GetValue<bool>("RetailCredit:PostingEnabled") &&
+            !config.GetValue<bool>("RetailCredit:CollectionsEnabled"))
+            throw new InvalidOperationException("RetailCredit:PostingEnabled requires RetailCredit:CollectionsEnabled.");
+
+        if ((config.GetValue<bool>("RetailExchanges:PostingEnabled") ||
+             config.GetValue<bool>("RetailCredit:ReturnsEnabled")) &&
+            !config.GetValue<bool>("RetailReturns:PostingEnabled"))
+            throw new InvalidOperationException("Exchange and credit return release requires RetailReturns:PostingEnabled.");
+    }
+
     public static void MapRetailModule(this WebApplication app)
     {
         app.MapRetailMasterEndpoints();

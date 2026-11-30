@@ -19,6 +19,8 @@ if (builder.Environment.IsEnvironment("RetailAcceptance") &&
      !string.Equals(builder.Configuration["Razorpay:Mode"], "Test", StringComparison.OrdinalIgnoreCase)))
     throw new InvalidOperationException("RetailAcceptance requires explicit enablement and test-only payments.");
 
+RetailModule.ValidateReleaseConfiguration(builder.Environment, builder.Configuration);
+
 var connectionString = builder.Configuration.GetConnectionString("Default");
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("ConnectionStrings:Default is required.");

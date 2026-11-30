@@ -63,6 +63,19 @@ The Build workflow now includes a disposable SQL Server backup/restore rehearsal
 
 This does not prove production recovery: actual off-host encrypted storage, retention, credentials, transaction-log backup policy, restore onto the intended staging server, application restart and measured RPO/RTO still require operator acceptance.
 
+## Retail release configuration
+
+Keep the application environment as Production (or Staging for isolated rehearsal). The default `RetailRelease:Enabled=false` keeps the previous restricted host behavior. For an approved Retail release, set the following environment variables before startup and restart the process when changing them:
+
+```text
+RetailRelease__Enabled=true
+RetailCashRegister__OpeningEnabled=true
+RetailCashRegister__LinkingEnabled=true
+RetailCashRegister__ClosingEnabled=true
+```
+
+The released host rejects incomplete cash lifecycle settings at startup. Credit posting also requires collections; exchanges and credit returns require return posting. Other existing capabilities remain explicitly controlled by their existing flags; do not enable an unapproved business workflow merely to pass readiness. Physical RDLC printing still requires a supported Windows host and acceptance of the actual printer. Keep live payment disabled until separately approved. Never use Development or RetailAcceptance as a live-host workaround.
+
 ## Staging measurement before deployment
 
 Use [API Performance Baseline](PERFORMANCE_BASELINE.md) on an isolated staging system with synthetic users and records. Capture the API commit and SQL Server environment. Do not use merchant credentials or point the smoke script at production; a passing localhost test is not a production load test.

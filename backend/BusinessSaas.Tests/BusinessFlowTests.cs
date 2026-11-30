@@ -1830,6 +1830,9 @@ public sealed class BusinessFlowTests
         {
             builder.UseEnvironment(environment);
             builder.UseSetting("RetailRelease:Enabled", release ? "true" : "false");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
             builder.UseSetting("RetailAcceptance:Enabled", "true");
             builder.UseSetting("Payments:AllowLive", "false");
             builder.UseSetting("Razorpay:Mode", "Test");
@@ -1852,6 +1855,35 @@ public sealed class BusinessFlowTests
         var options = await client.GetFromJsonAsync<JsonElement>("/api/auth/options");
         Assert.False(options.GetProperty("canRegister").GetBoolean());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/ready")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("Production", "RetailCashRegister:OpeningEnabled", "OpeningEnabled")]
+    [InlineData("Production", "RetailCashRegister:LinkingEnabled", "LinkingEnabled")]
+    [InlineData("Staging", "RetailCashRegister:ClosingEnabled", "ClosingEnabled")]
+    [InlineData("Production", "RetailCredit:CollectionsEnabled", "RetailCredit:CollectionsEnabled")]
+    [InlineData("Staging", "RetailReturns:PostingEnabled", "RetailReturns:PostingEnabled")]
+    public void Released_retail_host_rejects_inconsistent_financial_configuration(
+        string environment, string disabledSetting, string expectedMessage)
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "true");
+            foreach (var setting in new[] {
+                "RetailCashRegister:OpeningEnabled", "RetailCashRegister:LinkingEnabled",
+                "RetailCashRegister:ClosingEnabled", "RetailCredit:PostingEnabled",
+                "RetailCredit:CollectionsEnabled", "RetailReturns:PostingEnabled",
+                "RetailExchanges:PostingEnabled", "RetailCredit:ReturnsEnabled"
+            })
+                builder.UseSetting(setting, setting == disabledSetting ? "false" : "true");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient(
+            new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") }));
+        Assert.Contains(expectedMessage, error.Message);
     }
 
     [Fact]
