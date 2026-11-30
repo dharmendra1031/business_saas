@@ -2849,7 +2849,7 @@ try {
         })
         await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route => {
           assert.equal(route.request().method(), 'POST')
-          assert.deepEqual(route.request().postDataJSON(), { locationId: 1,
+          assert.deepEqual(route.request().postDataJSON(), { locationId: 1, discountAmount: 0,
             returns: [{ lineId: 1, quantity: 0.125, restock: true }],
             replacements: [{ productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS' }] })
           return response(route, 200, { currencyCode: 'INR', returnTotal: 12, replacementTotal: 20,
@@ -2926,6 +2926,7 @@ try {
           exchangePosts++
           const request = route.request().postDataJSON()
           assert.equal(request.expectedSettlement, 12.8)
+          assert.equal(request.discountAmount, 0)
           assert.equal(request.settlementConfirmed, true)
           savedExchange = { returnId: 82, originalSaleId: 42, replacementSaleId: 43,
             requestKey: request.requestKey, reason: request.reason, currencyCode: 'INR',

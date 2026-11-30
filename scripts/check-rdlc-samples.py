@@ -8,8 +8,15 @@ import pymupdf
 
 
 root = Path(sys.argv[1])
-samples = sorted(root.glob("*.pdf"))
-assert len(samples) == 10, f"Expected 10 PDF cases, found {len(samples)}"
+expected_samples = {
+    f"{paper}-{count:03}-items.pdf"
+    for paper, counts in (("A4", (1, 10, 50, 100)), ("Thermal80", (1, 3, 5, 10, 50, 100)))
+    for count in counts
+}
+expected_discounted = {"A4-discount.pdf", "Thermal80-discount.pdf"}
+assert {path.name for path in root.glob("*.pdf")} == expected_samples | expected_discounted, "Missing or unexpected PDF cases"
+samples = sorted(root / name for name in expected_samples)
+discounted = sorted(root / name for name in expected_discounted)
 cold = sorted((root / "cold").glob("*.pdf"))
 assert {path.name for path in cold} == {
     "A4-001-items.pdf", "Thermal80-003-items.pdf", "Thermal80-005-items.pdf"
@@ -46,6 +53,22 @@ for path in samples + cold:
         print(str(path.relative_to(root)), page_mm,
               f"initial render {metadata['firstMs']:.1f}ms",
               f"repeat render {metadata['repeatMs']:.1f}ms")
+
+# Discount samples have no timing sidecar; inspect the real rendered PDF separately.
+for path in discounted:
+    with pymupdf.open(path) as pdf:
+        assert len(pdf) == 1, path.name
+        text = " ".join(pdf[0].get_text().split()).replace(",", "")
+        for label, value in (("Subtotal", "1000.00"), ("Discount", "120.00"), ("TOTAL PAYABLE", "880.00")):
+            assert re.search(r"\b" + re.escape(label) + r"\s+INR\s+" + re.escape(value) + r"\b", text), (path.name, label, text)
+        assert text.count("TOTAL PAYABLE") == 1 and "Packed Water" in text, (path.name, text)
+        width = 80 if path.name.startswith("Thermal80") else 210
+        assert abs(pdf[0].rect.width * 25.4 / 72 - width) < 1, path.name
+        if width == 210:
+            assert abs(pdf[0].rect.height * 25.4 / 72 - 297) < 1, path.name
+        else:
+            assert pdf[0].rect.height * 25.4 / 72 <= 150, path.name
+        print(path.name, "posted subtotal, discount, net amount and page geometry verified")
 
 # Converted samples use the same static templates; only the posted data differs.
 converted = sorted((root / "converted").glob("*.pdf"))
