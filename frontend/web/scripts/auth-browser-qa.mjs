@@ -1508,6 +1508,8 @@ try {
 
   {
     const t = await scenario('pos-pricing-outage-recovery', { role: 'Cashier', hasProducts: true })
+    // Keep the outage active through StrictMode mount/replayed GETs until explicit recovery.
+    let settingsUnavailable = true
     let settingsCalls = 0
     let quoteCalls = 0
     const item = { id: 451, name: 'Pricing Recovery Item', sku: 'REC-451',
@@ -1515,7 +1517,7 @@ try {
     await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [item]))
     await t.page.route('**/api/businesses/1/cash-sales/pricing?*', route => {
       settingsCalls++
-      return settingsCalls === 1 ? response(route, 503, {}) : response(route, 200, {
+      return settingsUnavailable ? response(route, 503, {}) : response(route, 200, {
         pricingRevision: 1, allowProductPriceEditing: false, enableDiscount: true, requiresQuote: true
       })
     })
@@ -1532,16 +1534,19 @@ try {
     await t.page.getByText('Unable to load pricing settings (HTTP 503).', { exact: false }).waitFor()
     assert.equal(await pay.isDisabled(), true)
     assert.equal(await hold.isDisabled(), true)
+    const initialSettingsCalls = settingsCalls
+    assert.ok(initialSettingsCalls >= 1)
+    settingsUnavailable = false
     await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
     await t.page.getByText('Temporary pricing conflict.', { exact: false }).waitFor()
     assert.equal(await pay.isDisabled(), true)
     assert.equal(await hold.isDisabled(), true)
     await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
-    await t.page.waitForFunction(() => !document.querySelector('.pos-record-button')?.disabled)
+    await t.page.waitForFunction(() => document.querySelector('.pos-record-button')?.disabled === false)
     assert.equal(await hold.isDisabled(), false)
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Pricing Recovery Item' }).inputValue(), '1')
     assert.match(await t.page.locator('.pos-total-row').innerText(), /₹25\.00/)
-    assert.equal(settingsCalls, 3)
+    assert.equal(settingsCalls, initialSettingsCalls + 2)
     assert.equal(quoteCalls, 2)
     await t.check()
     await t.context.close()
