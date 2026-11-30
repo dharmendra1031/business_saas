@@ -248,10 +248,10 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
                           onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>Reset password</button>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
                           onClick={() => void changeStatus(member)}>{member.isActive === false ? 'Activate' : 'Deactivate'}</button>
-                      {member.roleCode !== 'Owner' && confirmRemove !== member.userId && <button type="button" className="btn btn-outline-secondary btn-sm me-1"
+                      {confirmRemove !== member.userId && <button type="button" className="btn btn-outline-secondary btn-sm me-1"
                         disabled={!canOperate || busy} onClick={() => { setEditing(member); setLocationIds(member.locationIds ?? []); setConfirmRemove(null) }}
                         aria-label={`Edit branches for ${member.email}`}>Branches</button>}
-                      {member.roleCode !== 'Owner' && (confirmRemove === member.userId
+                      {(confirmRemove === member.userId
                         ? <span role="group" aria-label={`Confirm removal of ${member.email}`}
                           className="d-inline-flex align-items-center flex-wrap gap-2">
                             <span className="small">Remove access?</span>
