@@ -1260,7 +1260,7 @@ try {
       }
       attempts++
       if (attempts === 1)
-        return response(route, 409, { message: 'Payment settings changed. Reload and retry.' })
+        return response(route, 409, { code: 'BILLING_SETTINGS_CHANGED', message: 'Billing settings changed. Reload before saving.' })
       return route.abort('connectionreset')
     })
     await t.login()
@@ -1273,7 +1273,7 @@ try {
     await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await t.page.locator('.action-feedback--error').waitFor()
     assert.ok((await t.page.locator('.action-feedback--error').innerText())
-      .includes('Payment settings changed. Reload and retry.'))
+      .includes('Billing settings changed. Reload before saving.'))
     assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), false)
     assert.equal(await t.page.getByLabel('Reason for changing billing settings').inputValue(),
       'Close register during store reconciliation', 'Failed write must preserve form inputs')
