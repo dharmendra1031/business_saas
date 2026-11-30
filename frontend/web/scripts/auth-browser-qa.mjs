@@ -1599,6 +1599,28 @@ try {
       const quantityBox = await keyboardQuantity.boundingBox()
       assert.ok(quantityBox && quantityBox.width >= 25 && quantityBox.height >= 32, 'Quantity input must remain usable at ' + width)
       assert.ok(await pay.isVisible(), 'Checkout must remain available at ' + width)
+      const alignment = await product.evaluate(card => {
+        const root = document.documentElement
+        const original = root.dir
+        try {
+          return ['ltr', 'rtl'].map(dir => {
+            root.dir = dir
+            const tile = card.getBoundingClientRect()
+            const plus = card.querySelector('.pos-product-plus').getBoundingClientRect()
+            const stock = card.querySelector('.pos-product-bottom > span').getBoundingClientRect()
+            return {
+              dir,
+              endGap: dir === 'ltr' ? tile.right - plus.right : plus.left - tile.left,
+              overlap: Math.min(plus.right, stock.right) - Math.max(plus.left, stock.left) > 1 &&
+                Math.min(plus.bottom, stock.bottom) - Math.max(plus.top, stock.top) > 1
+            }
+          })
+        } finally { root.dir = original }
+      })
+      for (const item of alignment) {
+        assert.ok(item.endGap >= 7 && item.endGap <= 10, 'Product add icon must align at inline end: ' + item.dir + ' ' + width)
+        assert.equal(item.overlap, false, 'Product add icon must not cover stock text: ' + item.dir + ' ' + width)
+      }
     }
     if (originalViewport) await t.page.setViewportSize(originalViewport)
     await keyboardQuantity.click()
@@ -2917,6 +2939,12 @@ try {
           await t.page.setViewportSize({ width, height: 820 })
           assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Staff workspace must fit viewport')
           await staffRow.getByRole('button', { name: 'Manage', exact: true }).waitFor()
+          await t.screenshot('owner-staff-list-' + width)
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+          await staffRow.getByRole('button', { name: 'Reset password', exact: true }).waitFor()
+          assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Expanded staff actions must fit viewport')
+          await t.screenshot('owner-staff-actions-' + width)
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
         }
         await t.page.setViewportSize({ width: 1366, height: 768 })
         console.log('PASS Owner staff creation, password reset and active/inactive controls (mocked API)')
