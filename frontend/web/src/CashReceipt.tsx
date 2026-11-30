@@ -7,6 +7,8 @@ import { useLocalization } from './Localization'
 
 export interface Receipt {
   id: number
+  businessId?: number
+  locationId?: number
   total: number
   subtotal?: number
   discountAmount?: number

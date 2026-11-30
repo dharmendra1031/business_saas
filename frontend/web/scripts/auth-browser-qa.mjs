@@ -1402,7 +1402,7 @@ try {
       }
       assert.deepEqual(request, originalRequest)
       assert.ok(session)
-      return response(route, 200, { id: 501, total: 25, tendered: 25, currencyCode: 'INR',
+      return response(route, 200, { id: 501, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 25, tendered: 25, currencyCode: 'INR',
         printAvailable: false, postedAtUtc: '2026-11-26T09:05:00Z',
         lines: [{ id: 502, productName: 'Register Item', unitPrice: 25, quantity: 1 }] })
     })
@@ -1664,7 +1664,7 @@ try {
     console.log('PASS POS keyboard shortcuts preserve checkout validation and modal focus')
   }
 
-  for (const mode of ['checkout', 'blocked-print', 'save-only', 'recover', 'review', 'out-of-stock', 'recover-review']) {
+  for (const mode of ['checkout', 'blocked-print', 'save-only', 'recover', 'review', 'out-of-stock', 'recover-review', 'mismatched-receipt']) {
     const recover = mode === 'recover'
     const recoveringReview = mode === 'recover-review'
     const t = await scenario('pos-fractional-' + mode, {
@@ -1686,7 +1686,13 @@ try {
     await t.page.route('**/api/businesses/1/cash-sales/receipt?*', route => {
       assert.equal(new URL(route.request().url()).searchParams.get('requestKey'), originalRequest.requestKey)
       recoveryReads++
-      return posts === 1 ? response(route, 404, {}) : response(route, 200, receipt)
+      if (mode === 'mismatched-receipt') {
+        return response(route, 200, { ...receipt, businessId: 1, locationId: originalRequest.locationId,
+          requestKey: recoveryReads === 1 ? 'wrong-key' : originalRequest.requestKey,
+          paymentMethod: 'Cash', customerId: originalRequest.customerId })
+      }
+      return posts === 1 ? response(route, 404, {}) : response(route, 200, { ...receipt, businessId: 1,
+        locationId: originalRequest.locationId, requestKey: originalRequest.requestKey, paymentMethod: 'Cash', customerId: originalRequest.customerId })
     })
     await t.page.route('**/api/businesses/1/cash-sales/products*', route => {
       const term = new URL(route.request().url()).searchParams.get('search') ?? ''
@@ -1717,7 +1723,7 @@ try {
           })
         }
         return response(route, 200, {
-          ...receipt, total: 24, tendered: 30,
+          ...receipt, businessId: 1, locationId: posted.locationId, requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId, total: 24, tendered: 30,
           lines: [{ id: 502, productName: 'Loose Rice', unitPrice: 96, quantity: 0.25 }]
         })
       }
@@ -1734,7 +1740,7 @@ try {
           })
         }
         return response(route, 200, {
-          ...receipt, total: 24, tendered: 30,
+          ...receipt, businessId: 1, locationId: posted.locationId, requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId, total: 24, tendered: 30,
           lines: [{ id: 502, productName: 'Loose Rice', unitPrice: 96, quantity: 0.25 }]
         })
       }
@@ -1746,7 +1752,13 @@ try {
         assert.deepEqual(posted, originalRequest)
         return response(route, 403, { message: 'Retry could not be authorized.' })
       }
-      return response(route, 200, receipt)
+      if (mode === 'mismatched-receipt') {
+        originalRequest = posted
+        return response(route, 200, { ...receipt, businessId: 1, locationId: posted.locationId,
+          requestKey: 'wrong-key', paymentMethod: 'Cash', customerId: posted.customerId })
+      }
+      return response(route, 200, { ...receipt, businessId: 1, locationId: posted.locationId,
+        requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId })
     })
     await t.login()
     await t.page.locator('.pos-checkout').waitFor()
@@ -1790,6 +1802,18 @@ try {
       await t.page.getByText('Sale saved. Use Print receipt to open the PDF.').waitFor()
     } else {
       await t.page.getByRole('button', { name: 'Save Only' }).click()
+    }
+    if (mode === 'mismatched-receipt') {
+      await t.page.getByText('Receipt status could not be verified. Do not create another sale.', { exact: true }).waitFor()
+      assert.equal(await t.page.getByRole('heading', { name: 'Cash receipt #501' }).count(), 0)
+      assert.equal(await t.page.getByRole('button', { name: 'Record original request' }).count(), 0)
+      await t.page.getByRole('button', { name: 'Check status again' }).click()
+      await t.page.getByRole('heading', { name: 'Cash receipt #501' }).waitFor()
+      assert.equal(posts, 1, 'Mismatched confirmation recovery must not post again')
+      await t.check()
+      await t.context.close()
+      console.log('PASS POS rejects mismatched cash confirmation and recovers the original receipt without another sale')
+      continue
     }
     if (mode === 'out-of-stock') {
       await t.page.getByRole('alert').getByText(/Insufficient stock for Loose Rice/).waitFor()
@@ -1948,7 +1972,7 @@ try {
       assert.equal(line.expectedBaseUnitCode, 'PCS')
       assert.equal(line.expectedUnitPrice, 120)
       assert.equal(line.quantity, 2)
-      return response(route, 200, { id: 701, total: 240, tendered: 240, currencyCode: 'INR',
+      return response(route, 200, { id: 701, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 240, tendered: 240, currencyCode: 'INR',
         postedAtUtc: '2026-11-25T04:00:00Z',
         lines: [{ id: 702, productName: 'Packed Water', unitCode: 'BOX', quantity: 2, unitPrice: 120, lineTotal: 240 }] })
     })
@@ -2004,7 +2028,7 @@ try {
       assert.equal(sent.lines.length, 2)
       assert.equal(sent.lines.find(line => line.productId === 302).quantity, 0.29)
       return response(route, 200, {
-        id: 601, total: 2.15, tendered: 2.15, currencyCode: 'INR',
+        id: 601, businessId: 1, locationId: sent.locationId, requestKey: sent.requestKey, paymentMethod: 'Cash', customerId: sent.customerId, total: 2.15, tendered: 2.15, currencyCode: 'INR',
         postedAtUtc: '2026-11-24T05:00:00Z',
         lines: [
           { id: 602, productName: 'Regular Item', unitPrice: 2, quantity: 1 },

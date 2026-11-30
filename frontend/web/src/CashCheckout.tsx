@@ -86,6 +86,19 @@ function lineAmountCents(line: Line): number {
   return amount <= BigInt(maxExactCents) ? Number(amount) : NaN
 }
 
+// A successful HTTP response is not sufficient evidence that this cash sale was saved.
+function matchesCashReceipt(receipt: Receipt, request: SaleRequest, businessId: number, currencyCode: string): boolean {
+  const expectedTotal = request.lines.reduce((sum, line) => sum + lineAmountCents(line), 0) -
+    moneyCents(request.discountAmount ?? 0)
+  return !!receipt && Number.isSafeInteger(receipt.id) && receipt.id > 0 &&
+    receipt.paymentMethod === 'Cash' && receipt.businessId === businessId &&
+    receipt.locationId === request.locationId && receipt.requestKey === request.requestKey &&
+    receipt.currencyCode === currencyCode && Number.isSafeInteger(expectedTotal) && expectedTotal >= 0 &&
+    moneyCents(receipt.total) === expectedTotal && moneyCents(receipt.tendered) === moneyCents(request.tendered) &&
+    (receipt.customerId ?? null) === (request.customerId ?? null) &&
+    Array.isArray(receipt.lines) && receipt.lines.length === request.lines.length
+}
+
 function matchesCreditReceipt(receipt: Receipt, request: SaleRequest): boolean {
   return receipt.paymentMethod === 'Credit' && receipt.requestKey === request.requestKey &&
     receipt.customerId === request.customerId && receipt.creditDueDate === request.dueDate
@@ -319,8 +332,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     const query = new URLSearchParams({ locationId: String(pending.locationId), requestKey: pending.requestKey })
     api<Receipt>((pending.dueDate ? creditBase : base) + '/receipt?' + query, { signal: controller.signal })
       .then(result => {
-        if (pending.dueDate && !matchesCreditReceipt(result, pending))
-          throw new Error('Credit invoice response could not be verified.')
+        if (pending.dueDate ? !matchesCreditReceipt(result, pending) : !matchesCashReceipt(result, pending, business.id, business.currencyCode))
+          throw new Error('Saved sale response could not be verified.')
         if (!controller.signal.aborted) { setReceipt(result); setError('') }
       })
       .catch(cause => {
@@ -328,7 +341,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
         setLookupState(cause instanceof ApiResponseError && cause.status === 404 ? 'missing' : 'unknown')
       })
     return () => controller.abort()
-  }, [base, creditBase, pending, refresh, receipt, busy])
+  }, [base, creditBase, pending, refresh, receipt, busy, business.id, business.currencyCode])
 
   useEffect(() => {
     if (!locationId || !dashboard.canOperate || pending || receipt || scanBusy || historyPage) return
@@ -737,8 +750,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       else try { sessionStorage.setItem(key, JSON.stringify(request)) } catch { /* Keep the request key in memory. */ }
       setPending(request)
       posted = await post<Receipt>(isCredit ? creditBase : base, request)
-      if (isCredit && !matchesCreditReceipt(posted, request))
-        throw new Error('Credit invoice response could not be verified. Check the saved request.')
+      if (isCredit ? !matchesCreditReceipt(posted, request) : !matchesCashReceipt(posted, request, business.id, business.currencyCode))
+        throw new UncertainWriteError('Sale confirmation could not be verified. Check the saved request; do not collect payment again.')
     } catch (cause) {
       closePrintTab()
       setError(cause instanceof Error ? cause.message : 'Unable to confirm sale.')
