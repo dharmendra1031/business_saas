@@ -113,6 +113,9 @@ public static class AuthEndpoints
                 if (!reset.Succeeded)
                     return Results.Problem("Unable to initialize authenticator.", statusCode: 503);
                 secret = await users.GetAuthenticatorKeyAsync(account);
+                // Initial authenticator setup rotates the security stamp. Refresh only
+                // this password-verified setup session; MFA authorization still requires a new sign-in.
+                await signIn.RefreshSignInAsync(account);
             }
 
             var label = Uri.EscapeDataString(account.Email ?? "Platform Owner");
