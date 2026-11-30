@@ -187,6 +187,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const needsReview = basket.some(line => reviewProductIds.includes(line.productId))
   const [search, setSearch] = useState('')
   const [products, setProducts] = useState<Product[]>([])
+  const [catalogueView, setCatalogueView] = useState<'grid' | 'list'>('grid')
+  const basketPanel = useRef<HTMLElement>(null)
   const [productsLoading, setProductsLoading] = useState(false)
   const [showPayment, setShowPayment] = useState(false)
   const [clearArmed, setClearArmed] = useState(false)
@@ -840,7 +842,12 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       <section className="content-section pos-catalog" aria-label="Product selection">
         <div className="pos-panel-heading">
           <h2>Products</h2>
-          <span className="pos-count-pill">{productsLoading ? 'Loading…' : `${products.length} shown`}</span>
+          <div className="pos-catalogue-tools"><span className="pos-count-pill">{productsLoading ? 'Loading…' : `${products.length} shown`}</span>
+            <div className="btn-group btn-group-sm" role="group" aria-label={t('pos.catalogueView')}>
+              <button type="button" className={`btn btn-outline-secondary${catalogueView === 'grid' ? ' active' : ''}`} aria-pressed={catalogueView === 'grid'} onClick={() => setCatalogueView('grid')}>{t('pos.grid')}</button>
+              <button type="button" className={`btn btn-outline-secondary${catalogueView === 'list' ? ' active' : ''}`} aria-pressed={catalogueView === 'list'} onClick={() => setCatalogueView('list')}>{t('pos.list')}</button>
+            </div>
+          </div>
         </div>
         <div className="pos-location-row">
           <div className="pos-location-field">
@@ -860,7 +867,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         {!historyPage && (dashboard.cashRegisterOpeningEnabled || registerRequired) &&
           dashboard.roleCode !== 'Manager' && locationId > 0 &&
           <CashRegisterOpening key={locationId + ':' + registerRefresh} userId={userId} businessId={business.id} locationId={locationId}
-            canOperate={dashboard.canOperate} disabled={busy || scanBusy} required={registerRequired} />}
+            canOperate={dashboard.canOperate} disabled={busy || scanBusy} required={registerRequired} compact />}
         {!historyPage && <form className="pos-search" role="search" onSubmit={event => void submitBarcode(event)}>
           <label className="visually-hidden" htmlFor="pos-product-search">Search product or scan barcode</label>
           <button type="button" className="btn btn-outline-secondary btn-sm" aria-label="Search items"
@@ -935,7 +942,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           </section> : productsLoading ? <div className="pos-products-empty" role="status">
             <Package size={30} aria-hidden="true" /><strong>Loading products…</strong>
             <p>Checking available products and stock for this location.</p>
-          </div> : products.length ? <div className="pos-products-grid">
+          </div> : products.length ? <div className={`pos-products-grid${catalogueView === 'list' ? ' pos-products-list' : ''}`}>
             {products.map(item => {
               const basketLine = basket.find(line => line.productId === item.id)
               const inBasket = basketLine ? stockQuantity(basketLine) ?? 0 : 0
@@ -945,14 +952,17 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               return <button key={item.id} type="button" className="pos-product-card" disabled={!canAdd}
                 aria-label={`Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
                 onClick={() => addProduct(item)}>
-                {item.imageUrl && <img className="pos-product-image" src={item.imageUrl} alt="" width={64} height={64}
-                  loading="lazy" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
+                <span className="pos-product-picture" aria-hidden="true">
+                  <Package size={24} />
+                  {item.imageUrl && <img className="pos-product-image" src={item.imageUrl} alt="" width={48} height={48}
+                    loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={event => { event.currentTarget.hidden = true }} />}
+                </span>
                 <span className="pos-product-meta">
                   {inBasket > 0 && <span className="pos-product-in-cart">{inBasket} {basketLine?.unitId != null ? (item.unitCode ?? 'base units') + ' ' : ''}in cart</span>}
                   <strong>{item.name}</strong>
                   <small>{item.sku}</small>
                   <span className="pos-product-bottom"><b>{money(item.salePrice)}</b>
-                    <span>{item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
+                    <span className={item.available > 0 ? 'pos-stock-available' : 'pos-stock-empty'}>{item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
                 </span>
                 <span className="pos-product-plus" aria-hidden="true"><Plus size={15} /></span>
               </button>
@@ -963,16 +973,27 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           </div>}
         </div>
       </section>
-      <section className="content-section pos-basket" aria-label="Current sale basket">
+      <section ref={basketPanel} className="content-section pos-basket" aria-label="Current sale basket">
         <div className="pos-panel-heading">
           <h2>Current Sale</h2>
           <span className="pos-count-pill">{basket.length} {basket.length === 1 ? 'product' : 'products'}</span>
         </div>
-        <div className="d-flex flex-wrap gap-2 px-2 py-1">
+        <div className="pos-basket-toolbar">
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine || pricingBlocked}
             onClick={holdBasket}>Hold bill</button>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId || basket.length > 0}
             onClick={() => { setHeldError(''); setHeldOpen(true) }}>Held bills</button>
+        {basket.length > 0 && <div className="pos-clear-action">
+          {!clearArmed && <button type="button" className="pos-basket-clear"
+            disabled={busy || scanBusy} onClick={() => setClearArmed(true)}><Trash2 size={15} /> Clear</button>}
+          {clearArmed && <div className="pos-clear-confirm">
+            <span>Clear this basket?</span>
+            <button type="button" disabled={busy || scanBusy} onClick={() => {
+              forgetResumedDraft(); setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductIds([]); setClearArmed(false); setCash('')
+            }}>Yes, clear</button>
+            <button type="button" onClick={() => setClearArmed(false)}>Cancel</button>
+          </div>}
+        </div>}
         </div>
         {heldOpen && <dialog ref={heldDialog} className="entry-dialog" aria-label="Held bills"
           onCancel={event => { event.preventDefault(); if (!busy && !heldOperation) setHeldOpen(false) }}>
@@ -992,17 +1013,6 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                     onClick={() => { if (window.confirm('Cancel this held bill?')) void executeHeld({ kind: 'cancel', id: row.id, locationId, requestKey: operationKey() }) }}>Cancel #{row.id}</button>
                 </div></td></tr>)}</tbody></table></div>}
         </dialog>}
-        {basket.length > 0 && <div className="pos-basket-toolbar">
-          {!clearArmed && <button type="button" className="pos-basket-clear"
-            disabled={busy || scanBusy} onClick={() => setClearArmed(true)}><Trash2 size={15} /> Clear</button>}
-          {clearArmed && <div className="pos-clear-confirm">
-            <span>Clear this basket?</span>
-            <button type="button" disabled={busy || scanBusy} onClick={() => {
-              forgetResumedDraft(); setBasket([]); setCustomer(null); setCustomerOpen(false); setCustomerSearch(''); setReviewProductIds([]); setClearArmed(false); setCash('')
-            }}>Yes, clear</button>
-            <button type="button" onClick={() => setClearArmed(false)}>Cancel</button>
-          </div>}
-        </div>}
         <div className="d-flex align-items-center justify-content-between gap-2 px-2 py-1">
           <span className="small text-truncate">Customer: <strong>{customer?.name ?? 'Walk-in'}</strong></span>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable}
@@ -1059,35 +1069,23 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           <ShoppingBag size={34} /><strong>Your basket is empty</strong>
           <p>Select a product from the catalogue to start this sale.</p>
         </div>}
-        {basket.length > 0 && <ul className="pos-basket-lines">{basket.map((line, index) =>
+        {basket.length > 0 && <ul className="pos-basket-lines"><li className="pos-basket-columns" aria-hidden="true"><span>{t('pos.item')}</span><span>{t('pos.unit')}</span><span>{t('pos.qty')}</span><span>{t('pricing.sellingPrice')}</span><span>{t('pos.amount')}</span><span /></li>{basket.map((line, index) =>
           <li key={line.productId} className="pos-basket-line">
             <div className="pos-line-description">
               <strong>{line.name}</strong>
               {reviewProductIds.includes(line.productId) && <span className="text-danger">
                 Review required. Remove this item and select it again.
               </span>}
-              <small>{money(line.expectedUnitPrice)} / {line.unitCode ?? 'unit'}</small>
-              {pricing?.allowProductPriceEditing && <label className="small">
-                {t('pricing.sellingPrice')}
-                <input className="form-control form-control-sm" type="number" min="0" step="0.01" inputMode="decimal"
-                  aria-label={`${t('pricing.sellingPrice')} · ${line.name}`} disabled={busy || scanBusy}
-                  value={line.editedUnitPrice ?? line.expectedUnitPrice}
-                  onChange={event => {
-                    const value = event.target.value
-                    setBasket(previous => previous.map(item => item.productId === line.productId ? {
-                      ...item, editedUnitPrice: value === '' ? undefined : Number(value)
-                    } : item))
-                    setCash('')
-                  }} />
-              </label>}
-              {!!line.conversions?.length && <select className="form-select form-select-sm"
+            </div>
+            <div className="pos-line-unit" data-label={t('pos.unit')}>
+              {!!line.conversions?.length ? <select className="form-select form-select-sm"
                 aria-label={`Sale unit for ${line.name}`} disabled={busy || scanBusy || reviewProductIds.includes(line.productId)}
                 value={line.unitId ?? 0} onChange={event => changeUnit(line, Number(event.target.value))}>
                 <option value={0}>{line.baseUnitCode ?? 'Base unit'}</option>
                 {line.conversions.map(unit => <option key={unit.unitId} value={unit.unitId}>
                   {unit.unitCode} · {unit.factor} {line.baseUnitCode}
                 </option>)}
-              </select>}
+              </select> : <span>{line.unitCode ?? '—'}</span>}
               {line.unitId != null && <small>{stockQuantity(line)} {line.baseUnitCode} stock</small>}
             </div>
             <div className="pos-quantity-control" aria-label={`Quantity of ${line.name}`}>
@@ -1104,7 +1102,21 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                   : line.quantity + 0.001 > Math.min(1000000, availableStock(line) ?? 1000000))}
                 onClick={() => stepQuantity(line, 1)}><Plus size={15} /></button>
             </div>
-            <b className="pos-line-amount">{money(lineAmounts[index] / 100)}</b>
+            <div className="pos-line-price" data-label={t('pricing.sellingPrice')}>
+              {pricing?.allowProductPriceEditing ? <>
+                <input className="form-control form-control-sm" type="number" min="0" step="0.01" inputMode="decimal"
+                  aria-label={`${t('pricing.sellingPrice')} · ${line.name}`} disabled={busy || scanBusy}
+                  value={line.editedUnitPrice ?? line.expectedUnitPrice}
+                  onChange={event => {
+                    const value = event.target.value
+                    setBasket(previous => previous.map(item => item.productId === line.productId ? {
+                      ...item, editedUnitPrice: value === '' ? undefined : Number(value)
+                    } : item))
+                    setCash('')
+                  }} />
+              </> : <span>{money(line.editedUnitPrice ?? line.expectedUnitPrice)}</span>}
+            </div>
+            <b className="pos-line-amount" data-label={t('pos.amount')}>{money(lineAmounts[index] / 100)}</b>
             <button type="button" className="pos-remove-item" disabled={busy || scanBusy}
               aria-label={`Remove ${line.name}`} onClick={() => {
                 setBasket(previous => previous.filter(x => x.productId !== line.productId))
@@ -1114,6 +1126,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               }}><Trash2 size={16} /></button>
           </li>)}</ul>}
         <div className="pos-basket-checkout">
+          <div className="pos-subtotal-row"><span>{t('pos.totalProducts')}</span><strong>{basket.length}</strong></div>
+          <div className="pos-subtotal-row"><span>{t('pricing.subtotal')}</span><strong>{money(subtotalCents / 100)}</strong></div>
           {basket.length > 0 && (pricingLoadError || currentQuote?.error || invalidEditedPrice || invalidDiscount) &&
             <p className="small text-danger" role="alert">
               {currentQuote?.error || t(invalidDiscount ? 'pricing.discountInvalid' : 'pricing.review')}{' '}
@@ -1125,7 +1139,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                   if (!pricing?.enableDiscount) setDiscountInput('')
                 }}>{t('pricing.refresh')}</button>}
             </p>}
-          {basket.length > 0 && pricing?.enableDiscount && <div className="mb-2">
+          {basket.length > 0 && pricing?.enableDiscount && <div className="pos-discount-row">
             <label className="form-label" htmlFor="pos-discount">{t('pricing.discount')}</label>
             <input className="form-control form-control-sm" id="pos-discount" type="number" min="0" step="0.01"
               max={currentQuote?.maximumDiscount} value={discountInput} disabled={busy || scanBusy}
@@ -1138,7 +1152,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           {hasZeroValueLine && <p role="status" className="pos-field-status">
             A product line rounds to {money(0)}. Increase its quantity or remove it.
           </p>}
-          <div className="pos-total-row"><span>Total Payable</span><strong>{money(total)}</strong></div>
+          <div className="pos-total-row"><span>{t('pos.totalPayable')}</span><strong>{money(total)}</strong></div>
           {creditAvailable && <div className="mb-2">
             <label htmlFor="pos-payment-method" className="form-label">Payment method</label>
             <select id="pos-payment-method" className="form-select form-select-sm" value={method}
@@ -1168,6 +1182,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           </button>
         </div>
       </section>
+    </div>}
+    {!pending && !heldOperation && !showPayment && basket.length > 0 && <div className="pos-mobile-cart-bar">
+      <span><strong>{money(total)}</strong><small>{t('pos.totalProducts')}: {basket.length}</small></span>
+      <button type="button" className="btn btn-primary" onClick={() => { basketPanel.current?.scrollIntoView({ block: 'start' }); basketPanel.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true }) }}>{t('pos.viewCart')} <ArrowRight size={16}/></button>
     </div>}
     {showPayment && !pending && !receipt && <PosCashPaymentDialog amount={total}
       cash={cash} currency={business.currencyCode} lineCount={basket.length} busy={busy} error={error}

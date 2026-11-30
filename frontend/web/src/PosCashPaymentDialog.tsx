@@ -1,6 +1,7 @@
 import { useEffect, useRef, type FormEvent } from 'react'
 import { X } from 'lucide-react'
 import { moneyCents } from './posMoney'
+import { useLocalization } from './Localization'
 
 interface PosCashPaymentDialogProps {
   amount: number
@@ -18,6 +19,7 @@ interface PosCashPaymentDialogProps {
 export default function PosCashPaymentDialog({
   amount, cash, currency, lineCount, busy, error, onCashChange, onCancel, onConfirm, autoOpen
 }: PosCashPaymentDialogProps) {
+  const { t } = useLocalization()
   const dialogRef = useRef<HTMLDivElement>(null)
   const cashRef = useRef<HTMLInputElement>(null)
   const cancelRef = useRef(onCancel)
@@ -30,6 +32,11 @@ export default function PosCashPaymentDialog({
     receivedCents >= amountCents
   const change = validCash ? (receivedCents - amountCents) / 100 : 0
   const money = (value: number) => currency + ' ' + value.toFixed(2)
+  // Suggestions are tender amounts, not a claim that a denomination exists.
+  const steps = currency === 'INR' ? [50, 100, 500] : [1, 5, 10]
+  const quickAmounts = [...new Set(steps.map(step => Math.ceil(amount / step) * step))]
+    .filter(value => value > amount && Number.isFinite(moneyCents(value)))
+  const remaining = Number.isFinite(receivedCents) && Number.isFinite(amountCents) ? Math.max(0, amountCents - receivedCents) / 100 : amount
 
   useEffect(() => {
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -89,10 +96,15 @@ export default function PosCashPaymentDialog({
             type="number" min={amount} step="0.01" inputMode="decimal" required
             value={cash} onChange={event => onCashChange(event.target.value)} disabled={busy}
             aria-describedby="pos-cash-help" />
+          <div className="pos-quick-cash" role="group" aria-label={t('pos.quickCash')}>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || !Number.isFinite(amountCents)} onClick={() => onCashChange(amount.toFixed(2))}>{t('pos.exactAmount')}</button>
+            {quickAmounts.map(value => <button key={value} type="button" className="btn btn-outline-secondary btn-sm" disabled={busy} onClick={() => onCashChange(value.toFixed(2))}>{money(value)}</button>)}
+          </div>
           <p id="pos-cash-help" className="pos-dialog-hint">Enter cash received (up to 2 decimals).</p>
           {cash !== '' && !Number.isFinite(receivedCents) &&
             <p className="text-danger small" role="alert">Enter a valid cash amount within the supported range.</p>}
           <div className="pos-dialog-change"><span>Change to return</span><strong>{money(change)}</strong></div>
+          {cash !== '' && !validCash && Number.isFinite(receivedCents) && <div className="pos-dialog-change pos-remaining"><span>{t('pos.remainingAmount')}</span><strong>{money(remaining)}</strong></div>}
           {autoOpen && <p className="pos-dialog-hint">Save &amp; Print opens the receipt for printing.</p>}
         </div>
         <div className="pos-dialog-footer">

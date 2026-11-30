@@ -15,9 +15,9 @@ function matchesOpening(session: RegisterSession, request: OpeningRequest, userI
     session.currencyCode === currencyCode
 }
 
-export default function CashRegisterOpening({ userId, businessId, locationId, canOperate, disabled, required, currencyCode, onReady }: {
+export default function CashRegisterOpening({ userId, businessId, locationId, canOperate, disabled, required, currencyCode, onReady, compact = false }: {
   userId: number; businessId: number; locationId: number; canOperate: boolean; disabled: boolean; required: boolean
-  currencyCode?: string; onReady?: (ready: boolean) => void
+  currencyCode?: string; onReady?: (ready: boolean) => void; compact?: boolean
 }) {
   const base = `/businesses/${businessId}/cash-register`
   const key = `cash-register-opening:${userId}:${businessId}:${locationId}`
@@ -94,11 +94,11 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
 
   const cents = moneyCents(amount)
   const canSubmit = !busy && !disabled && canOperate && current?.canOpen === true && !storageError
-  return <section className="border rounded p-2 mb-2" aria-label="Cash register">
-    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+  return <section className={`border rounded p-2 mb-2${compact && ready && !error ? ' pos-register-compact' : ''}`} aria-label="Cash register">
+    {!(compact && ready && !error) && <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
       <strong>Cash register</strong>
       <small>{required ? 'Open shift required for cash' : 'Opening pilot · billing is not linked'}</small>
-    </div>
+    </div>}
     {error && <p role="alert" className="small text-danger mb-1">{error}</p>}
     {active && currencyCode && active.currencyCode !== currencyCode && <p role="alert" className="small text-danger">Register currency does not match this invoice.</p>}
     {current?.session && <div className="d-flex flex-wrap align-items-center gap-2 mb-1">

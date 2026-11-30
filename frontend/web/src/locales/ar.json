@@ -69,5 +69,18 @@
   "nav.myBusinesses": "أنشطتي التجارية",
   "nav.open": "فتح القائمة",
   "nav.close": "إغلاق القائمة",
-  "settings.languageHint": "تغيير لغة العرض في هذا المتصفح."
+  "settings.languageHint": "تغيير لغة العرض في هذا المتصفح.",
+  "pos.catalogueView": "عرض المنتجات",
+  "pos.grid": "شبكة",
+  "pos.list": "قائمة",
+  "pos.item": "الصنف",
+  "pos.unit": "الوحدة",
+  "pos.qty": "الكمية",
+  "pos.amount": "المبلغ",
+  "pos.totalProducts": "إجمالي الأصناف",
+  "pos.totalPayable": "الإجمالي المستحق",
+  "pos.viewCart": "عرض السلة",
+  "pos.quickCash": "نقد سريع",
+  "pos.exactAmount": "المبلغ بالضبط",
+  "pos.remainingAmount": "المبلغ المتبقي"
 }

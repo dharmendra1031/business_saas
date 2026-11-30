@@ -69,5 +69,18 @@
   "nav.myBusinesses": "मेरे व्यवसाय",
   "nav.open": "मेनू खोलें",
   "nav.close": "मेनू बंद करें",
-  "settings.languageHint": "इस ब्राउज़र में प्रदर्शित भाषा बदलें।"
+  "settings.languageHint": "इस ब्राउज़र में प्रदर्शित भाषा बदलें।",
+  "pos.catalogueView": "उत्पाद दृश्य",
+  "pos.grid": "ग्रिड",
+  "pos.list": "सूची",
+  "pos.item": "उत्पाद",
+  "pos.unit": "इकाई",
+  "pos.qty": "मात्रा",
+  "pos.amount": "राशि",
+  "pos.totalProducts": "कुल उत्पाद",
+  "pos.totalPayable": "कुल देय",
+  "pos.viewCart": "कार्ट देखें",
+  "pos.quickCash": "त्वरित नकद",
+  "pos.exactAmount": "सटीक राशि",
+  "pos.remainingAmount": "शेष राशि"
 }
