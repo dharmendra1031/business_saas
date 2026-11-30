@@ -87,9 +87,18 @@ internal static class RetailStockTransfers
                     orderby line.Id descending
                     select new { line.Id, line.TransferId, line.ProductId, product.Name, line.UnitCode,
                         transfer.FromLocationId, transfer.ToLocationId, transfer.DispatchedAtUtc,
-                        dispatched = line.Quantity, remaining = line.Quantity - settled };
+                        dispatched = line.Quantity, remaining = line.Quantity - settled,
+                        dispatchValue = db.RetailStockMovements.Where(m => m.BusinessId == businessId &&
+                            m.LocationId == transfer.FromLocationId && m.ProductId == line.ProductId &&
+                            m.SourceType == "TransferDispatch" && m.SourceId == line.Id).Select(m => m.MovementValue).FirstOrDefault(),
+                        settled };
         var items = await query.Skip(((page ?? 1) - 1) * 20).Take(21).ToListAsync(ct);
-        return Results.Ok(new { items = items.Take(20), hasMore = items.Count > 20 });
+        return Results.Ok(new { items = items.Take(20).Select(x => new {
+            x.Id, x.TransferId, x.ProductId, x.Name, x.UnitCode, x.FromLocationId, x.ToLocationId, x.DispatchedAtUtc,
+            x.dispatched, x.remaining, dispatchedValue = -x.dispatchValue,
+            remainingValue = x.dispatchValue.HasValue ? -x.dispatchValue.Value -
+                StockPosting.Allocate(-x.dispatchValue.Value, x.dispatched, x.settled) : (decimal?)null
+        }), hasMore = items.Count > 20 });
     }
 
     private static async Task<IResult> Read(long businessId, long id, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
@@ -103,7 +112,11 @@ internal static class RetailStockTransfers
                            join p in db.RetailProducts.AsNoTracking() on l.ProductId equals p.Id
                            where l.TransferId == id && p.BusinessId == businessId
                            orderby l.Id
-                           select new { l.Id, l.ProductId, p.Name, l.UnitCode, l.Quantity }).ToListAsync(ct);
+                           select new { l.Id, l.ProductId, p.Name, l.UnitCode, l.Quantity,
+                               dispatchValue = db.RetailStockMovements.Where(m => m.BusinessId == businessId &&
+                                   m.LocationId == transfer.FromLocationId && m.ProductId == l.ProductId &&
+                                   m.SourceType == "TransferDispatch" && m.SourceId == l.Id).Select(m => m.MovementValue).FirstOrDefault()
+                           }).ToListAsync(ct);
         if (lines.Count == 0 || lines.Count != await db.RetailStockTransferLines.CountAsync(x => x.TransferId == id, ct))
             return Results.Conflict(new { message = "Transfer lines require reconciliation." });
         var totals = await (from e in db.RetailStockTransferReceipts.AsNoTracking()
@@ -121,6 +134,9 @@ internal static class RetailStockTransfers
         return Results.Ok(new { transfer, lines = lines.Select(l => new
         {
             l.Id, l.ProductId, l.Name, l.UnitCode, l.Quantity,
+            dispatchedValue = -l.dispatchValue,
+            remainingValue = l.dispatchValue.HasValue ? -l.dispatchValue.Value -
+                StockPosting.Allocate(-l.dispatchValue.Value, l.Quantity, totals.Where(x => x.TransferLineId == l.Id).Sum(x => x.Quantity)) : (decimal?)null,
             received = totals.Where(x => x.TransferLineId == l.Id && x.Kind == "Received").Sum(x => x.Quantity),
             damaged = totals.Where(x => x.TransferLineId == l.Id && x.Kind == "Damaged").Sum(x => x.Quantity),
             missing = totals.Where(x => x.TransferLineId == l.Id && x.Kind == "Missing").Sum(x => x.Quantity),
@@ -293,12 +309,12 @@ internal static class RetailStockTransfers
                     ? Results.Ok(new { previous.Id, transfer.Status }) : Results.Conflict(new { message = "Receiving request key already used." });
             if (transfer.Status != "InTransit") return Results.Conflict(new { message = "Transfer is not in transit." });
             // Receiving must be backed by the original, exact source stock deduction.
-            if (transfer.DispatchedByUserId is null || transfer.DispatchedAtUtc is null ||
-                !await db.RetailStockMovements.AsNoTracking().AnyAsync(x =>
-                    x.BusinessId == businessId && x.LocationId == transfer.FromLocationId &&
-                    x.ProductId == line.ProductId && x.SourceType == "TransferDispatch" &&
-                    x.SourceId == line.Id && x.QuantityChange == -line.Quantity &&
-                    x.ActorUserId == transfer.DispatchedByUserId, ct))
+            var dispatch = await db.RetailStockMovements.AsNoTracking().SingleOrDefaultAsync(x =>
+                x.BusinessId == businessId && x.LocationId == transfer.FromLocationId &&
+                x.ProductId == line.ProductId && x.SourceType == "TransferDispatch" &&
+                x.SourceId == line.Id && x.QuantityChange == -line.Quantity &&
+                x.ActorUserId == transfer.DispatchedByUserId, ct);
+            if (transfer.DispatchedByUserId is null || transfer.DispatchedAtUtc is null || dispatch is null)
                 return Results.Conflict(new { code = "TRANSFER_RECONCILIATION_REQUIRED",
                     message = "Original stock dispatch requires reconciliation. No receiving was posted." });
             var settled = await db.RetailStockTransferReceipts.Where(x => x.BusinessId == businessId && x.TransferLineId == line.Id)
@@ -309,13 +325,18 @@ internal static class RetailStockTransfers
                 where p.BusinessId == businessId && p.Id == line.ProductId && u.BusinessId == businessId &&
                     u.Code == line.UnitCode select p.Id).AnyAsync(ct))
                 return Results.Conflict(new { message = "Product base unit requires reconciliation." });
+            decimal? allocatedValue = dispatch.MovementValue.HasValue
+                ? StockPosting.Allocate(-dispatch.MovementValue.Value, line.Quantity, settled + request.Quantity)
+                    - StockPosting.Allocate(-dispatch.MovementValue.Value, line.Quantity, settled)
+                : null;
             var entry = new RetailStockTransferReceipt { BusinessId = businessId, TransferLineId = line.Id,
+                AllocatedValue = allocatedValue,
                 ActorUserId = actor, Quantity = request.Quantity, Kind = request.Kind!, Reason = reason,
                 RequestKey = key, PostedAtUtc = DateTime.UtcNow };
             db.RetailStockTransferReceipts.Add(entry);
             await db.SaveChangesAsync(ct);
             if ((entry.Kind is "Received" or "Returned") && await StockPosting.ApplyAsync(db, businessId, postingLocation,
-                line.ProductId, entry.Quantity, returnedToSource ? "TransferReturn" : "TransferReceive", entry.Id, actor, reason: reason) is null)
+                line.ProductId, entry.Quantity, returnedToSource ? "TransferReturn" : "TransferReceive", entry.Id, actor, reason: reason, incomingValue: allocatedValue) is null)
                 return Results.Conflict(new { message = "Receiving location stock could not be posted." });
             var lines = await db.RetailStockTransferLines.Where(x => x.TransferId == id).ToListAsync(ct);
             var lineIds = lines.Select(x => x.Id).ToArray();

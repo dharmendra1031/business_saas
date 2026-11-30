@@ -973,8 +973,45 @@ try {
     assert.equal(reconciliation.status, 'Matched')
   }
   await openingDialog.getByText('2 posted; 0 previously posted; opening value 38.93.', { exact: true }).waitFor()
-  await openingDialog.getByRole('button', { name: 'Close', exact: true }).click()
   console.log('PASS real bulk opening stock, historical purchase cost and quantity reconciliation')
+  const openingLocation = Number(openingPath.split('/').at(-1))
+  const receivingLocation = openingLocation === source.id ? destination.id : source.id
+  await openingDialog.getByRole('button', { name: 'Transfer to Other Location', exact: true }).click()
+  await page.getByLabel('From location').waitFor()
+  assert.equal(await page.getByLabel('From location').inputValue(), String(openingLocation))
+  await page.getByLabel('To location').selectOption(String(receivingLocation))
+  await page.getByLabel('Search product / scan barcode').fill('Browser Bulk Product Two')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByLabel('Transfer quantity for Browser Bulk Product Two').fill('1.5')
+  await page.getByLabel('Transfer reason').fill('Opening stock cost acceptance')
+  const valuedDispatch = page.waitForResponse(r => r.url().endsWith('/stock/transfers') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Approve & dispatch' }).click()
+  const valuedDispatchResponse = await valuedDispatch
+  assert.equal(valuedDispatchResponse.status(), 200)
+  const valuedTransfer = await valuedDispatchResponse.json()
+  const valuedPath = prefix + '/stock/transfers/' + valuedTransfer.id
+  await page.getByRole('heading', { name: 'Transfer #' + valuedTransfer.id + ' — InTransit' }).waitFor()
+  const valuedDetail = await get(valuedPath)
+  assert.equal(valuedDetail.lines[0].dispatchedValue, 15)
+  assert.equal(valuedDetail.lines[0].remainingValue, 15)
+  for (const [index, amount] of ['0.5', '1'].entries()) {
+    await page.locator('#transfer-line').selectOption(String(valuedDetail.lines[0].id))
+    await page.locator('#transfer-receive-qty').fill(amount)
+    const valuedReceive = page.waitForResponse(r => r.url().endsWith('/stock/transfers/' + valuedTransfer.id + '/receive') && r.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Post receiving' }).click()
+    assert.equal((await valuedReceive).status(), 200)
+    const valuedAfter = await get(valuedPath)
+    assert.equal(valuedAfter.lines[0].remainingValue, index === 0 ? 10 : 0)
+    if (index === 0) await page.locator('#transfer-line option').filter({ hasText: '(1 ' }).waitFor({ state: 'attached' })
+  }
+  await page.getByRole('heading', { name: 'Transfer #' + valuedTransfer.id + ' — Completed' }).waitFor()
+  for (const location of [openingLocation, receivingLocation]) {
+    const stockPage = await get(prefix + '/stock/locations/' + location + '?search=Browser%20Bulk%20Product%20Two')
+    assert.equal(stockPage.items[0].quantity, 1.5)
+    assert.equal(stockPage.items[0].inventoryValue, 15)
+  }
+  console.log('PASS real opening-to-transfer shortcut, partial receipt and conserved inventory value')
 
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })

@@ -21,8 +21,8 @@ function valueCents(row: Row): bigint | null {
 function display(value: bigint) {
   return (value / 100n).toString() + '.' + (value % 100n).toString().padStart(2, '0')
 }
-export default function QuickOpeningStock({ path, locationName, onClose, onPosted }: {
-  path: string; locationName: string; onClose: () => void; onPosted: () => void
+export default function QuickOpeningStock({ path, locationName, onClose, onPosted, onTransfer }: {
+  path: string; locationName: string; onClose: () => void; onPosted: () => void; onTransfer?: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const lock = useRef(false)
@@ -127,7 +127,8 @@ export default function QuickOpeningStock({ path, locationName, onClose, onPoste
         <p className="mt-2"><strong>Total opening value: {valid ? display(total) : '—'}</strong></p>
       </div>
     </div>
-    <div className="form-footer"><button type="button" className="btn btn-primary" disabled={busy || !valid}
+    <div className="form-footer">{result && onTransfer && !rows.length && !busy && !uncertain &&
+      <button type="button" className="btn btn-outline-primary" onClick={onTransfer}>Transfer to Other Location</button>}<button type="button" className="btn btn-primary" disabled={busy || !valid}
       onClick={() => void save()}>{busy ? 'Posting…' : uncertain ? 'Retry same opening batch' : 'Post opening batch'}</button></div>
   </dialog>
 }

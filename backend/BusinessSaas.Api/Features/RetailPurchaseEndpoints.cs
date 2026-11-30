@@ -404,7 +404,7 @@ public static class RetailPurchaseEndpoints
                     var ordered = allLines[line.PurchaseOrderLineId];
                     var balance = await StockPosting.ApplyAsync(db, businessId,
                         order.LocationId, ordered.ProductId, line.Quantity * (ordered.ConversionFactor ?? 1m), "Receiving",
-                        line.Id, UserId(user));
+                        line.Id, UserId(user), incomingValue: StockPosting.RoundValue(line.Quantity * ordered.UnitCost));
                     if (balance is null)
                         return Results.Conflict(new { message = "Stock conflict. Refresh and retry." });
                 }

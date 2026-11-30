@@ -20,6 +20,7 @@ interface StockItem {
   isActive: boolean
   quantity: number
   hasStockRecord: boolean
+  inventoryValue?: number | null
   reorderLevel: number | null
 }
 
@@ -39,6 +40,7 @@ interface StockMovement {
   quantityChange: number
   balanceAfter: number
   openingUnitCost?: number | null
+  movementValue?: number | null
   sourceType: string
   sourceId: number
   reason: string | null
@@ -130,6 +132,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
   const [adjusting, setAdjusting] = useState<StockItem | null>(null)
   const [adjustmentsOpen, setAdjustmentsOpen] = useState(false)
   const [transfersOpen, setTransfersOpen] = useState(false)
+  const [transferSource, setTransferSource] = useState<number | undefined>()
   const [quantity, setQuantity] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
@@ -250,10 +253,10 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
   if (transfersOpen) return <section className="content-section retail-masters business-module-card" aria-label="Stock transfer">
     <div className="masters-heading business-module-heading"><h2>Inventory</h2></div>
     <div className="d-flex gap-2 mb-3" role="group" aria-label="Inventory sections">
-      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setTransfersOpen(false); setReload(value => value + 1) }}>Stock</button>
+      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setTransfersOpen(false); setTransferSource(undefined); setReload(value => value + 1) }}>Stock</button>
       <button type="button" className="btn btn-sm btn-primary" aria-pressed="true">Stock Transfer</button>
     </div>
-    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} />
+    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} initialSource={transferSource} />
   </section>
 
   return (
@@ -288,7 +291,8 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       {quickOpening && canOperate && <QuickOpeningStock key={basePath} path={basePath}
         locationName={locations.find(x => x.id === locationId)?.name ?? ''}
         onClose={() => { setQuickOpening(false); setReload(v => v + 1) }}
-        onPosted={() => setReload(v => v + 1)}/>}
+        onPosted={() => setReload(v => v + 1)}
+        onTransfer={isOwner && locations.length > 1 ? () => { setQuickOpening(false); setTransferSource(locationId); setTransfersOpen(true) } : undefined}/>}
 
       {opening && canOperate && <form className="product-form" onSubmit={event => void postOpening(event)}>
         <h3>Opening stock — {opening.name}</h3>
@@ -363,6 +367,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
                         <strong className={item.quantity > 0 ? 'text-success' : ''}>
                           {item.quantity.toFixed(3)}{item.unitCode ? ` ${item.unitCode}` : ''}
                         </strong>
+                        <small className="product-secondary">Stock value: {item.inventoryValue == null ? 'Cost unknown' : item.inventoryValue.toFixed(2)}</small>
                         {alertsOnly && item.reorderLevel !== null && <small className="business-stock-threshold">
                           {item.quantity === 0 ? 'Out of stock' : 'Low stock'}
                           {' · '}Reorder at {item.reorderLevel}{item.unitCode ? ` ${item.unitCode}` : ''}
@@ -441,7 +446,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
                         Opening unit cost: {entry.openingUnitCost == null ? 'Not recorded' : entry.openingUnitCost.toFixed(2)}
                       </small>}
                     </td>
-                    <td className="text-end">{entry.quantityChange.toFixed(3)}</td>
+                    <td className="text-end">{entry.quantityChange.toFixed(3)}<small className="d-block text-secondary">Value: {entry.movementValue == null ? 'Unknown' : entry.movementValue.toFixed(2)}</small></td>
                     <td className="text-end">{entry.balanceAfter.toFixed(3)}</td>
                     <td>{entry.actor ?? '—'}</td>
                   </tr>)}</tbody>

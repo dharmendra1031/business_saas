@@ -391,6 +391,48 @@ public sealed class RetailStockTests
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, HttpMethod.Post, bulkPath,
             new { items = new[] { new { productId = bulkProduct, quantity = 3m, openingUnitCost = 99m } } })).StatusCode);
 
+        // Known cost transfer: source 3 @ 10, destination already 2 @ 20.
+        var mainOpening = await Send(owner, HttpMethod.Post, opening,
+            new { productId = bulkProduct, quantity = 2m, openingUnitCost = 20m });
+        Assert.Equal(HttpStatusCode.Created, mainOpening.StatusCode);
+        var valuedTransfer = await Send(owner, HttpMethod.Post, transfers, new {
+            fromLocationId = secondLocationId, toLocationId = locationId, reason = "Valued transfer",
+            requestKey = "stock-valued-transfer-001", dispatchNow = true,
+            lines = new[] { new { productId = bulkProduct, quantity = 2m } }
+        });
+        Assert.Equal(HttpStatusCode.OK, valuedTransfer.StatusCode);
+        var valuedId = (await valuedTransfer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var valuedPath = transfers + "/" + valuedId;
+        var valuedDetail = await owner.GetFromJsonAsync<JsonElement>(valuedPath);
+        var valuedLine = valuedDetail.GetProperty("lines")[0];
+        Assert.Equal(20m, valuedLine.GetProperty("dispatchedValue").GetDecimal());
+        Assert.Equal(20m, valuedLine.GetProperty("remainingValue").GetDecimal());
+        var valuedLineId = valuedLine.GetProperty("id").GetInt64();
+        var valuedReceive = new { lineId = valuedLineId, quantity = 0.75m, kind = "Received", reason = "",
+            expectedRemaining = 2m, requestKey = "stock-valued-receive-001" };
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Post, valuedPath + "/receive", valuedReceive)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Post, valuedPath + "/receive", valuedReceive)).StatusCode);
+        var afterPartial = await owner.GetFromJsonAsync<JsonElement>(valuedPath);
+        Assert.Equal(12.50m, afterPartial.GetProperty("lines")[0].GetProperty("remainingValue").GetDecimal());
+        Assert.Equal(7.50m, afterPartial.GetProperty("history")[0].GetProperty("allocatedValue").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Post, valuedPath + "/receive",
+            valuedReceive with { quantity = 0.5m, kind = "Returned", reason = "Physically returned", expectedRemaining = 1.25m, requestKey = "stock-valued-return-002" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, HttpMethod.Post, valuedPath + "/receive",
+            valuedReceive with { quantity = 0.75m, kind = "Damaged", reason = "Damaged goods", expectedRemaining = 0.75m, requestKey = "stock-valued-damage-003" })).StatusCode);
+        var valuedDone = await owner.GetFromJsonAsync<JsonElement>(valuedPath);
+        Assert.Equal("Completed", valuedDone.GetProperty("transfer").GetProperty("status").GetString());
+        Assert.Equal(0m, valuedDone.GetProperty("lines")[0].GetProperty("remainingValue").GetDecimal());
+        var costSource = await owner.GetFromJsonAsync<JsonElement>(secondPath + "?search=STOCK-BULK");
+        var costDestination = await owner.GetFromJsonAsync<JsonElement>(path + "?search=STOCK-BULK");
+        var sourceBalance = costSource.GetProperty("items").EnumerateArray().Single(v => v.GetProperty("id").GetInt64() == bulkProduct);
+        var destBalance = costDestination.GetProperty("items").EnumerateArray().Single(v => v.GetProperty("id").GetInt64() == bulkProduct);
+        Assert.Equal(15m, sourceBalance.GetProperty("inventoryValue").GetDecimal());
+        Assert.Equal(47.50m, destBalance.GetProperty("inventoryValue").GetDecimal());
+        Assert.Equal(2.75m, destBalance.GetProperty("quantity").GetDecimal());
+        Assert.Equal(70m, sourceBalance.GetProperty("inventoryValue").GetDecimal() +
+            destBalance.GetProperty("inventoryValue").GetDecimal() +
+            valuedDone.GetProperty("history").EnumerateArray().Single(v => v.GetProperty("kind").GetString() == "Damaged").GetProperty("allocatedValue").GetDecimal());
+
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

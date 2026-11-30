@@ -25,12 +25,18 @@ public static class StockPosting
         return false;
     }
 
+    public static decimal RoundValue(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+
+    // Calculate cumulative allocations so the last partial receipt absorbs rounding exactly.
+    public static decimal Allocate(decimal value, decimal totalQuantity, decimal quantity) =>
+        quantity == totalQuantity ? value : RoundValue(value * (quantity / totalQuantity));
+
     // The caller owns the transaction, so the business document and stock post commit together.
     // A failed update leaves the balance and ledger untouched.
     public static async Task<decimal?> ApplyAsync(AppDbContext db, long businessId,
         long locationId, long productId, decimal change, string sourceType,
         long sourceId, long actorUserId, decimal? expectedQuantity = null,
-        string? reason = null)
+        string? reason = null, decimal? incomingValue = null)
     {
         if (db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("Stock posting requires a database transaction.");
@@ -49,35 +55,40 @@ public static class StockPosting
 
         var balances = db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
             x.LocationId == locationId && x.ProductId == productId);
-        if (expectedQuantity.HasValue)
-            balances = balances.Where(x => x.Quantity == expectedQuantity.Value);
+        var before = await balances.AsNoTracking().SingleOrDefaultAsync();
+        var oldQuantity = before?.Quantity ?? 0m;
+        if (expectedQuantity.HasValue && (before is null || oldQuantity != expectedQuantity.Value)) return null;
+        var balanceAfter = oldQuantity + change;
+        if (balanceAfter is < 0 or > MaxQuantity) return null;
+        var oldValue = oldQuantity == 0 ? 0m : before?.InventoryValue;
+        decimal? movementValue = change < 0
+            ? oldValue.HasValue ? -Allocate(oldValue.Value, oldQuantity, -change) : null
+            : incomingValue.HasValue ? RoundValue(incomingValue.Value) : null;
+        decimal? valueAfter = balanceAfter == 0 ? 0m :
+            oldValue.HasValue && movementValue.HasValue ? oldValue.Value + movementValue.Value : null;
+        const decimal maxValue = 9999999999999999999999.99m;
+        if (movementValue is < -maxValue or > maxValue || valueAfter is < 0 or > maxValue ||
+            (change > 0 && incomingValue is < 0)) return null;
 
-        var updated = await balances.Where(x =>
-                x.Quantity + change >= 0 && x.Quantity + change <= MaxQuantity)
-            .ExecuteUpdateAsync(set => set.SetProperty(x => x.Quantity, x => x.Quantity + change));
-
-        if (updated == 0)
+        if (before is null)
         {
-            // Only incoming stock can establish an uninitialized balance.
-            if (change < 0 || expectedQuantity.HasValue ||
-                await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId &&
-                    x.LocationId == locationId && x.ProductId == productId))
-                return null;
-
+            if (change < 0 || expectedQuantity.HasValue) return null;
             db.RetailStockBalances.Add(new RetailStockBalance
             {
-                BusinessId = businessId,
-                LocationId = locationId,
-                ProductId = productId,
-                Quantity = change
+                BusinessId = businessId, LocationId = locationId, ProductId = productId,
+                Quantity = balanceAfter, InventoryValue = valueAfter
             });
             await db.SaveChangesAsync();
         }
-
-        var balanceAfter = await db.RetailStockBalances.AsNoTracking()
-            .Where(x => x.BusinessId == businessId && x.LocationId == locationId &&
-                x.ProductId == productId)
-            .Select(x => x.Quantity).SingleAsync();
+        else
+        {
+            // Compare quantity AND value: concurrent sales/receiving cannot overwrite either.
+            var updated = await balances.Where(x => x.Id == before.Id && x.Quantity == oldQuantity &&
+                x.InventoryValue == before.InventoryValue)
+                .ExecuteUpdateAsync(set => set.SetProperty(x => x.Quantity, balanceAfter)
+                    .SetProperty(x => x.InventoryValue, valueAfter));
+            if (updated != 1) return null;
+        }
 
         db.RetailStockMovements.Add(new RetailStockMovement
         {
@@ -90,6 +101,7 @@ public static class StockPosting
             Reason = reason,
             QuantityChange = change,
             BalanceAfter = balanceAfter,
+            MovementValue = movementValue,
             PostedAtUtc = DateTime.UtcNow
         });
         await db.SaveChangesAsync();

@@ -65,7 +65,8 @@ public static class RetailStockEndpoints
                                    product.IsActive,
                                    product.ReorderLevel,
                                    Quantity = balance == null ? 0m : balance.Quantity,
-                                   HasStockRecord = balance != null
+                                   HasStockRecord = balance != null,
+                                   InventoryValue = balance == null ? (decimal?)null : balance.InventoryValue
                                }).ToListAsync(cancellationToken);
 
             return Results.Ok(new { items, total, page = currentPage, pageSize = PageSize });
@@ -103,6 +104,7 @@ public static class RetailStockEndpoints
                             movement.SourceId,
                             movement.Reason,
                             movement.OpeningUnitCost,
+                            movement.MovementValue,
                             movement.PostedAtUtc,
                             Actor = actor.Email
                         };
@@ -213,12 +215,14 @@ public static class RetailStockEndpoints
                 }
                 db.RetailStockBalances.Add(new RetailStockBalance
                 {
-                    BusinessId = businessId, LocationId = locationId, ProductId = row.ProductId, Quantity = row.Quantity
+                    BusinessId = businessId, LocationId = locationId, ProductId = row.ProductId, Quantity = row.Quantity,
+                    InventoryValue = row.Quantity == 0 ? 0m : row.OpeningUnitCost.HasValue ? StockPosting.RoundValue(row.Quantity * row.OpeningUnitCost.Value) : null
                 });
                 var movement = new RetailStockMovement
                 {
                     BusinessId = businessId, LocationId = locationId, ProductId = row.ProductId, ActorUserId = actor,
-                    SourceType = "Opening", QuantityChange = row.Quantity, BalanceAfter = row.Quantity, OpeningUnitCost = row.OpeningUnitCost
+                    SourceType = "Opening", QuantityChange = row.Quantity, BalanceAfter = row.Quantity, OpeningUnitCost = row.OpeningUnitCost,
+                    MovementValue = row.OpeningUnitCost.HasValue ? StockPosting.RoundValue(row.Quantity * row.OpeningUnitCost.Value) : null
                 };
                 db.RetailStockMovements.Add(movement);
                 saved.Add(movement);

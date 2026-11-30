@@ -7,18 +7,18 @@ interface Options { locations: Location[]; canWrite: boolean; isOwner: boolean }
 interface Product { id: number; name: string; sku: string; unitCode: string; availableStock: number | null }
 interface DraftLine extends Product { quantity: string }
 interface Transfer { id: number; fromLocationId: number; toLocationId: number; status: string; reason: string; requestedAtUtc: string; requestedByUserId: number }
-interface Line { id: number; productId: number; name: string; unitCode: string; quantity: number; received: number; damaged: number; missing: number; returned?: number; remaining: number }
-interface Receipt { id: number; transferLineId: number; quantity: number; kind: string; reason: string; postedAtUtc: string }
+interface Line { id: number; productId: number; name: string; unitCode: string; quantity: number; received: number; damaged: number; missing: number; returned?: number; remaining: number; dispatchedValue?: number | null; remainingValue?: number | null }
+interface Receipt { id: number; transferLineId: number; quantity: number; kind: string; reason: string; postedAtUtc: string; allocatedValue?: number | null }
 interface Detail { transfer: Transfer; lines: Line[]; history: Receipt[] }
 interface Page<T> { items: T[]; hasMore: boolean }
-interface TransitLine { id: number; transferId: number; name: string; unitCode: string; fromLocationId: number; toLocationId: number; dispatched: number; remaining: number }
+interface TransitLine { id: number; transferId: number; name: string; unitCode: string; fromLocationId: number; toLocationId: number; dispatched: number; remaining: number; dispatchedValue?: number | null; remainingValue?: number | null }
 interface ProductPage { items: Product[]; total: number; pageSize: number }
 interface Pending { path: string; body: object; transferId: number | null; action: string }
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : 'Request failed. Retry.' }
 
-export default function RetailStockTransfers({ businessId, userId, canOperate }: {
-  businessId: number; userId: number; canOperate: boolean
+export default function RetailStockTransfers({ businessId, userId, canOperate, initialSource }: {
+  businessId: number; userId: number; canOperate: boolean; initialSource?: number
 }) {
   const base = '/businesses/' + businessId + '/stock/transfers'
   const storageKey = 'stock-transfer:' + businessId + ':' + userId
@@ -38,7 +38,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate }:
   const [data, setData] = useState<Page<Transfer> | null>(null)
   const [detail, setDetail] = useState<Detail | null>(null)
   const [selected, setSelected] = useState<number | null>(recovery.pending?.transferId ?? null)
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState(!!initialSource && !recovery.pending && !recovery.error)
   const [page, setPage] = useState(1)
   const [view, setView] = useState<"pending" | "all" | "transit">("pending")
   const [transit, setTransit] = useState<Page<TransitLine> | null>(null)
@@ -47,7 +47,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate }:
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
-  const [from, setFrom] = useState(0)
+  const [from, setFrom] = useState(initialSource ?? 0)
   const [to, setTo] = useState(0)
   const [reason, setReason] = useState('')
   const [search, setSearch] = useState('')
@@ -229,8 +229,8 @@ export default function RetailStockTransfers({ businessId, userId, canOperate }:
           {canEdit && options?.isOwner && ['Draft', 'Requested', 'Approved'].includes(detail.transfer.status) && <button type="button" className="btn btn-outline-secondary" onClick={() => transition('cancel')}>Cancel transfer</button>}
         </div>
         <div className="table-responsive"><table className="table table-sm">
-          <thead><tr><th>Product</th><th>Requested</th><th>Received</th><th>Damaged</th><th>Missing</th><th>Returned to source</th><th>In transit</th></tr></thead>
-          <tbody>{detail.lines.map(l => <tr key={l.id}><td>{l.name} · {l.unitCode}</td><td>{l.quantity}</td><td>{l.received}</td><td>{l.damaged}</td><td>{l.missing}</td><td>{l.returned ?? 0}</td><td>{l.remaining}</td></tr>)}</tbody></table></div>
+          <thead><tr><th>Product</th><th>Requested</th><th>Received</th><th>Damaged</th><th>Missing</th><th>Returned to source</th><th>In transit</th><th>Dispatched value</th><th>In-transit value</th></tr></thead>
+          <tbody>{detail.lines.map(l => <tr key={l.id}><td>{l.name} · {l.unitCode}</td><td>{l.quantity}</td><td>{l.received}</td><td>{l.damaged}</td><td>{l.missing}</td><td>{l.returned ?? 0}</td><td>{l.remaining}</td><td>{l.dispatchedValue == null ? 'Unknown / not dispatched' : l.dispatchedValue.toFixed(2)}</td><td>{l.remainingValue == null ? 'Unknown' : l.remainingValue.toFixed(2)}</td></tr>)}</tbody></table></div>
         {canEdit && access(detail.transfer.toLocationId) && detail.transfer.status === 'InTransit' && <form onSubmit={receive}>
           <h4 className="h6">Receive / reconcile stock</h4>
           <label className="form-label" htmlFor="transfer-line">Product</label><select id="transfer-line" required className="form-select mb-2" value={lineId}
@@ -244,8 +244,8 @@ export default function RetailStockTransfers({ businessId, userId, canOperate }:
           <button type="submit" className="btn btn-primary" disabled={!line || baseQuantity(Number(qty), 1) === null || Number(qty) > line.remaining || kind !== 'Received' && receiveReason.trim().length < 5}>Post receiving</button>
         </form>}
         <h4 className="h6 mt-3">Recent receiving history</h4>
-        {detail.history.length === 0 ? <p>No receiving entries.</p> : <div className="table-responsive"><table className="table table-sm"><thead><tr><th>Reference</th><th>Product</th><th>Quantity</th><th>Disposition</th><th>Reason</th></tr></thead>
-          <tbody>{detail.history.map(h => <tr key={h.id}><td>#{h.id}</td><td>{detail.lines.find(l => l.id === h.transferLineId)?.name}</td><td>{h.quantity}</td><td>{h.kind}</td><td>{h.reason}</td></tr>)}</tbody></table></div>}
+        {detail.history.length === 0 ? <p>No receiving entries.</p> : <div className="table-responsive"><table className="table table-sm"><thead><tr><th>Reference</th><th>Product</th><th>Quantity</th><th>Disposition</th><th>Reason</th><th>Allocated value</th></tr></thead>
+          <tbody>{detail.history.map(h => <tr key={h.id}><td>#{h.id}</td><td>{detail.lines.find(l => l.id === h.transferLineId)?.name}</td><td>{h.quantity}</td><td>{h.kind}</td><td>{h.reason}</td><td>{h.allocatedValue == null ? 'Unknown' : h.allocatedValue.toFixed(2)}</td></tr>)}</tbody></table></div>}
       </>}
     </>}
     {!creating && selected === null && <>
@@ -260,12 +260,12 @@ export default function RetailStockTransfers({ businessId, userId, canOperate }:
         {!transit && !error && <p role="status">Loading in-transit stock…</p>}
         {transit && <>
           <div className="table-responsive"><table className="table table-sm" aria-label="In-transit stock">
-            <thead><tr><th>Transfer</th><th>Product</th><th>From</th><th>To</th><th>Dispatched</th><th>Remaining</th></tr></thead>
+            <thead><tr><th>Transfer</th><th>Product</th><th>From</th><th>To</th><th>Dispatched</th><th>Remaining</th><th>In-transit value</th></tr></thead>
             <tbody>{transit.items.map(item => <tr key={item.id}>
               <td><button type="button" className="btn btn-sm btn-outline-secondary"
                 onClick={() => { setSelected(item.transferId); setKind('Received'); setNotice(''); setError('') }}>#{item.transferId}</button></td>
               <td>{item.name} · {item.unitCode}</td><td>{name(item.fromLocationId)}</td><td>{name(item.toLocationId)}</td>
-              <td>{item.dispatched}</td><td>{item.remaining}</td></tr>)}</tbody>
+              <td>{item.dispatched}</td><td>{item.remaining}</td><td>{item.remainingValue == null ? 'Unknown' : item.remainingValue.toFixed(2)}</td></tr>)}</tbody>
           </table></div>
           {!transit.items.length && <p>No stock in transit.</p>}
           <div className="d-flex gap-2"><button type="button" className="btn btn-sm btn-outline-secondary" disabled={page <= 1} onClick={() => setPage(n => n - 1)}>Previous</button>

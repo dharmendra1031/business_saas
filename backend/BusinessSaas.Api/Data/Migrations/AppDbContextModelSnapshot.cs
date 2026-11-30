@@ -1141,6 +1141,8 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasPrecision(18, 3)
                         .HasColumnType("decimal(18,3)");
 
+                    b.Property<decimal?>("InventoryValue").HasPrecision(24, 2).HasColumnType("decimal(24,2)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("LocationId");
@@ -1193,6 +1195,8 @@ namespace BusinessSaas.Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)");
+
+                    b.Property<decimal?>("MovementValue").HasPrecision(24, 2).HasColumnType("decimal(24,2)");
 
                     b.HasKey("Id");
 
@@ -2485,6 +2489,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<string>("RequestKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
                     b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
                     b.Property<DateTime>("PostedAtUtc").HasColumnType("datetime2");
+                    b.Property<decimal?>("AllocatedValue").HasPrecision(24, 2).HasColumnType("decimal(24,2)");
+
                     b.HasKey("Id");
                     b.HasIndex("BusinessId", "RequestKey").IsUnique();
                     b.HasIndex("TransferLineId");
