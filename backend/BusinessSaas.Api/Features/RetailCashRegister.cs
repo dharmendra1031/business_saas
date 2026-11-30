@@ -66,7 +66,7 @@ public static class RetailCashRegister
         IWebHostEnvironment environment, CancellationToken cancellationToken) =>
         ClosingEnabled(config) &&
         await HasActiveSubscription(db, businessId, cancellationToken) &&
-        await PlatformModuleReleaseEndpoints.Available(db, environment, "POS") &&
+        await PlatformModuleReleaseEndpoints.Available(db, environment, config, "POS") &&
         await PlatformStatusEndpoints.ActiveMaintenance(db) is null;
 
     private static object Detail(RetailCashRegisterSession session) => new
@@ -293,7 +293,7 @@ public static class RetailCashRegister
             // Recheck mutable access rules inside the posting transaction, not only in middleware.
             if (!await HasActiveSubscription(db, businessId, cancellationToken))
                 return Results.Json(new { message = "Subscription access is unavailable, expired or suspended." }, statusCode: 403);
-            if (!ClosingEnabled(config) || !await PlatformModuleReleaseEndpoints.Available(db, environment, "POS"))
+            if (!ClosingEnabled(config) || !await PlatformModuleReleaseEndpoints.Available(db, environment, config, "POS"))
                 return Results.Conflict(new { code = "MODULE_NOT_AVAILABLE", message = "Register closing is not released on this host." });
             if (await PlatformStatusEndpoints.ActiveMaintenance(db) is not null)
                 return Results.Json(new { code = "PLATFORM_MAINTENANCE", message = "Register closing is unavailable during maintenance." }, statusCode: 503);

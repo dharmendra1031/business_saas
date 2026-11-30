@@ -212,8 +212,8 @@ public static class RetailContactEndpoints
                 }).ToListAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return Results.Ok(new { customerId, customer.Name, customer.CreditLimit,
-                registerRequired = RetailModule.PilotEnabled(environment) && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
-                canCollect = RetailModule.PilotEnabled(environment) && config.GetValue<bool>("RetailCredit:CollectionsEnabled") &&
+                registerRequired = RetailModule.ReleaseEnabled(environment, config) && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
+                canCollect = RetailModule.ReleaseEnabled(environment, config) && config.GetValue<bool>("RetailCredit:CollectionsEnabled") &&
                     await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, cancellationToken) is null,
                 totals = billed.Select(x => new { x.CurrencyCode, x.Debit, x.InvoiceCount,
                     Paid = collections.GetValueOrDefault(x.CurrencyCode),

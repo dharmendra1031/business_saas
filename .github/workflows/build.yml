@@ -122,8 +122,8 @@ jobs:
             -keyout "$certdir/key.pem" -out "$certdir/cert.pem" 2>/dev/null
           openssl pkcs12 -export -inkey "$certdir/key.pem" -in "$certdir/cert.pem" \
             -out "$certdir/host.pfx" -passout "pass:$password"
-          export DOTNET_ENVIRONMENT=RetailAcceptance ASPNETCORE_ENVIRONMENT=RetailAcceptance
-          export RetailAcceptance__Enabled=true Payments__Enabled=false Payments__AllowLive=false Razorpay__Mode=Test
+          export DOTNET_ENVIRONMENT=Production ASPNETCORE_ENVIRONMENT=Production
+          export RetailRelease__Enabled=true Payments__Enabled=false Payments__AllowLive=false Razorpay__Mode=Test
           export ConnectionStrings__Default="$SQLSERVER_TEST_CONNECTION"
           export ASPNETCORE_URLS=https://127.0.0.1:5081
           export ASPNETCORE_Kestrel__Certificates__Default__Path="$certdir/host.pfx"

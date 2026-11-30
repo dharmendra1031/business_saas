@@ -249,7 +249,7 @@ app.Use(async (context, next) =>
                     var environment = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
                     foreach (var module in PlatformModuleReleaseEndpoints.ModulesForWrite(parts))
                     {
-                        if (!await PlatformModuleReleaseEndpoints.Available(db, environment, module))
+                        if (!await PlatformModuleReleaseEndpoints.Available(db, environment, app.Configuration, module))
                         {
                             context.Response.StatusCode = StatusCodes.Status409Conflict;
                             await context.Response.WriteAsJsonAsync(new {

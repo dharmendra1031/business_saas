@@ -115,9 +115,9 @@ public static class BusinessEndpoints
                 x.BusinessId == businessId && x.Status == "Draft") : 0;
 
             OwnerCashSalesToday? cashSalesToday = null;
-            // Cash posting is restricted to approved pilot hosts; never present these as
+            // Cash posting requires a released host; never present these as
             // all-channel production sales or disclose financial data to cashiers.
-            if (roleCode == "Owner" && RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL")
+            if (roleCode == "Owner" && RetailModule.ReleaseEnabled(environment, config) && details.TypeCode == "RETAIL")
             {
                 var nowUtc = DateTime.UtcNow;
                 var zone = TimeZoneInfo.FindSystemTimeZoneById(details.TimeZoneId);
@@ -183,15 +183,15 @@ public static class BusinessEndpoints
 
             return Results.Ok(new { hasProducts, hasInitializedStock, pendingApprovals, cashSalesToday, stockAlerts,
                 business = details, roleCode, locations, subscription, accessStatus,
-                canOperate, cashSaleEnabled = RetailModule.PilotEnabled(environment),
-                cashRegisterRequired = RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL" &&
+                canOperate, cashSaleEnabled = RetailModule.ReleaseEnabled(environment, config),
+                cashRegisterRequired = RetailModule.ReleaseEnabled(environment, config) && details.TypeCode == "RETAIL" &&
                     config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
-                cashRegisterOpeningEnabled = RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL" &&
+                cashRegisterOpeningEnabled = RetailModule.ReleaseEnabled(environment, config) && details.TypeCode == "RETAIL" &&
                     (roleCode == "Owner" || roleCode == "Cashier") && config.GetValue<bool>("RetailCashRegister:OpeningEnabled"),
                 cashPaymentEnabled = details.CashSalesEnabled,
                 creditPaymentEnabled = roleCode == "Owner" && details.TypeCode == "RETAIL" &&
                     details.CreditSalesEnabled && RetailBillingSettingsEndpoints.CreditAvailable(config, environment),
-                receiptAutoOpen = details.ReceiptAutoOpen && RetailModule.PilotEnabled(environment) && OperatingSystem.IsWindows() });
+                receiptAutoOpen = details.ReceiptAutoOpen && RetailModule.ReleaseEnabled(environment, config) && OperatingSystem.IsWindows() });
         });
     }
 

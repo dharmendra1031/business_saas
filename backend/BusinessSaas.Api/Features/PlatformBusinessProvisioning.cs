@@ -25,7 +25,7 @@ public static class PlatformBusinessProvisioning
                 .Select(x => new { x.Id, x.Code, x.Name }).ToListAsync();
             var trialDays = GetTrialDays(config);
             var block = trialDays is null ? TrialUnavailable :
-                types.Count == 0 ? TypeUnavailable : await GetPlatformBlock(db, environment);
+                types.Count == 0 ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
             if (block is not null) types.Clear();
             return Results.Ok(new { types, block, trialDays });
         });
@@ -124,7 +124,7 @@ public static class PlatformBusinessProvisioning
                 var typeCode = await BusinessEndpoints.ProvisionableTypes(db)
                     .Where(x => x.Id == request.BusinessTypeId)
                     .Select(x => x.Code).SingleOrDefaultAsync();
-                var block = typeCode is null ? TypeUnavailable : await GetPlatformBlock(db, environment);
+                var block = typeCode is null ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
                 if (block is not null) return Results.Conflict(block);
 
                 var business = new Business
@@ -188,14 +188,14 @@ public static class PlatformBusinessProvisioning
         int.TryParse(config["Saas:TrialDays"], out var days) && days is >= 1 and <= 90 ? days : null;
 
     private static async Task<ProvisioningBlock?> GetPlatformBlock(
-        AppDbContext db, IWebHostEnvironment environment)
+        AppDbContext db, IWebHostEnvironment environment, IConfiguration config)
     {
         if (await PlatformStatusEndpoints.ActiveMaintenance(db) is not null)
             return new("PLATFORM_MAINTENANCE",
                 "New business creation is temporarily paused for maintenance.");
 
         foreach (var module in RequiredModules)
-            if (!await PlatformModuleReleaseEndpoints.Available(db, environment, module))
+            if (!await PlatformModuleReleaseEndpoints.Available(db, environment, config, module))
                 return new("MODULE_NOT_AVAILABLE",
                     $"Required module {module} is not available for new businesses.");
 

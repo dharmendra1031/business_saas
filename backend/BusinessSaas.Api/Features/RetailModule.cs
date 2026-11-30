@@ -8,9 +8,11 @@ namespace BusinessSaas.Api.Features;
 // own module without changing Retail endpoints or Retail tables.
 public static class RetailModule
 {
-    // Explicit, isolated acceptance host; do not relax identity, database or HTTPS rules.
-    internal static bool PilotEnabled(IWebHostEnvironment environment) =>
-        environment.IsDevelopment() || environment.IsEnvironment("RetailAcceptance");
+    // Explicit host release; the isolated acceptance environment retains its separate startup guard.
+    // Set RetailRelease:Enabled before startup and restart the host when changing it.
+    internal static bool ReleaseEnabled(IWebHostEnvironment environment, IConfiguration config) =>
+        environment.IsDevelopment() || environment.IsEnvironment("RetailAcceptance") ||
+        ((environment.IsProduction() || environment.IsStaging()) && config.GetValue<bool>("RetailRelease:Enabled"));
 
     public static void MapRetailModule(this WebApplication app)
     {
@@ -21,7 +23,7 @@ public static class RetailModule
         app.MapRetailStockEndpoints();
         app.MapRetailAdjustmentEndpoints();
         app.MapRetailPurchaseEndpoints();
-        if (PilotEnabled(app.Environment))
+        if (ReleaseEnabled(app.Environment, app.Configuration))
         {
             app.MapRetailCashSales();
             app.MapRetailHeldBills();

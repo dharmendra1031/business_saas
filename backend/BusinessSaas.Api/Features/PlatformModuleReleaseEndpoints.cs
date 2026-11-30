@@ -15,16 +15,16 @@ public static class PlatformModuleReleaseEndpoints
     private static readonly string[] States =
         ["Available", "Coming Soon", "Under Construction", "Paused", "Retired"];
 
-    private static bool Installed(string code, IWebHostEnvironment environment) =>
+    private static bool Installed(string code, IWebHostEnvironment environment, IConfiguration config) =>
         code switch {
             "CATALOG" or "PURCHASE" or "INVENTORY" => true,
-            "POS" => RetailModule.PilotEnabled(environment),
+            "POS" => RetailModule.ReleaseEnabled(environment, config),
             _ => false
         };
 
-    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment, string code)
+    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment, IConfiguration config, string code)
     {
-        if (!Installed(code, environment)) return false;
+        if (!Installed(code, environment, config)) return false;
         var state = await db.PlatformModulePolicies.AsNoTracking()
             .Where(x => x.Code == code).Select(x => x.ReleaseState).FirstOrDefaultAsync();
         return state is null or "Available";
@@ -58,7 +58,7 @@ public static class PlatformModuleReleaseEndpoints
                 yield return "POS";
                 yield return "INVENTORY";
                 break;
-            case "cash-register":
+            case "held-bills": case "cash-register":
                 yield return "POS";
                 break;
         }
@@ -75,7 +75,7 @@ public static class PlatformModuleReleaseEndpoints
             var items = Modules.Select(module =>
             {
                 var policy = policies.FirstOrDefault(x => x.Code == module.Code);
-                var installed = Installed(module.Code, environment);
+                var installed = Installed(module.Code, environment, config);
                 return new {
                     module.Code, module.Name, installed,
                     releaseState = installed ? policy?.ReleaseState ?? "Available" : "Under Construction",
@@ -97,7 +97,7 @@ public static class PlatformModuleReleaseEndpoints
             if (input.State is null || !States.Contains(input.State) ||
                 input.ExpectedRevision < 0 || reason.Length is < 10 or > 200)
                 return Results.BadRequest(new { message = "Valid state, expected revision and 10–200 character reason required." });
-            if (input.State == "Available" && !Installed(moduleCode, environment))
+            if (input.State == "Available" && !Installed(moduleCode, environment, config))
                 return Results.Conflict(new { message = "An uninstalled module cannot be released." });
 
             await using var transaction = await db.Database.BeginTransactionAsync();
@@ -105,7 +105,7 @@ public static class PlatformModuleReleaseEndpoints
                 .SingleOrDefaultAsync(x => x.Code == moduleCode);
             var actualRevision = old?.Revision ?? 0;
             var oldState = old?.ReleaseState ??
-                (Installed(moduleCode, environment) ? "Available" : "Under Construction");
+                (Installed(moduleCode, environment, config) ? "Available" : "Under Construction");
             if (actualRevision != input.ExpectedRevision)
                 return Results.Conflict(new { message = "Module release policy changed; reload." });
             if (oldState == input.State)

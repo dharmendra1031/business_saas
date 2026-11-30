@@ -1818,14 +1818,18 @@ public sealed class BusinessFlowTests
     }
 
     [Theory]
-    [InlineData("Production", false)]
-    [InlineData("Staging", false)]
-    [InlineData("RetailAcceptance", true)]
-    public async Task Retail_acceptance_routes_are_explicit_and_registration_remains_disabled(string environment, bool pilot)
+    [InlineData("Production", false, false)]
+    [InlineData("Staging", false, false)]
+    [InlineData("RetailAcceptance", false, true)]
+    [InlineData("Production", true, true)]
+    [InlineData("Staging", true, true)]
+    [InlineData("Unreleased", true, false)]
+    public async Task Retail_acceptance_routes_are_explicit_and_registration_remains_disabled(string environment, bool release, bool pilot)
     {
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", release ? "true" : "false");
             builder.UseSetting("RetailAcceptance:Enabled", "true");
             builder.UseSetting("Payments:AllowLive", "false");
             builder.UseSetting("Razorpay:Mode", "Test");
@@ -1842,6 +1846,9 @@ public sealed class BusinessFlowTests
         Assert.Equal(pilot, routes.Any(x => x.Contains("/credit-sales", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/cash-register", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/global-products", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/held-bills", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/global-masters", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/starter-templates", StringComparison.Ordinal)));
         var options = await client.GetFromJsonAsync<JsonElement>("/api/auth/options");
         Assert.False(options.GetProperty("canRegister").GetBoolean());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/ready")).StatusCode);
@@ -2268,6 +2275,9 @@ public sealed class BusinessFlowTests
         })).StatusCode);
         await AssertBlocked("credit-sales");
         await AssertBlocked("CASH-REGISTER/open/");
+        await AssertBlocked("held-bills");
+        await AssertBlocked("HELD-BILLS/1/RESUME/");
+        await AssertBlocked("held-bills/1/cancel");
         await AssertBlocked("cash-register/1/close");
         await AssertBlocked("cash-register/1/movements");
         await AssertBlocked("customers/1/credit-invoices/1/payments");

@@ -36,11 +36,11 @@ internal static class RetailStockTransfers
     }
 
     private static async Task<IResult?> WriteAccess(AppDbContext db, ClaimsPrincipal user, long businessId,
-        IWebHostEnvironment environment, CancellationToken ct, long? locationId = null, bool ownerOnly = false)
+        IWebHostEnvironment environment, IConfiguration config, CancellationToken ct, long? locationId = null, bool ownerOnly = false)
     {
         var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct, locationId, ownerOnly);
         if (denied is not null) return denied;
-        if (!RetailModule.PilotEnabled(environment) || !await PlatformModuleReleaseEndpoints.Available(db, environment, "INVENTORY"))
+        if (!RetailModule.ReleaseEnabled(environment, config) || !await PlatformModuleReleaseEndpoints.Available(db, environment, config, "INVENTORY"))
             return Results.Conflict(new { message = "Stock transfer posting is not released." });
         if (await PlatformStatusEndpoints.ActiveMaintenance(db) is not null)
             return Results.Json(new { message = "Stock transfer is unavailable during maintenance." }, statusCode: 503);
@@ -48,14 +48,14 @@ internal static class RetailStockTransfers
     }
 
     private static async Task<IResult> Options(long businessId, ClaimsPrincipal user, AppDbContext db,
-        IWebHostEnvironment environment, CancellationToken ct)
+        IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         var role = await RetailMasterEndpoints.ReadRole(db, user, businessId, ct);
         if (role is null) return Results.NotFound();
         var accessible = StaffLocationAccess.Locations(db, businessId, user);
         var locations = await db.BusinessLocations.AsNoTracking().Where(x => x.BusinessId == businessId)
             .OrderBy(x => x.Name).Select(x => new { x.Id, x.Name, canAccess = accessible.Any(l => l.Id == x.Id) }).ToListAsync(ct);
-        var denied = await WriteAccess(db, user, businessId, environment, ct);
+        var denied = await WriteAccess(db, user, businessId, environment, config, ct);
         return Results.Ok(new { locations, canWrite = denied is null, isOwner = role == "Owner" });
     }
 
@@ -147,7 +147,7 @@ internal static class RetailStockTransfers
     }
 
     private static async Task<IResult> Create(long businessId, CreateRequest request, ClaimsPrincipal user,
-        AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
+        AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         var reason = request.Reason?.Trim() ?? "";
         var key = request.RequestKey?.Trim() ?? "";
@@ -176,7 +176,7 @@ internal static class RetailStockTransfers
                     request.Lines.All(x => lines.Any(l => l.ProductId == x.ProductId && l.Quantity == x.Quantity))
                     ? Results.Ok(new { existing.Id, existing.Status }) : Results.Conflict(new { message = "Transfer request key already used." });
             }
-            var denied = await WriteAccess(db, user, businessId, environment, ct);
+            var denied = await WriteAccess(db, user, businessId, environment, config, ct);
             if (denied is not null) return denied;
             var ids = request.Lines.Select(x => x.ProductId).ToArray();
             var products = await (from product in db.RetailProducts.AsNoTracking()
@@ -227,17 +227,17 @@ internal static class RetailStockTransfers
         return null;
     }
 
-    private static Task<IResult> Submit(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
-        => Transition(businessId, id, "submit", user, db, environment, ct);
-    private static Task<IResult> Approve(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
-        => Transition(businessId, id, "approve", user, db, environment, ct);
-    private static Task<IResult> Dispatch(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
-        => Transition(businessId, id, "dispatch", user, db, environment, ct);
-    private static Task<IResult> Cancel(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
-        => Transition(businessId, id, "cancel", user, db, environment, ct);
+    private static Task<IResult> Submit(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
+        => Transition(businessId, id, "submit", user, db, environment, config, ct);
+    private static Task<IResult> Approve(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
+        => Transition(businessId, id, "approve", user, db, environment, config, ct);
+    private static Task<IResult> Dispatch(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
+        => Transition(businessId, id, "dispatch", user, db, environment, config, ct);
+    private static Task<IResult> Cancel(long businessId, long id, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
+        => Transition(businessId, id, "cancel", user, db, environment, config, ct);
 
     private static async Task<IResult> Transition(long businessId, long id, string action, ClaimsPrincipal user,
-        AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
+        AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         try
         {
@@ -246,7 +246,7 @@ internal static class RetailStockTransfers
             if (role is null) return Results.NotFound();
             var transfer = await Visible(db, businessId, user).AsTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
             if (transfer is null) return Results.NotFound();
-            var denied = await WriteAccess(db, user, businessId, environment, ct,
+            var denied = await WriteAccess(db, user, businessId, environment, config, ct,
                 action == "dispatch" ? transfer.FromLocationId : null, ownerOnly: action is not ("dispatch" or "submit"));
             if (denied is not null) return denied;
             var actor = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -281,7 +281,7 @@ internal static class RetailStockTransfers
     }
 
     private static async Task<IResult> Receive(long businessId, long id, ReceiveRequest request, ClaimsPrincipal user,
-        AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
+        AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         var key = request.RequestKey?.Trim() ?? "";
         var reason = request.Reason?.Trim() ?? "";
@@ -297,7 +297,7 @@ internal static class RetailStockTransfers
             if (transfer is null) return Results.NotFound();
             var returnedToSource = request.Kind == "Returned";
             var postingLocation = returnedToSource ? transfer.FromLocationId : transfer.ToLocationId;
-            var denied = await WriteAccess(db, user, businessId, environment, ct, postingLocation, request.Kind != "Received");
+            var denied = await WriteAccess(db, user, businessId, environment, config, ct, postingLocation, request.Kind != "Received");
             if (denied is not null) return denied;
             var line = await db.RetailStockTransferLines.SingleOrDefaultAsync(x => x.TransferId == id && x.Id == request.LineId, ct);
             if (line is null) return Results.NotFound();
