@@ -169,6 +169,18 @@ public static class PlatformBusinessProvisioning
                 System.Data.IsolationLevel.Serializable);
             try
             {
+                // Serialize provisioning for the same owner before taking membership
+                // range locks. A concurrent retry must recover the committed business.
+                var currentOwner = db.Database.IsSqlServer()
+                    ? await db.Users.FromSqlInterpolated(
+                        $"SELECT * FROM [AspNetUsers] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {owner.Id}")
+                        .AsNoTracking().SingleOrDefaultAsync()
+                    : await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == owner.Id);
+                if (currentOwner is null || !currentOwner.IsActive || !currentOwner.EmailConfirmed)
+                    return Results.Conflict(new { message = "The owner account is no longer available for assignment." });
+                var existing = await CheckExistingAsync();
+                if (existing is not Microsoft.AspNetCore.Http.HttpResults.NotFound) return existing;
+
                 // Recheck eligibility after entering the provisioning transaction:
                 // a stale wizard selection cannot bypass a freshly paused business type.
                 var typeCode = await BusinessEndpoints.ProvisionableTypes(db)
@@ -221,12 +233,17 @@ public static class PlatformBusinessProvisioning
                 return Results.Created($"/api/platform/businesses/{business.Id}",
                     new { business.Id, alreadyExists = false, trialEndsAtUtc });
             }
-            catch (DbUpdateException error) when (error.InnerException is
-                SqlException { Number: 2601 or 2627 } or DbException { ErrorCode: 19 })
+            catch (Exception error) when (StockPosting.IsSqlConflict(error) ||
+                error is DbUpdateException { InnerException: DbException { ErrorCode: 19 } })
             {
-                await transaction.RollbackAsync();
+                // SQL Server may already have rolled back a deadlock victim.
+                // Release the transaction before querying the winner's committed result.
+                await transaction.DisposeAsync();
                 db.ChangeTracker.Clear();
-                return await CheckExistingAsync();
+                var existing = await CheckExistingAsync();
+                return existing is Microsoft.AspNetCore.Http.HttpResults.NotFound
+                    ? Results.Conflict(new { message = "Business setup is being changed. Retry the same request." })
+                    : existing;
             }
         });
     }
