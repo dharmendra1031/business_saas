@@ -207,6 +207,26 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.Business", b =>
                 {
+                    b.Property<bool>("AllowProductPriceEditing")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("PreventSellingBelowCost")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("EnableDiscount")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("DiscountType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("FixedAmount");
+
+                    b.Property<decimal>("MaximumDiscountLimit")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1221,6 +1241,14 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailStockAdjustment", b =>
                 {
+                    b.Property<decimal?>("PostedUnitCost")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("decimal(18,4)");
+
+                    b.Property<string>("CostEvidence")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1985,6 +2013,17 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashSale", b =>
                 {
+                    b.Property<decimal>("DiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("PricingRevision")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PricingPolicy")
+                        .HasMaxLength(160)
+                        .HasColumnType("nvarchar(160)");
+
                     b.Property<byte[]>("MerchantLogo").HasMaxLength(32768).HasColumnType("varbinary(max)");
                     b.Property<string>("CustomerAddress").HasMaxLength(300).HasColumnType("nvarchar(300)");
                     b.Property<string>("CustomerPhone").HasMaxLength(25).HasColumnType("nvarchar(25)");
@@ -2064,6 +2103,14 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashSaleLine", b =>
                 {
+                    b.Property<decimal?>("AllocatedDiscount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<decimal?>("OriginalUnitPrice")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("ProductSku")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
@@ -2371,6 +2418,13 @@ namespace BusinessSaas.Api.Data.Migrations
                 });
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailHeldBill", b =>
                 {
+                    b.Property<decimal>("DiscountAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("PricingRevision")
+                        .HasColumnType("int");
+
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
                     b.Property<long>("BusinessId").HasColumnType("bigint");

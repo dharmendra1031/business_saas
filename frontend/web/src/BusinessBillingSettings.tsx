@@ -1,8 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, ApiResponseError, UncertainWriteError } from './api'
 import { ActionButton, useActionFeedback } from './ActionFeedback'
+import { useLocalization } from './Localization'
 
-interface BillingSettings {
+interface PricingSettings {
+  allowProductPriceEditing: boolean
+  preventSellingBelowCost: boolean
+  enableDiscount: boolean
+  discountType: string
+  maximumDiscountLimit: number
+}
+
+const pricingSwitches = [
+  ['allowProductPriceEditing', 'pricing.allowPriceEditing'],
+  ['preventSellingBelowCost', 'pricing.preventBelowCost'],
+  ['enableDiscount', 'pricing.enableDiscount'],
+] as const
+
+interface BillingSettings extends PricingSettings {
   cashSalesEnabled: boolean
   creditSalesEnabled: boolean
   creditAvailable: boolean
@@ -14,15 +29,19 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   businessId: number; canOperate: boolean; onSaved: () => void
 }) {
   const { run } = useActionFeedback()
+  const { t } = useLocalization()
   const [settings, setSettings] = useState<BillingSettings | null>(null)
   const [cashEnabled, setCashEnabled] = useState(true)
   const [creditEnabled, setCreditEnabled] = useState(false)
+  const [pricing, setPricing] = useState<PricingSettings | null>(null)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const [needsRefresh, setNeedsRefresh] = useState(false)
-  const changed = !!settings && (cashEnabled !== settings.cashSalesEnabled || creditEnabled !== settings.creditSalesEnabled)
+  const changed = !!settings && !!pricing && (cashEnabled !== settings.cashSalesEnabled ||
+    creditEnabled !== settings.creditSalesEnabled || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
+    pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit)
 
   useEffect(() => {
     let active = true
@@ -33,6 +52,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       .then(result => {
         if (!active) return
         setSettings(result)
+        setPricing(result)
         setCashEnabled(result.cashSalesEnabled)
         setCreditEnabled(result.creditSalesEnabled)
       })
@@ -48,18 +68,24 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
     setBusy(true)
     setError('')
     try {
-      const result = await run('Saving payment settings…',
-        'Billing preferences saved. New sales now follow this setting.',
+      const result = await run('Saving billing settings…',
+        'Billing preferences saved.',
         () => api<{ settings: BillingSettings }>(`/businesses/${businessId}/billing-settings`, {
           method: 'PUT',
           body: JSON.stringify({
             cashSalesEnabled: cashEnabled,
             creditSalesEnabled: creditEnabled,
+            allowProductPriceEditing: pricing?.allowProductPriceEditing,
+            preventSellingBelowCost: pricing?.preventSellingBelowCost,
+            enableDiscount: pricing?.enableDiscount,
+            discountType: pricing?.discountType,
+            maximumDiscountLimit: pricing?.maximumDiscountLimit,
             expectedRevision: settings.revision,
             reason: reason.trim()
           })
         }))
       setSettings(result.settings)
+      setPricing(result.settings)
       setCashEnabled(result.settings.cashSalesEnabled)
       setCreditEnabled(result.settings.creditSalesEnabled)
       setReason('')
@@ -117,13 +143,38 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       {!cashEnabled && creditEnabled && settings.creditAvailable && <p className="alert alert-warning" role="status">
         Cash checkout is off. Only the Owner can post credit sales.
       </p>}
-      <label className="form-label" htmlFor="billing-change-reason">Reason for changing payment options</label>
+      {pricing && <fieldset className="mb-3" disabled={!canOperate || busy}>
+        <legend className="fs-6 fw-semibold">{t('pricing.title')}</legend>
+        {pricingSwitches.map(([key, label]) => <div className="form-check form-switch mb-2" key={key}>
+          <input id={key} type="checkbox" className="form-check-input" checked={pricing[key]}
+            onChange={event => setPricing({ ...pricing, [key]: event.target.checked })} />
+          <label htmlFor={key} className="form-check-label">{t(label)}</label>
+        </div>)}
+        {pricing.enableDiscount && <div className="row g-2">
+          <div className="col-12 col-sm-6">
+            <label className="form-label" htmlFor="billing-discount-type">{t('pricing.discountType')}</label>
+            <select className="form-select" id="billing-discount-type" value={pricing.discountType}
+              onChange={event => setPricing({ ...pricing, discountType: event.target.value })}>
+              <option value="FixedAmount">{t('pricing.fixedAmount')}</option>
+              <option value="TotalBillPercentage">{t('pricing.billPercentage')}</option>
+              <option value="GrossProfitPercentage">{t('pricing.grossProfitPercentage')}</option>
+            </select>
+          </div>
+          <div className="col-12 col-sm-6">
+            <label className="form-label" htmlFor="billing-discount-limit">{t('pricing.discountLimit')}</label>
+            <input className="form-control" id="billing-discount-limit" type="number" required min="0" step="0.01"
+              max={pricing.discountType === 'FixedAmount' ? undefined : 100} value={pricing.maximumDiscountLimit}
+              onChange={event => setPricing({ ...pricing, maximumDiscountLimit: Number(event.target.value) })} />
+          </div>
+        </div>}
+      </fieldset>}
+      <label className="form-label" htmlFor="billing-change-reason">{t('pricing.changeReason')}</label>
       <textarea className="form-control mb-3" id="billing-change-reason" rows={2}
         maxLength={200} minLength={10} value={reason}
         onChange={event => setReason(event.target.value)} disabled={!canOperate || busy}
-        placeholder="Why are you changing the store payment options?" />
+        placeholder="Why are you changing the store billing settings?" />
       <ActionButton busy={busy} disabled={!changed || needsRefresh || !canOperate || reason.trim().length < 10}>
-        Save payment settings
+        {t('pricing.save')}
       </ActionButton>
       {!canOperate && <p className="small text-body-secondary mt-2">
         Changes are unavailable while your business subscription is inactive.

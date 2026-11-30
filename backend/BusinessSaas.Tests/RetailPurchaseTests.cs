@@ -631,7 +631,7 @@ public sealed class RetailPurchaseTests
         Assert.Equal("Thermal80", defaults.GetProperty("paperSize").GetString());
         Assert.True(defaults.GetProperty("showUnitPrice").GetBoolean());
         Assert.Equal(0, defaults.GetProperty("revision").GetInt32());
-        Assert.False(defaults.GetProperty("rendererAvailable").GetBoolean());
+        Assert.Equal(OperatingSystem.IsWindows(), defaults.GetProperty("rendererAvailable").GetBoolean());
         Assert.Contains(defaults.GetProperty("mandatoryFields").EnumerateArray(),
             element => element.GetString() == "Total payable");
 

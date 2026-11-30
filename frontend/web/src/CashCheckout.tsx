@@ -7,6 +7,7 @@ import { maxExactCents, moneyCents } from './posMoney'
 import { baseQuantity } from './stockQuantity'
 import CashReceipt, { type Receipt } from './CashReceipt'
 import { ActionButton } from './ActionFeedback'
+import { useLocalization } from './Localization'
 import { api, ApiResponseError, operationKey, post, SessionExpiredError, UncertainWriteError, type RetailDashboard } from './api'
 
 interface SaleUnit { unitId: number; unitCode: string; factor: number; salePrice: number }
@@ -20,23 +21,27 @@ interface Line { productId: number; name: string; quantity: number; expectedUnit
   unitCode?: string | null; available?: number
   unitId?: number; expectedFactor?: number; baseUnitCode?: string | null; basePrice?: number;
   expectedBaseUnitCode?: string | null;
+  editedUnitPrice?: number;
   conversions?: SaleUnit[] }
-interface SaleRequest { locationId: number; requestKey: string; tendered: number; lines: Line[]; customerId?: number | null; dueDate?: string }
+interface PricingInput { pricingRevision?: number; discountAmount?: number }
+interface PricingOptions { pricingRevision: number; allowProductPriceEditing: boolean; enableDiscount: boolean; requiresQuote: boolean }
+interface SaleRequest extends PricingInput { locationId: number; requestKey: string; tendered: number; lines: Line[]; customerId?: number | null; dueDate?: string }
 interface SaleCustomer { id: number; name: string; phone: string }
 interface HeldItem {
   productId: number; quantity: number; expectedUnitPrice: number
   unitId?: number | null; expectedFactor?: number | null; expectedBaseUnitCode?: string | null
+  editedUnitPrice?: number | null
 }
 interface HeldSummary { id: number; locationId: number; customerId: number | null; total: number; createdAtUtc: string; status: string }
-interface HeldResult extends HeldSummary {
+interface HeldResult extends HeldSummary, PricingInput {
   requestKey: string; resolutionKey?: string; items: HeldItem[]; products?: Product[]; customer?: SaleCustomer | null
 }
 type HeldOperation =
-  | { kind: 'hold'; locationId: number; requestKey: string; customerId: number | null; items: HeldItem[] }
+  | ({ kind: 'hold'; locationId: number; requestKey: string; customerId: number | null; items: HeldItem[] } & PricingInput)
   | { kind: 'resume' | 'cancel'; locationId: number; requestKey: string; id: number }
 interface HeldLocal {
   operation?: HeldOperation
-  active?: { locationId: number; basket: Line[]; customer: SaleCustomer | null; reviewProductIds?: number[] }
+  active?: { locationId: number; basket: Line[]; customer: SaleCustomer | null; reviewProductIds?: number[]; discountAmount?: number }
 }
 
 function readHeldLocal(key: string): HeldLocal {
@@ -72,7 +77,7 @@ function stockQuantity(line: Line, quantity = line.quantity): number | null {
 }
 
 function lineAmountCents(line: Line): number {
-  const cents = moneyCents(line.expectedUnitPrice)
+  const cents = moneyCents(line.editedUnitPrice ?? line.expectedUnitPrice)
   if (!validQuantity(line.quantity) || !Number.isFinite(cents)) return NaN
   // Quantity has at most three decimals. Integer arithmetic matches the server's
   // positive decimal midpoint rounding without a floating-point half-cent error.
@@ -110,6 +115,7 @@ function restore(key: string): SaleRequest | null {
     if (saved.dueDate !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(saved.dueDate) ||
       !saved.customerId || saved.tendered !== 0)) throw new Error('Invalid credit checkout')
     return { locationId: saved.locationId, requestKey: saved.requestKey, tendered: saved.tendered, lines, customerId: saved.customerId ?? null,
+      pricingRevision: saved.pricingRevision, discountAmount: saved.discountAmount,
       ...(saved.dueDate ? { dueDate: saved.dueDate } : {}) }
   } catch {
     try { sessionStorage.removeItem(key) } catch { /* Storage may be unavailable. */ }
@@ -120,6 +126,7 @@ function restore(key: string): SaleRequest | null {
 export default function CashCheckout({ userId, dashboard, onExit }: {
   userId: number; dashboard: RetailDashboard; onExit: () => void
 }) {
+  const { t } = useLocalization()
   const { business, locations } = dashboard
   const cashAvailable = dashboard.cashPaymentEnabled !== false
   const creditAvailable = dashboard.roleCode === 'Owner' && dashboard.creditPaymentEnabled === true
@@ -165,6 +172,11 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const [customerResults, setCustomerResults] = useState<SaleCustomer[]>([])
   const [customerStatus, setCustomerStatus] = useState('')
   const [basket, setBasket] = useState<Line[]>(pending?.lines ?? heldInitial.active?.basket ?? [])
+  const [discountInput, setDiscountInput] = useState(String(pending?.discountAmount ?? heldInitial.active?.discountAmount ?? ''))
+  const [pricingRefresh, setPricingRefresh] = useState(0)
+  const [pricingOptions, setPricingOptions] = useState<(PricingOptions & { locationId: number }) | null>(null)
+  const [pricingLoadError, setPricingLoadError] = useState(false)
+  const [quote, setQuote] = useState<{ key: string; maximumDiscount: number; error: string } | null>(null)
   const [reviewProductIds, setReviewProductIds] = useState<number[]>(heldInitial.active?.reviewProductIds ?? [])
   const [receiptNumber, setReceiptNumber] = useState('')
   const [historyPage, setHistoryPage] = useState(0)
@@ -189,17 +201,59 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   const searchInput = useRef<HTMLInputElement>(null)
   const checkoutButton = useRef<HTMLButtonElement>(null)
   const lineAmounts = basket.map(lineAmountCents)
-  const totalCents = lineAmounts.reduce((sum, amount) => sum + amount, 0)
-  const hasUnsupportedAmount = !Number.isSafeInteger(totalCents) || totalCents > maxExactCents
+  const subtotalCents = lineAmounts.reduce((sum, amount) => sum + amount, 0)
+  const pricing = pricingOptions?.locationId === locationId ? pricingOptions : null
+  const discountCents = moneyCents(discountInput || '0')
+  const totalCents = subtotalCents - discountCents
+  const hasUnsupportedAmount = !Number.isSafeInteger(subtotalCents) || subtotalCents > maxExactCents
   const total = hasUnsupportedAmount ? NaN : totalCents / 100
-  const hasZeroValueLine = lineAmounts.some(amount => amount === 0)
+  const hasZeroValueLine = basket.some(line => line.editedUnitPrice == null && lineAmountCents(line) === 0)
+  const quoteKey = JSON.stringify({ locationId, pricingRevision: pricing?.pricingRevision,
+    lines: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
+      ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice })) })
+  const currentQuote = quote?.key === quoteKey ? quote : null
+  const invalidDiscount = !Number.isFinite(discountCents) ||
+    (discountCents > 0 && (!pricing?.enableDiscount || !currentQuote || discountCents > moneyCents(currentQuote.maximumDiscount)))
+  const invalidEditedPrice = basket.some(line => line.editedUnitPrice != null && !pricing?.allowProductPriceEditing)
+  const pricingBlocked = !pricing || pricingLoadError || invalidDiscount || invalidEditedPrice ||
+    (!!pricing?.requiresQuote && (!currentQuote || !!currentQuote.error))
+
+  useEffect(() => {
+    if (!locationId || pending) return
+    const controller = new AbortController()
+    setPricingOptions(null)
+    setPricingLoadError(false)
+    api<PricingOptions>(`${base}/pricing?locationId=${locationId}`, { signal: controller.signal })
+      .then(options => { if (!controller.signal.aborted) setPricingOptions({ ...options, locationId }) })
+      .catch(cause => { if (!controller.signal.aborted && !(cause instanceof SessionExpiredError)) setPricingLoadError(true) })
+    return () => controller.abort()
+  }, [base, locationId, pending, pricingRefresh])
+
+  useEffect(() => {
+    if (!pricing?.requiresQuote || !basket.length || pending || needsReview) return
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => {
+      api<{ maximumDiscount: number }>(base + '/pricing-quote', {
+        method: 'POST', body: quoteKey, signal: controller.signal
+      }).then(result => {
+        if (!controller.signal.aborted) setQuote({ key: quoteKey, maximumDiscount: result.maximumDiscount, error: '' })
+      }).catch(cause => {
+        if (!controller.signal.aborted && !(cause instanceof SessionExpiredError))
+          setQuote({ key: quoteKey, maximumDiscount: 0, error: cause instanceof Error ? cause.message : 'Pricing check failed.' })
+      })
+    }, 180)
+    return () => { window.clearTimeout(timeout); controller.abort() }
+  }, [base, pricing?.requiresQuote, quoteKey, basket.length, pending, needsReview])
+
+  useEffect(() => { if (!basket.length) setDiscountInput('') }, [basket.length])
 
   // Resumed baskets are not pending payment requests. Keep a tab-local recovery copy.
   useEffect(() => {
     if (!resumedDraft || heldOperation || pending || receipt) return
-    try { sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds } })) }
+    try { sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds,
+      discountAmount: discountCents / 100 } })) }
     catch { setHeldError('Unable to save the resumed basket in this browser. Keep this tab open.') }
-  }, [resumedDraft, heldOperation, pending, receipt, heldKey, locationId, basket, customer, reviewProductIds])
+  }, [resumedDraft, heldOperation, pending, receipt, heldKey, locationId, basket, customer, reviewProductIds, discountCents])
 
   useLayoutEffect(() => {
     if (!heldOpen) return
@@ -395,6 +449,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           const unit = p?.conversions?.find(x => x.unitId === item.unitId)
           return { productId: item.productId, name: p?.name ?? 'Product #' + item.productId,
             quantity: item.quantity, expectedUnitPrice: item.expectedUnitPrice,
+            editedUnitPrice: item.editedUnitPrice ?? undefined,
             expectedFactor: item.expectedFactor ?? undefined, unitId: item.unitId ?? undefined,
             expectedBaseUnitCode: item.expectedBaseUnitCode, unitCode: unit?.unitCode ?? p?.unitCode,
             baseUnitCode: p?.unitCode, basePrice: p?.salePrice, available: p?.available ?? 0, conversions: p?.conversions }
@@ -407,8 +462,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             (line.expectedBaseUnitCode != null && product.unitCode !== line.expectedBaseUnitCode)
         })
         const selectedCustomer = result.customer ?? null
-        sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines, customer: selectedCustomer, reviewProductIds: changed.map(line => line.productId) } }))
+        sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines,
+          customer: selectedCustomer, reviewProductIds: changed.map(line => line.productId), discountAmount: result.discountAmount } }))
         setResumedDraft(true); setBasket(lines); setLocation(result.locationId); setCustomer(selectedCustomer)
+        setDiscountInput(result.discountAmount ? String(result.discountAmount) : '')
         setReviewProductIds(changed.map(line => line.productId))
         setHeldOpen(false)
         setError(changed.length ? 'A held item has changed. Remove and select it again before billing.' :
@@ -442,10 +499,11 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   }
 
   function holdBasket() {
-    if (!basket.length || heldOperation || needsReview || !saleAvailable || !locationId) return
+    if (!basket.length || heldOperation || needsReview || pricingBlocked || !saleAvailable || !locationId) return
     void executeHeld({ kind: 'hold', locationId, requestKey: operationKey(), customerId: customer?.id ?? null,
-      items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode }) =>
-        ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode })) })
+      pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
+      items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
+        ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice })) })
   }
 
   function addProduct(item: Product, fromScan = false) {
@@ -524,7 +582,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     if (scanLock.current || lock.current || busy || pending || receipt) return
     const selected = line.conversions?.find(x => x.unitId === unitId)
     if (unitId !== 0 && !selected) return
-    const next: Line = { ...line, quantity: 1, unitId: selected?.unitId, expectedFactor: selected?.factor,
+    const next: Line = { ...line, quantity: 1, editedUnitPrice: undefined, unitId: selected?.unitId, expectedFactor: selected?.factor,
       unitCode: selected?.unitCode ?? line.baseUnitCode, expectedUnitPrice: selected?.salePrice ?? line.basePrice ?? line.expectedUnitPrice }
     if (!fitsStock(next)) {
       setError('Not enough base stock for one unit. Select another sale unit.')
@@ -563,7 +621,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
   }
 
   async function startCashPayment(retry = false) {
-    if (lock.current || scanLock.current || !dashboard.canOperate || (retry && lookupState !== 'missing')) return
+    if (lock.current || scanLock.current || !dashboard.canOperate || (retry ? lookupState !== 'missing' : pricingBlocked)) return
     if (registerRequired) {
       if (dashboard.roleCode === 'Manager') {
         setError('Cash requires an open register. Ask the owner or an authorized cashier to record this sale.')
@@ -590,7 +648,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       } finally { lock.current = false; setBusy(false) }
     }
     if (retry) void recordSale()
-    else setShowPayment(true)
+    else {
+      if (total === 0) setCash('0')
+      setShowPayment(true)
+    }
   }
 
   async function recordSale(openPrint = false) {
@@ -599,15 +660,16 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     if (lock.current || scanLock.current || !dashboard.canOperate || heldOperation || needsReview ||
       (!pending && (isCredit ? !creditAvailable : !cashAvailable)) ||
       (pending && lookupState !== 'missing')) return
-    if (!pending && (!locationId || !basket.length || basket.some(line =>
+    if (!pending && (!locationId || !basket.length || pricingBlocked || basket.some(line =>
       !fitsStock(line) ||
       !Number.isFinite(line.expectedUnitPrice) || line.expectedUnitPrice < 0) ||
-      hasZeroValueLine || !Number.isFinite(total) || total <= 0 ||
+      hasZeroValueLine || !Number.isFinite(total) || total < 0 ||
       (isCredit ? !customer || !dueDate || !creditConfirmed : !Number.isFinite(receivedCents) || receivedCents < totalCents))) {
       setError(isCredit ? 'Select a customer and due date, then confirm the credit sale.' : 'Check basket quantities and enter enough cash before recording the sale.')
       return
     }
     const request: SaleRequest = pending ?? { locationId, lines: basket, tendered: isCredit ? 0 : receivedCents / 100,
+      pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
       requestKey: operationKey(), customerId: customer?.id ?? null, ...(isCredit ? { dueDate } : {}) }
     lock.current = true
     setBusy(true)
@@ -651,8 +713,9 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       // and access failures keep the original key available for receipt lookup.
       const editableRejection = cause instanceof ApiResponseError && (
         (cause.status === 400 &&
-          (cause.code === 'CASH_SALE_BASKET_CHANGED' || cause.code === 'CASH_SALE_ZERO_VALUE_LINE' || cause.code === 'CASH_SALE_CUSTOMER_CHANGED')) ||
-        (cause.status === 409 && ['CASH_SALES_DISABLED', 'CREDIT_NOT_RELEASED', 'CREDIT_LIMIT_EXCEEDED', 'CREDIT_OVERDUE'].includes(cause.code ?? '')))
+          ['CASH_SALE_BASKET_CHANGED', 'CASH_SALE_ZERO_VALUE_LINE', 'CASH_SALE_CUSTOMER_CHANGED', 'PRICE_EDIT_REJECTED', 'DISCOUNT_LIMIT'].includes(cause.code ?? '')) ||
+        (cause.status === 409 && ['CASH_SALES_DISABLED', 'CREDIT_NOT_RELEASED', 'CREDIT_LIMIT_EXCEEDED', 'CREDIT_OVERDUE',
+          'BILLING_SETTINGS_CHANGED', 'INVENTORY_COST_UNKNOWN', 'BELOW_COST', 'CASH_SALE_BASKET_CHANGED'].includes(cause.code ?? '')))
       const initialRejection = !pending && cause instanceof ApiResponseError &&
         [400, 403].includes(cause.status)
       if (initialRejection || editableRejection) {
@@ -660,6 +723,10 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
         try { sessionStorage.removeItem(key) } catch { /* Storage may be unavailable. */ }
         setPending(null)
         if (editableRejection) {
+          if (['BILLING_SETTINGS_CHANGED', 'INVENTORY_COST_UNKNOWN', 'BELOW_COST', 'DISCOUNT_LIMIT', 'PRICE_EDIT_REJECTED'].includes(cause.code ?? '')) {
+            setQuote(null)
+            setPricingRefresh(value => value + 1)
+          }
           if (cause.code === 'CASH_SALE_BASKET_CHANGED') {
             setReviewProductIds(ids => cause.productId == null ? ids : [...new Set([...ids, cause.productId])])
             setProducts([])
@@ -756,7 +823,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
       <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void executeHeld(heldOperation)}>Retry held bill operation</button>
     </section> : pending ? <section className="content-section pos-pending" aria-label="Pending sale recovery">
       <div className="pos-panel-heading"><h2>Pending {pending.dueDate ? 'credit' : 'cash'} sale</h2><span>Reference held for safe retry</span></div>
-      <ul>{pending.lines.map(line => <li key={line.productId}>{line.name} · {line.quantity}{line.unitCode ? ' ' + line.unitCode : ''} × {money(line.expectedUnitPrice)}</li>)}</ul>
+      <ul>{pending.lines.map(line => <li key={line.productId}>{line.name} · {line.quantity}{line.unitCode ? ' ' + line.unitCode : ''} × {money(line.editedUnitPrice ?? line.expectedUnitPrice)}</li>)}</ul>
       <p>Customer: {pending.customerId ? `#${pending.customerId}` : 'Walk-in'}</p>
       <p><strong>Total {money(total)}</strong> · {pending.dueDate ? 'Credit due ' + pending.dueDate : 'Cash received ' + money(pending.tendered)}</p>
       <p role="status">{busy ? 'Recording sale…' : lookupState === 'missing' ? 'No posted receipt found for this sale.'
@@ -902,7 +969,7 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
           <span className="pos-count-pill">{basket.length} {basket.length === 1 ? 'product' : 'products'}</span>
         </div>
         <div className="d-flex flex-wrap gap-2 px-2 py-1">
-          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine}
+          <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !dashboard.canOperate || !saleAvailable || !basket.length || needsReview || hasUnsupportedAmount || hasZeroValueLine || pricingBlocked}
             onClick={holdBasket}>Hold bill</button>
           <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || scanBusy || !locationId || basket.length > 0}
             onClick={() => { setHeldError(''); setHeldOpen(true) }}>Held bills</button>
@@ -1000,6 +1067,19 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                 Review required. Remove this item and select it again.
               </span>}
               <small>{money(line.expectedUnitPrice)} / {line.unitCode ?? 'unit'}</small>
+              {pricing?.allowProductPriceEditing && <label className="small">
+                {t('pricing.sellingPrice')}
+                <input className="form-control form-control-sm" type="number" min="0" step="0.01" inputMode="decimal"
+                  aria-label={`${t('pricing.sellingPrice')} · ${line.name}`} disabled={busy || scanBusy}
+                  value={line.editedUnitPrice ?? line.expectedUnitPrice}
+                  onChange={event => {
+                    const value = event.target.value
+                    setBasket(previous => previous.map(item => item.productId === line.productId ? {
+                      ...item, editedUnitPrice: value === '' ? undefined : Number(value)
+                    } : item))
+                    setCash('')
+                  }} />
+              </label>}
               {!!line.conversions?.length && <select className="form-select form-select-sm"
                 aria-label={`Sale unit for ${line.name}`} disabled={busy || scanBusy || reviewProductIds.includes(line.productId)}
                 value={line.unitId ?? 0} onChange={event => changeUnit(line, Number(event.target.value))}>
@@ -1034,6 +1114,24 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
               }}><Trash2 size={16} /></button>
           </li>)}</ul>}
         <div className="pos-basket-checkout">
+          {basket.length > 0 && (pricingLoadError || currentQuote?.error || invalidEditedPrice || invalidDiscount) &&
+            <p className="small text-danger" role="alert">
+              {currentQuote?.error || t(invalidDiscount ? 'pricing.discountInvalid' : 'pricing.review')}{' '}
+              {(pricingLoadError || currentQuote?.error || invalidEditedPrice || !pricing?.enableDiscount) &&
+                <button className="btn btn-link btn-sm p-0" type="button" onClick={() => {
+                  setQuote(null)
+                  setPricingRefresh(value => value + 1)
+                  if (invalidEditedPrice) setBasket(lines => lines.map(line => ({ ...line, editedUnitPrice: undefined })))
+                  if (!pricing?.enableDiscount) setDiscountInput('')
+                }}>{t('pricing.refresh')}</button>}
+            </p>}
+          {basket.length > 0 && pricing?.enableDiscount && <div className="mb-2">
+            <label className="form-label" htmlFor="pos-discount">{t('pricing.discount')}</label>
+            <input className="form-control form-control-sm" id="pos-discount" type="number" min="0" step="0.01"
+              max={currentQuote?.maximumDiscount} value={discountInput} disabled={busy || scanBusy}
+              onChange={event => { setDiscountInput(event.target.value); setCash('') }} />
+            <small className="text-body-secondary" aria-live="polite">{t('pricing.availableDiscount')} {currentQuote && !currentQuote.error ? money(currentQuote.maximumDiscount) : '…'}</small>
+          </div>}
           {hasUnsupportedAmount && <p role="alert" className="pos-field-status">
             The basket amount cannot be represented accurately. Check prices and quantities or split the sale.
           </p>}
@@ -1061,8 +1159,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
             </>}
           </div>}
           <button ref={checkoutButton} type="button" aria-keyshortcuts="F9" className="btn btn-primary pos-record-button"
-            disabled={!dashboard.canOperate || !saleAvailable || busy || scanBusy || needsReview || hasZeroValueLine ||
-              !basket.length || !Number.isFinite(total) || total <= 0 ||
+            disabled={!dashboard.canOperate || !saleAvailable || busy || scanBusy || needsReview || hasZeroValueLine || pricingBlocked ||
+              !basket.length || !Number.isFinite(total) || total < 0 ||
               basket.some(line => !fitsStock(line)) ||
               (method === 'Credit' ? !creditAvailable || !customer || !dueDate || !creditConfirmed : !cashAvailable)}
             onClick={() => { setError(''); if (method === 'Credit') void recordSale(); else void startCashPayment() }}>

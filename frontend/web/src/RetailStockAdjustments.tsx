@@ -21,6 +21,8 @@ interface Adjustment {
   status: string
   requestedAtUtc: string
   reviewRemarks: string | null
+  postedUnitCost: number | null
+  costEvidence: string | null
   postedAtUtc: string | null
 }
 
@@ -64,6 +66,8 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
   const [rejectId, setRejectId] = useState<number | null>(null)
   const [reviewRemarks, setReviewRemarks] = useState('')
   const [confirmPostId, setConfirmPostId] = useState<number | null>(null)
+  const [unitCost, setUnitCost] = useState('')
+  const [costEvidence, setCostEvidence] = useState('')
   const countedInput = useRef<HTMLInputElement>(null)
   const basePath = `/businesses/${businessId}/stock/locations/${locationId}/adjustments`
 
@@ -166,7 +170,9 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
     setError('')
     setNotice('')
     try {
-      await post(`${basePath}/${id}/post`, {})
+      await post(`${basePath}/${id}/post`, unitCost.trim()
+        ? { unitCost: Number(unitCost), costEvidence: costEvidence.trim() }
+        : {})
       setNotice('Stock adjustment posted. Balance and history updated.')
       setConfirmPostId(null)
       setReload(value => value + 1)
@@ -268,6 +274,9 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
                     </td>
                     <td>{item.reason}
                       {item.reviewRemarks && <span className="product-secondary">{item.reviewRemarks}</span>}
+                      {item.postedUnitCost != null && <span className="product-secondary">
+                        Unit cost {item.postedUnitCost} · {item.costEvidence}
+                      </span>}
                     </td>
                     <td className="text-end">{item.systemQuantity.toFixed(3)}</td>
                     <td className="text-end">{item.countedQuantity.toFixed(3)}</td>
@@ -300,15 +309,27 @@ export default function RetailStockAdjustments({ businessId, locationId, canOper
                         confirmPostId === item.id
                           ? <div>
                               <span className="product-secondary">This changes actual stock.</span>
+                              {item.difference > 0 && <div className="my-2">
+                                <label className="form-label" htmlFor="adjustment-unit-cost">Unit cost (optional)</label>
+                                <input className="form-control form-control-sm" id="adjustment-unit-cost"
+                                  type="number" min="0" step="0.0001" value={unitCost}
+                                  onChange={event => setUnitCost(event.target.value)} />
+                                <small className="text-body-secondary">Leave blank to use the current location average when known.</small>
+                                {unitCost.trim() && <>
+                                  <label className="form-label" htmlFor="adjustment-cost-evidence">Cost source</label>
+                                  <input className="form-control form-control-sm" id="adjustment-cost-evidence"
+                                    maxLength={500} value={costEvidence} onChange={event => setCostEvidence(event.target.value)} />
+                                </>}
+                              </div>}
                               <button className="btn btn-sm btn-primary me-2" type="button"
-                                disabled={busyId !== null}
+                                disabled={busyId !== null || (!!unitCost.trim() && !costEvidence.trim())}
                                 onClick={() => void postApproved(item.id)}>Confirm post</button>
                               <button className="btn btn-sm btn-outline-secondary" type="button"
                                 onClick={() => setConfirmPostId(null)}>Cancel</button>
                             </div>
                           : <button className="btn btn-sm btn-outline-primary" type="button"
                               disabled={busyId !== null}
-                              onClick={() => setConfirmPostId(item.id)}>Post stock</button>
+                              onClick={() => { setUnitCost(''); setCostEvidence(''); setConfirmPostId(item.id) }}>Post stock</button>
                       )}
                     </td>}
                   </tr>)}

@@ -2,9 +2,10 @@
 // No intercepted or mocked API calls. Never point this mutation test at a merchant host.
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
-const base = 'https://127.0.0.1:5173'
+const base = process.env.RETAIL_QA_BASE ?? 'https://127.0.0.1:5173'
 const output = new URL('../qa-acceptance/', import.meta.url)
 await mkdir(output, { recursive: true })
 const viewportWidths = [360, 768, 1366, 1920]
@@ -13,11 +14,11 @@ async function captureResponsive(page, name, ready) {
     await page.setViewportSize({ width, height: 780 })
     await ready.waitFor({ state: 'visible' })
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    await page.screenshot({ path: new URL(name + '-' + width + '.png', output).pathname, fullPage: true })
+    await page.screenshot({ path: fileURLToPath(new URL(name + '-' + width + '.png', output)), fullPage: true })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name + ' page overflow at ' + width)
   }
 }
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, executablePath: process.env.RETAIL_QA_BROWSER })
 try {
   // Only the locally generated, one-day CI certificate is untrusted.
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 360, height: 780 } })
@@ -144,7 +145,7 @@ try {
     assert.equal(summary.expectedCash, 110)
     assert.equal((await cashierContext.request.get(base + '/api' + summaryPath)).status(), 404)
     assert.equal((await cashierContext.request.get(base + '/api' + prefix + '/stock/transfers')).status(), 404)
-    await cashierPage.screenshot({ path: new URL('cashier-posted-sale.png', output).pathname, fullPage: true })
+    await cashierPage.screenshot({ path: fileURLToPath(new URL('cashier-posted-sale.png', output)), fullPage: true })
     await captureResponsive(cashierPage, 'cashier-posted-sale', cashierPage.getByRole('button', { name: 'New sale' }))
     // Close the new cashier shift using the separately authenticated Owner UI.
     await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Reports' }).click()
@@ -1012,6 +1013,45 @@ try {
     assert.equal(stockPage.items[0].inventoryValue, 15)
   }
   console.log('PASS real opening-to-transfer shortcut, partial receipt and conserved inventory value')
+
+  const pricingSettingsPath = prefix + '/billing-settings'
+  const pricingSettings = await get(pricingSettingsPath)
+  const policySave = await context.request.put(base + '/api' + pricingSettingsPath, {
+    headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token },
+    data: { cashSalesEnabled: true, creditSalesEnabled: pricingSettings.creditSalesEnabled,
+      expectedRevision: pricingSettings.revision, reason: 'Verify priced checkout against real stock',
+      allowProductPriceEditing: true, preventSellingBelowCost: true, enableDiscount: true,
+      discountType: 'GrossProfitPercentage', maximumDiscountLimit: 40 }
+  })
+  assert.equal(policySave.status(), 200)
+  await page.reload()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
+  await page.locator('#pos-location').click()
+  await page.locator('#pos-location-search-option-' + source.id).click()
+  await page.getByLabel('Search product or scan barcode').fill('SQL-PRICING')
+  await page.getByRole('button', { name: 'Add exact barcode or SKU' }).click()
+  await page.getByRole('spinbutton', { name: 'Selling price · Priced inventory' }).fill('950')
+  await page.getByText(/Available discount.*70\.00/).waitFor()
+  const discountInput = page.getByLabel('Discount amount', { exact: true })
+  await discountInput.fill('70.01')
+  await page.getByText('Enter a discount within the available limit.').waitFor()
+  const pricingCheckout = page.getByRole('button', { name: /Pay \/ Checkout/ })
+  assert.equal(await pricingCheckout.isDisabled(), true)
+  await discountInput.fill('70')
+  await captureResponsive(page, 'owner-priced-checkout', pricingCheckout)
+  await pricingCheckout.click()
+  await page.getByLabel('Cash received').fill('880')
+  const pricedPost = page.waitForResponse(r => r.url().endsWith('/cash-sales') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Save Only' }).click()
+  const pricedResponse = await pricedPost
+  assert.equal(pricedResponse.status(), 200)
+  const pricedReceipt = await pricedResponse.json()
+  assert.equal(pricedReceipt.subtotal, 950)
+  assert.equal(pricedReceipt.discountAmount, 70)
+  assert.equal(pricedReceipt.total, 880)
+  assert.equal(pricedReceipt.lines[0].originalUnitPrice, 1000)
+  assert.equal(pricedReceipt.lines[0].allocatedDiscount, 70)
+  console.log('PASS real priced checkout with gross-profit cap, edited price and posted discount')
 
   // A separately authenticated non-member must not gain access by reusing known document IDs.
   const outsiderContext = await browser.newContext({ ignoreHTTPSErrors: true })

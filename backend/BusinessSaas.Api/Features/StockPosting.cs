@@ -7,6 +7,7 @@ namespace BusinessSaas.Api.Features;
 public static class StockPosting
 {
     private const decimal MaxQuantity = 9999999999.999m;
+    internal const decimal MaxValue = 9999999999999999999999.99m;
 
     public static bool ValidBaseQuantity(decimal quantity, decimal factor)
     {
@@ -66,8 +67,7 @@ public static class StockPosting
             : incomingValue.HasValue ? RoundValue(incomingValue.Value) : null;
         decimal? valueAfter = balanceAfter == 0 ? 0m :
             oldValue.HasValue && movementValue.HasValue ? oldValue.Value + movementValue.Value : null;
-        const decimal maxValue = 9999999999999999999999.99m;
-        if (movementValue is < -maxValue or > maxValue || valueAfter is < 0 or > maxValue ||
+        if (movementValue is < -MaxValue or > MaxValue || valueAfter is < 0 or > MaxValue ||
             (change > 0 && incomingValue is < 0)) return null;
 
         if (before is null)

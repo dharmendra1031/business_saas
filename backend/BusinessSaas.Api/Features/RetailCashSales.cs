@@ -31,6 +31,8 @@ public static class RetailCashSales
         group.MapGet("/business-receipts/{receiptId:long}/pdf", BusinessReceiptPdf);
         group.MapGet("/daily-report", DailyReport);
         group.MapPost("", Post);
+        group.MapPost("/pricing-quote", QuotePricing);
+        group.MapGet("/pricing", PricingOptions);
         // Owner-only credit pilot.
         var credit = app.MapGroup("/api/businesses/{businessId:long}/credit-sales").RequireAuthorization();
         credit.MapPost("", PostCredit);
@@ -148,7 +150,8 @@ public static class RetailCashSales
         // Older single-item checkout clients read these four fields from the receipt header.
         var first = lines.First();
         return new { sale.Id, sale.BusinessId, sale.LocationId, sale.CashierId, sale.RequestKey,
-            sale.Tendered, sale.Total, sale.CurrencyCode, sale.CustomerId, sale.CustomerName,
+            sale.Tendered, sale.Total, sale.DiscountAmount, sale.PricingRevision,
+            Subtotal = sale.Total + sale.DiscountAmount, sale.CurrencyCode, sale.CustomerId, sale.CustomerName,
             sale.BusinessName, sale.LocationName, sale.TimeZoneId, sale.CreditDueDate,
             paymentMethod = sale.CreditDueDate.HasValue ? "Credit" : "Cash",
             outstanding = sale.CreditDueDate.HasValue ? sale.Total - creditPaid - (returns?.Sum(x => x.Amount) ?? 0m) : 0m,
@@ -159,6 +162,7 @@ public static class RetailCashSales
             first.ProductId, first.ProductName, first.UnitPrice, first.Quantity,
             Lines = lines.Select(line => new { line.Id, line.SaleId, line.ProductId,
                 line.ProductName, line.ProductSku, line.UnitCode, line.Quantity, line.UnitPrice,
+                line.OriginalUnitPrice, line.AllocatedDiscount,
                 line.SelectedUnitId, line.ConversionFactor, line.BaseUnitCode,
                 BaseQuantity = line.Quantity * (line.ConversionFactor ?? 1m),
                 LineTotal = OriginalAmount(line),
@@ -315,10 +319,12 @@ public static class RetailCashSales
         return Results.Ok(new { receiptId, sale.CurrencyCode, total, lines = estimates, canPost = ReturnEnabled(config, credit) });
     }
 
-    public sealed record ExchangeEstimateRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements);
+    public sealed record ExchangeEstimateRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements,
+        int? PricingRevision = null, decimal DiscountAmount = 0m);
 
     public sealed record ExchangePostRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements,
-        string RequestKey, string Reason, decimal ExpectedSettlement, bool SettlementConfirmed);
+        string RequestKey, string Reason, decimal ExpectedSettlement, bool SettlementConfirmed,
+        int? PricingRevision = null, decimal DiscountAmount = 0m);
 
     private static Task<IResult> EstimateExchange(long businessId, long receiptId,
         ExchangeEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
@@ -327,7 +333,7 @@ public static class RetailCashSales
     private static Task<IResult> PostExchange(long businessId, long receiptId,
         ExchangePostRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
         Exchange(businessId, receiptId, new ExchangeEstimateRequest(request.LocationId, request.Returns,
-            request.Replacements), user, db, config, request);
+            request.Replacements, request.PricingRevision, request.DiscountAmount), user, db, config, request);
 
     private static object ExchangeReceipt(RetailCashReturn record, RetailCashSale replacement) => new
     {
@@ -406,9 +412,9 @@ public static class RetailCashSales
                         !ReturnLinesMatchSale(original, prior.Lines) ||
                         !prior.Lines.Select(x => new ReturnItem(x.SaleLineId, x.Quantity, x.Restock))
                             .OrderBy(x => x.LineId).SequenceEqual(returns.OrderBy(x => x.LineId)) ||
-                        !saved.Lines.OrderBy(x => x.ProductId)
-                            .Select(x => new Item(x.ProductId, x.Quantity, x.UnitPrice, x.SelectedUnitId, x.ConversionFactor))
-                            .SequenceEqual(replacements.OrderBy(x => x.ProductId).Select(x => x with { ExpectedBaseUnitCode = null })) ||
+                        saved.DiscountAmount != request.DiscountAmount ||
+                        (request.PricingRevision.HasValue && saved.PricingRevision != request.PricingRevision) ||
+                        !RecordedItems(saved).SequenceEqual(RequestedItems(replacements)) ||
                         replacements.Any(item => item.ExpectedBaseUnitCode is not null &&
                             !saved.Lines.Any(line => line.ProductId == item.ProductId &&
                                 (line.BaseUnitCode ?? line.UnitCode) == item.ExpectedBaseUnitCode)))
@@ -477,6 +483,20 @@ public static class RetailCashSales
                     stock.GetValueOrDefault(line.ProductId) + restocks.GetValueOrDefault(line.ProductId))
                     return Results.Conflict(new { message = "Insufficient replacement stock.", line.ProductId });
 
+            var returnCosts = await OriginalStockCosts(db, businessId, request.LocationId, "CashSaleLine", record.Lines);
+            var restockValues = new Dictionary<long, (decimal Quantity, decimal? Value)>();
+            foreach (var line in record.Lines.Where(x => x.Restock))
+            {
+                var originalLine = originals[line.SaleLineId];
+                var current = restockValues.GetValueOrDefault(originalLine.ProductId, (0m, 0m));
+                restockValues[originalLine.ProductId] = (
+                    current.Item1 + line.Quantity * (originalLine.ConversionFactor ?? 1m),
+                    current.Item2 + AllocateRestockCost(originalLine, earlier, line.Quantity, returnCosts));
+            }
+            var (pricingError, maximumDiscount) = await ApplyPricing(db, shop, request.LocationId, replacement, replacements,
+                posting is null ? request.PricingRevision ?? shop.BillingSettingsRevision : request.PricingRevision,
+                request.DiscountAmount, restockValues);
+            if (pricingError is not null) return pricingError;
             var difference = replacement.Total - returnTotal;
             if (posting is not null)
             {
@@ -520,7 +540,8 @@ public static class RetailCashSales
                 {
                     var originalLine = originals[line.SaleLineId];
                     if (await StockPosting.ApplyAsync(db, businessId, request.LocationId, originalLine.ProductId,
-                        line.Quantity * (originalLine.ConversionFactor ?? 1m), "CashReturnLine", line.Id, actor, reason: reason) is null)
+                        line.Quantity * (originalLine.ConversionFactor ?? 1m), "CashReturnLine", line.Id, actor,
+                        reason: reason, incomingValue: AllocateRestockCost(originalLine, earlier, line.Quantity, returnCosts)) is null)
                         return Results.Conflict(new { message = "Stock restoration failed; exchange was not posted." });
                 }
                 foreach (var line in replacement.Lines.OrderBy(x => x.ProductId))
@@ -539,6 +560,7 @@ public static class RetailCashSales
             await tx.CommitAsync();
             return Results.Ok(new { receiptId, original.CurrencyCode, ReturnTotal = returnTotal,
                 ReplacementTotal = replacement.Total, Difference = difference,
+                replacement.PricingRevision, replacement.DiscountAmount, MaximumDiscount = maximumDiscount,
                 Settlement = difference > 0 ? "Collect" : difference < 0 ? "Refund" : "Even",
                 ReturnLines = returnLines,
                 ReplacementLines = replacement.Lines.Select(x => new { x.ProductId, x.ProductName,
@@ -675,6 +697,28 @@ public static class RetailCashSales
     private static decimal OriginalAmount(RetailCashSaleLine line) => line.LineTotal ??
         decimal.Round(line.Quantity * line.UnitPrice, 2, MidpointRounding.AwayFromZero);
 
+    private static async Task<Dictionary<long, decimal>> OriginalStockCosts(AppDbContext db,
+        long businessId, long locationId, string sourceType, IEnumerable<RetailCashReturnLine> lines)
+    {
+        var lineIds = lines.Where(x => x.Restock).Select(x => x.SaleLineId).ToArray();
+        if (lineIds.Length == 0) return new();
+
+        return await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.SourceType == sourceType &&
+                x.SourceId.HasValue && lineIds.Contains(x.SourceId.Value) && x.MovementValue.HasValue)
+            .ToDictionaryAsync(x => x.SourceId!.Value, x => -x.MovementValue!.Value);
+    }
+
+    private static decimal? AllocateRestockCost(RetailCashSaleLine line,
+        IReadOnlyList<RetailCashReturnLine> earlier, decimal quantity, IReadOnlyDictionary<long, decimal> costs)
+    {
+        if (!costs.TryGetValue(line.Id, out var originalCost)) return null;
+
+        var restocked = earlier.Where(x => x.SaleLineId == line.Id && x.Restock).Sum(x => x.Quantity);
+        return StockPosting.Allocate(originalCost, line.Quantity, restocked + quantity) -
+            StockPosting.Allocate(originalCost, line.Quantity, restocked);
+    }
+
     // Shared cumulative allocation keeps estimate and posting consistent.
     private static decimal? AllocateReturn(RetailCashSaleLine line,
         IReadOnlyList<RetailCashReturnLine> earlier, decimal quantity)
@@ -779,11 +823,15 @@ public static class RetailCashSales
             }
             db.RetailCashReturns.Add(record);
             await db.SaveChangesAsync();
+            var returnCosts = await OriginalStockCosts(db, businessId, sale.LocationId,
+                credit ? "CreditSaleLine" : "CashSaleLine", record.Lines);
             foreach (var line in record.Lines.Where(x => x.Restock).OrderBy(x => original[x.SaleLineId].ProductId))
             {
-                if (await StockPosting.ApplyAsync(db, businessId, sale.LocationId, original[line.SaleLineId].ProductId,
-                    line.Quantity * (original[line.SaleLineId].ConversionFactor ?? 1m),
-                    credit ? "CreditReturnLine" : "CashReturnLine", line.Id, actor, reason: reason) is null)
+                var originalLine = original[line.SaleLineId];
+                if (await StockPosting.ApplyAsync(db, businessId, sale.LocationId, originalLine.ProductId,
+                    line.Quantity * (originalLine.ConversionFactor ?? 1m),
+                    credit ? "CreditReturnLine" : "CashReturnLine", line.Id, actor, reason: reason,
+                    incomingValue: AllocateRestockCost(originalLine, earlier, line.Quantity, returnCosts)) is null)
                     return Results.Conflict(new { message = "Stock restoration failed; return was not posted." });
             }
             await tx.CommitAsync();
@@ -1061,16 +1109,152 @@ public static class RetailCashSales
     }
 
     public sealed record CashRequest(long LocationId, decimal Tendered, string RequestKey,
-        List<Item>? Lines = null, long ProductId = 0, decimal Quantity = 0, decimal ExpectedUnitPrice = 0, long? CustomerId = null);
+        List<Item>? Lines = null, long ProductId = 0, decimal Quantity = 0, decimal ExpectedUnitPrice = 0,
+        long? CustomerId = null, int? PricingRevision = null, decimal DiscountAmount = 0m);
 
     public sealed record Item(long ProductId, decimal Quantity, decimal ExpectedUnitPrice,
-        long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null);
+        long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null,
+        decimal? EditedUnitPrice = null);
 
     private static decimal SaleUnitPrice(decimal basePrice, decimal factor, decimal? overridePrice = null) =>
         overridePrice ?? decimal.Round(basePrice * factor, 2, MidpointRounding.AwayFromZero);
 
+    private static IEnumerable<Item> RequestedItems(IEnumerable<Item> items) => items.OrderBy(x => x.ProductId)
+        .Select(x => x with { ExpectedBaseUnitCode = null,
+            EditedUnitPrice = x.EditedUnitPrice == x.ExpectedUnitPrice ? null : x.EditedUnitPrice });
+
+    private static IEnumerable<Item> RecordedItems(RetailCashSale sale) => sale.Lines.OrderBy(x => x.ProductId)
+        .Select(x => new Item(x.ProductId, x.Quantity, x.OriginalUnitPrice ?? x.UnitPrice,
+            x.SelectedUnitId, x.ConversionFactor, EditedUnitPrice: x.OriginalUnitPrice == x.UnitPrice ||
+                !x.OriginalUnitPrice.HasValue ? null : x.UnitPrice));
+
+    public sealed record PricingQuoteRequest(long LocationId, List<Item>? Lines, int? PricingRevision = null,
+        decimal DiscountAmount = 0m);
+
+    private static async Task<IResult> PricingOptions(long businessId, long locationId,
+        ClaimsPrincipal user, AppDbContext db)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await Shop(db, businessId, actor, locationId) is not { } shop) return Results.NotFound();
+        return Results.Ok(new { PricingRevision = shop.BillingSettingsRevision, shop.AllowProductPriceEditing,
+            shop.EnableDiscount, RequiresQuote = shop.PreventSellingBelowCost || shop.EnableDiscount });
+    }
+
+    private static async Task<IResult> QuotePricing(long businessId, PricingQuoteRequest request,
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await Shop(db, businessId, actor, request.LocationId) is not { } shop) return Results.NotFound();
+        if (request.Lines is null || !ValidSaleItems(request.Lines))
+            return Results.BadRequest(new { message = "Enter a valid basket." });
+        var sale = new RetailCashSale();
+        var invalid = await BuildSaleLines(db, businessId, request.Lines, sale, config);
+        if (invalid is not null) return invalid;
+        var (error, maximum) = await ApplyPricing(db, shop, request.LocationId, sale, request.Lines,
+            request.PricingRevision ?? shop.BillingSettingsRevision, request.DiscountAmount);
+        return error ?? Results.Ok(new { sale.PricingRevision, shop.AllowProductPriceEditing, shop.EnableDiscount,
+            MaximumDiscount = maximum, Subtotal = sale.Total + sale.DiscountAmount, sale.DiscountAmount, sale.Total,
+            Lines = sale.Lines.Select(x => new { x.ProductId, x.UnitPrice, x.OriginalUnitPrice, x.AllocatedDiscount, x.LineTotal }) });
+    }
+
+    internal static async Task<(IResult? Error, decimal MaximumDiscount)> ApplyPricing(AppDbContext db,
+        Business shop, long locationId, RetailCashSale sale, List<Item> items, int? revision, decimal discount,
+        IReadOnlyDictionary<long, (decimal Quantity, decimal? Value)>? restocks = null)
+    {
+        const decimal maxAmount = 9999999999999999.99m;
+        if ((revision.HasValue || shop.AllowProductPriceEditing || shop.EnableDiscount || shop.PreventSellingBelowCost) &&
+            revision != shop.BillingSettingsRevision)
+            return (Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
+                message = "Billing settings changed. Refresh pricing before posting." }), 0m);
+        if (discount < 0 || discount > maxAmount || decimal.Round(discount, 2) != discount ||
+            (!shop.EnableDiscount && discount != 0))
+            return (Results.BadRequest(new { message = "Enter an allowed discount amount." }), 0m);
+
+        var originalTotal = sale.Total;
+        var needsCost = shop.PreventSellingBelowCost || (shop.EnableDiscount && shop.DiscountType == "GrossProfitPercentage");
+        var ids = items.Select(x => x.ProductId).ToArray();
+        var balances = needsCost ? await db.RetailStockBalances.AsNoTracking().Where(x =>
+            x.BusinessId == shop.Id && x.LocationId == locationId && ids.Contains(x.ProductId))
+            .ToDictionaryAsync(x => x.ProductId) : null;
+        var lines = sale.Lines.OrderBy(x => x.ProductId).ToArray();
+        var requested = items.ToDictionary(x => x.ProductId);
+        var capacities = new decimal[lines.Length];
+        decimal costTotal = 0, markdown = 0, editedTotal = 0;
+        for (var index = 0; index < lines.Length; index++)
+        {
+            var line = lines[index];
+            var edited = requested[line.ProductId].EditedUnitPrice ?? line.UnitPrice;
+            if (edited < 0 || edited > maxAmount || decimal.Round(edited, 2) != edited ||
+                (!shop.AllowProductPriceEditing && edited != line.UnitPrice))
+                return (Results.BadRequest(new { code = "PRICE_EDIT_REJECTED", line.ProductId,
+                    message = "The edited product price is invalid or price editing is disabled." }), 0m);
+            var editedAmount = StockPosting.RoundValue(edited * line.Quantity);
+            if (editedAmount > maxAmount - editedTotal)
+                return (Results.BadRequest(new { message = "Invoice exceeds the supported amount." }), 0m);
+            decimal cost = 0;
+            if (balances is not null)
+            {
+                var balance = balances.GetValueOrDefault(line.ProductId);
+                var quantity = balance?.Quantity ?? 0m;
+                var value = quantity == 0 ? 0m : balance?.InventoryValue;
+                if (restocks is not null && restocks.TryGetValue(line.ProductId, out var restock))
+                {
+                    quantity += restock.Quantity;
+                    value += restock.Value;
+                }
+                var sold = line.Quantity * (line.ConversionFactor ?? 1m);
+                if (sold > quantity)
+                    return (Results.Conflict(new { code = "CASH_SALE_BASKET_CHANGED", line.ProductId,
+                        message = "There is insufficient stock at this location." }), 0m);
+                if (!value.HasValue)
+                    return (Results.Conflict(new { code = "INVENTORY_COST_UNKNOWN", line.ProductId,
+                        message = "Inventory cost is unknown at this location. Ask the owner to reconcile stock valuation before posting." }), 0m);
+                cost = StockPosting.Allocate(value.Value, quantity, sold);
+            }
+            if (shop.PreventSellingBelowCost && editedAmount < cost)
+                return (Results.Conflict(new { code = "BELOW_COST", line.ProductId,
+                    message = "The price does not meet the store's pricing policy." }), 0m);
+            costTotal += cost;
+            markdown += Math.Max(0m, line.LineTotal!.Value - editedAmount);
+            editedTotal += editedAmount;
+            capacities[index] = shop.PreventSellingBelowCost ? editedAmount - cost : editedAmount;
+            line.OriginalUnitPrice = line.UnitPrice;
+            line.UnitPrice = edited;
+            line.LineTotal = editedAmount;
+        }
+
+        var budget = !shop.EnableDiscount ? 0m : shop.DiscountType switch
+        {
+            "FixedAmount" => shop.MaximumDiscountLimit,
+            "TotalBillPercentage" => decimal.Floor(originalTotal * shop.MaximumDiscountLimit) / 100m,
+            "GrossProfitPercentage" => decimal.Floor(Math.Max(0m, originalTotal - costTotal) * shop.MaximumDiscountLimit) / 100m,
+            _ => 0m
+        };
+        var capacity = capacities.Sum();
+        var maximum = Math.Min(capacity, Math.Max(0m, budget - markdown));
+        if ((shop.EnableDiscount && markdown > budget) || discount > maximum)
+            return (Results.BadRequest(new { code = "DISCOUNT_LIMIT", maximumDiscount = maximum,
+                message = "The price reductions and discount exceed the store's discount limit." }), maximum);
+
+        decimal cumulativeCapacity = 0, allocated = 0;
+        for (var index = 0; index < lines.Length; index++)
+        {
+            cumulativeCapacity += capacities[index];
+            var cumulativeDiscount = discount == 0 ? 0 : StockPosting.Allocate(discount, capacity, cumulativeCapacity);
+            lines[index].AllocatedDiscount = cumulativeDiscount - allocated;
+            lines[index].LineTotal -= lines[index].AllocatedDiscount;
+            allocated = cumulativeDiscount;
+        }
+        sale.DiscountAmount = discount;
+        sale.Total = editedTotal - discount;
+        sale.PricingRevision = shop.BillingSettingsRevision;
+        sale.PricingPolicy = FormattableString.Invariant(
+            $"edit={shop.AllowProductPriceEditing};protect={shop.PreventSellingBelowCost};discount={shop.EnableDiscount};{shop.DiscountType}={shop.MaximumDiscountLimit}");
+        return (null, maximum);
+    }
+
     public sealed record CreditRequest(long LocationId, long CustomerId, string RequestKey,
-        DateOnly DueDate, List<Item>? Lines);
+        DateOnly DueDate, List<Item>? Lines, int? PricingRevision = null, decimal DiscountAmount = 0m);
 
     private static Task<IResult> Post(long businessId, CashRequest request,
         ClaimsPrincipal user, AppDbContext db, HttpContext context, IConfiguration config) =>
@@ -1079,7 +1263,8 @@ public static class RetailCashSales
     private static Task<IResult> PostCredit(long businessId, CreditRequest request,
         ClaimsPrincipal user, AppDbContext db, HttpContext context, IConfiguration config) =>
         PostSale(businessId, new CashRequest(request.LocationId, 0m, request.RequestKey,
-            request.Lines, CustomerId: request.CustomerId), request.DueDate, user, db, context, config);
+            request.Lines, CustomerId: request.CustomerId, PricingRevision: request.PricingRevision,
+            DiscountAmount: request.DiscountAmount), request.DueDate, user, db, context, config);
 
     internal static bool ValidSaleItems(List<Item> items) =>
         !(items.Count is < 1 or > 100 || items.Any(x => x is null || x.ProductId <= 0 || x.Quantity is < 0.001m or > 1000000m ||
@@ -1166,7 +1351,7 @@ public static class RetailCashSales
             return Results.NotFound();
         var items = request.Lines ?? [new Item(request.ProductId, request.Quantity, request.ExpectedUnitPrice)];
         if (request.CustomerId is <= 0 || (isCredit && request.CustomerId is null) || !ValidSaleItems(items) || string.IsNullOrWhiteSpace(request.RequestKey) || request.RequestKey.Length is < 12 or > 80 ||
-            (!isCredit && request.Tendered <= 0) || request.Tendered > 9999999999999999.99m ||
+            request.Tendered < 0 || request.Tendered > 9999999999999999.99m ||
             decimal.Round(request.Tendered, 2) != request.Tendered)
             return Results.BadRequest(new { message = "Check the quantity and cash received." });
 
@@ -1181,13 +1366,12 @@ public static class RetailCashSales
             {
                 if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == previous.Id))
                     return Results.Conflict(new { message = "This receipt key belongs to an exchange." });
-                var recorded = previous.Lines.OrderBy(x => x.ProductId)
-                    .Select(x => new Item(x.ProductId, x.Quantity, x.UnitPrice, x.SelectedUnitId, x.ConversionFactor));
                 if (previous.LocationId != request.LocationId || previous.Tendered != request.Tendered ||
                     previous.CreditDueDate != dueDate ||
                     previous.CustomerId != request.CustomerId ||
-                    !recorded.SequenceEqual(items.OrderBy(x => x.ProductId)
-                        .Select(x => x with { ExpectedBaseUnitCode = null })) ||
+                    previous.DiscountAmount != request.DiscountAmount ||
+                    (request.PricingRevision.HasValue && previous.PricingRevision != request.PricingRevision) ||
+                    !RecordedItems(previous).SequenceEqual(RequestedItems(items)) ||
                     items.Any(item => item.ExpectedBaseUnitCode is not null &&
                         !previous.Lines.Any(line => line.ProductId == item.ProductId &&
                             (line.BaseUnitCode ?? line.UnitCode) == item.ExpectedBaseUnitCode)))
@@ -1234,6 +1418,9 @@ public static class RetailCashSales
             };
             var invalidBasket = await BuildSaleLines(db, businessId, items, sale, config);
             if (invalidBasket is not null) return invalidBasket;
+            var (pricingError, _) = await ApplyPricing(db, shop, request.LocationId, sale, items,
+                request.PricingRevision, request.DiscountAmount);
+            if (pricingError is not null) return pricingError;
             if (isCredit)
             {
                 // Conservative isolated pilot: fully unpaid, positive explicit limit,

@@ -38,6 +38,8 @@
         <Field Name="ReturnNumber"><DataField>ReturnNumber</DataField><rd:TypeName>System.String</rd:TypeName></Field>
         <Field Name="ReturnValue"><DataField>ReturnValue</DataField><rd:TypeName>System.Decimal</rd:TypeName></Field>
         <Field Name="NetSettlement"><DataField>NetSettlement</DataField><rd:TypeName>System.Decimal</rd:TypeName></Field>
+        <Field Name="SubtotalAmount"><DataField>SubtotalAmount</DataField><rd:TypeName>System.Decimal</rd:TypeName></Field>
+        <Field Name="DiscountAmount"><DataField>DiscountAmount</DataField><rd:TypeName>System.Decimal</rd:TypeName></Field>
       </Fields>
     </DataSet>
     <DataSet Name="InvoiceLines">
@@ -194,6 +196,24 @@
             <TablixCell><CellContents><Textbox Name="RateValue"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>=Format(Fields!UnitPrice.Value, &quot;0.00&quot;)</Value><Style><FontFamily>Arial</FontFamily><FontSize>9.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Right</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>RateValue</rd:DefaultName><Style><BottomBorder><Style>Solid</Style><Color>#000000</Color></BottomBorder><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox></CellContents></TablixCell>
             <TablixCell><CellContents><Textbox Name="AmountValue"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>=First(Fields!CurrencyCode.Value, &quot;InvoiceHeader&quot;) &amp; &quot; &quot; &amp; Format(Fields!LineTotal.Value, &quot;0.00&quot;)</Value><Style><FontFamily>Arial</FontFamily><FontSize>9.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Right</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>AmountValue</rd:DefaultName><Style><BottomBorder><Style>Solid</Style><Color>#000000</Color></BottomBorder><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox></CellContents></TablixCell>
           </TablixCells></TablixRow>
+          <TablixRow><Height>0.18in</Height><TablixCells>
+            <TablixCell><CellContents><Textbox Name="SubtotalLabel"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>Subtotal</Value><Style><FontFamily>Arial</FontFamily><FontSize>8.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Left</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>SubtotalLabel</rd:DefaultName><Style><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox><ColSpan>6</ColSpan></CellContents></TablixCell>
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell><CellContents><Textbox Name="SubtotalValue"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>=First(Fields!CurrencyCode.Value, &quot;InvoiceHeader&quot;) &amp; &quot; &quot; &amp; Format(First(Fields!SubtotalAmount.Value, &quot;InvoiceHeader&quot;), &quot;0.00&quot;)</Value><Style><FontFamily>Arial</FontFamily><FontSize>8.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Right</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>SubtotalValue</rd:DefaultName><Style><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox></CellContents></TablixCell>
+          </TablixCells></TablixRow>
+          <TablixRow><Height>0.18in</Height><TablixCells>
+            <TablixCell><CellContents><Textbox Name="DiscountLabel"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>Discount</Value><Style><FontFamily>Arial</FontFamily><FontSize>8.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Left</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>DiscountLabel</rd:DefaultName><Style><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox><ColSpan>6</ColSpan></CellContents></TablixCell>
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell />
+            <TablixCell><CellContents><Textbox Name="DiscountValue"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>=First(Fields!CurrencyCode.Value, &quot;InvoiceHeader&quot;) &amp; &quot; &quot; &amp; Format(First(Fields!DiscountAmount.Value, &quot;InvoiceHeader&quot;), &quot;0.00&quot;)</Value><Style><FontFamily>Arial</FontFamily><FontSize>8.5pt</FontSize><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Right</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>DiscountValue</rd:DefaultName><Style><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox></CellContents></TablixCell>
+          </TablixCells></TablixRow>
           <TablixRow><Height>0.38in</Height><TablixCells>
             <TablixCell><CellContents><Textbox Name="TotalLabel"><CanGrow>true</CanGrow><KeepTogether>true</KeepTogether><Paragraphs><Paragraph><TextRuns><TextRun><Value>=IIf(First(Fields!PaymentMethod.Value, &quot;InvoiceHeader&quot;) = &quot;Exchange&quot;, &quot;REPLACEMENT TOTAL&quot;, &quot;TOTAL PAYABLE&quot;)</Value><Style><FontFamily>Arial</FontFamily><FontSize>13pt</FontSize><FontWeight>Bold</FontWeight><Color>#000000</Color></Style></TextRun></TextRuns><Style><TextAlign>Left</TextAlign></Style></Paragraph></Paragraphs><rd:DefaultName>TotalLabel</rd:DefaultName><Style><PaddingLeft>2pt</PaddingLeft><PaddingRight>2pt</PaddingRight><PaddingTop>1pt</PaddingTop><PaddingBottom>1pt</PaddingBottom></Style></Textbox><ColSpan>6</ColSpan></CellContents></TablixCell>
             <TablixCell />
@@ -267,6 +287,8 @@
 <TablixMember><Visibility><Hidden>=Not(Parameters!ShowCustomerAddress.Value) Or Len(First(Fields!CustomerAddress.Value, &quot;InvoiceHeader&quot;)) = 0</Hidden></Visibility><KeepWithGroup>After</KeepWithGroup><RepeatOnNewPage>true</RepeatOnNewPage></TablixMember>
 <TablixMember><KeepWithGroup>After</KeepWithGroup><RepeatOnNewPage>true</RepeatOnNewPage></TablixMember>
 <TablixMember><Group Name="ReceiptLineDetailGroup" /></TablixMember>
+<TablixMember><Visibility><Hidden>=First(Fields!DiscountAmount.Value, &quot;InvoiceHeader&quot;) = 0</Hidden></Visibility><KeepWithGroup>Before</KeepWithGroup></TablixMember>
+<TablixMember><Visibility><Hidden>=First(Fields!DiscountAmount.Value, &quot;InvoiceHeader&quot;) = 0</Hidden></Visibility><KeepWithGroup>Before</KeepWithGroup></TablixMember>
 <TablixMember><KeepWithGroup>Before</KeepWithGroup></TablixMember>
 <TablixMember><Visibility><Hidden>=Not(First(Fields!PaymentMethod.Value, &quot;InvoiceHeader&quot;) = &quot;Exchange&quot;)</Hidden></Visibility><KeepWithGroup>Before</KeepWithGroup></TablixMember>
 <TablixMember><Visibility><Hidden>=Not(First(Fields!PaymentMethod.Value, &quot;InvoiceHeader&quot;) = &quot;Exchange&quot;)</Hidden></Visibility><KeepWithGroup>Before</KeepWithGroup></TablixMember>

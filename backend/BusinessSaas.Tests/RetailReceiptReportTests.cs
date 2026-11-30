@@ -33,7 +33,7 @@ public sealed class RetailReceiptReportTests
         Assert.Equal(2, sets.Count);
         Assert.Equal(new[] { "BusinessName", "ReceiptNumber", "DateText", "TimeText",
             "CurrencyCode", "PaymentMethod", "TotalAmount", "CashReceived",
-            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement" }, sets["InvoiceHeader"]);
+            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount" }, sets["InvoiceHeader"]);
         Assert.Equal(new[] { "LineNumber", "ProductName", "Quantity", "UnitPrice",
             "LineTotal", "ProductSku", "UnitCode" }, sets["InvoiceLines"]);
         Assert.Equal("InvoiceLines", Assert.Single(r.Descendants(rdl + "Tablix"))
@@ -99,7 +99,7 @@ public sealed class RetailReceiptReportTests
                 .Descendants(xs + "element").Select(f => (string)f.Attribute("name")!).ToArray());
         Assert.Equal(new[] { "BusinessName", "ReceiptNumber", "DateText", "TimeText",
             "CurrencyCode", "PaymentMethod", "TotalAmount", "CashReceived",
-            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement" }, fields["InvoiceHeader"]);
+            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount" }, fields["InvoiceHeader"]);
         Assert.Equal(new[] { "LineNumber", "ProductName", "Quantity", "UnitPrice",
             "LineTotal", "ProductSku", "UnitCode" }, fields["InvoiceLines"]);
     }
@@ -222,6 +222,33 @@ public sealed class RetailReceiptReportTests
             var folder = Path.Combine(output, "credit");
             Directory.CreateDirectory(folder);
             File.WriteAllBytes(Path.Combine(folder, paper + "-credit.pdf"), pdf);
+        }
+    }
+
+    [Theory]
+    [InlineData("A4")]
+    [InlineData("Thermal80")]
+    [Trait("Renderer", "Windows")]
+    public void Discounted_invoice_renders_posted_subtotal_discount_and_net_payable(string paper)
+    {
+        var business = new Business { Id = 42, Name = "Demo Retail Store" };
+        var sale = new RetailCashSale { Id = 80, BusinessId = 42, CurrencyCode = "INR",
+            Total = 880m, DiscountAmount = 120m, Tendered = 900m, PostedAtUtc = DateTime.UtcNow,
+            Lines = [new RetailCashSaleLine { ProductName = "Packed Water", Quantity = 2m,
+                UnitPrice = 500m, LineTotal = 880m }] };
+        var data = RetailReceiptReportData.FromCashSale(sale, business, TimeZoneInfo.Utc);
+        Assert.Equal(1000m, data.Header.SubtotalAmount);
+        Assert.Equal(120m, data.Header.DiscountAmount);
+        Assert.Equal(880m, data.Header.TotalAmount);
+        Assert.Equal(20m, data.Header.ChangeAmount);
+        if (!OperatingSystem.IsWindows()) return;
+        var pdf = RetailReceiptRenderer.Render(data, paper);
+        Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
+        var output = Environment.GetEnvironmentVariable("RDLC_TEST_OUTPUT");
+        if (!string.IsNullOrWhiteSpace(output))
+        {
+            Directory.CreateDirectory(output);
+            File.WriteAllBytes(Path.Combine(output, paper + "-discount.pdf"), pdf);
         }
     }
 

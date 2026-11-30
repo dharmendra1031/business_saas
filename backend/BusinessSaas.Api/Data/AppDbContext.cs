@@ -98,6 +98,11 @@ public sealed class Business
     public bool CashSalesEnabled { get; set; } = true;
     public bool CreditSalesEnabled { get; set; }
     public int BillingSettingsRevision { get; set; }
+    public bool AllowProductPriceEditing { get; set; }
+    public bool PreventSellingBelowCost { get; set; }
+    public bool EnableDiscount { get; set; }
+    public string DiscountType { get; set; } = "FixedAmount";
+    public decimal MaximumDiscountLimit { get; set; }
     // Retail receipt layout: presentation only. Monetary/legal fields cannot be suppressed.
     public string? ReceiptLegalName { get; set; }
     public bool ReceiptShowLegalName { get; set; } = true;
@@ -383,6 +388,8 @@ public sealed class RetailStockAdjustment
     public string Reason { get; set; } = "";
     public string? Remarks { get; set; }
     public string? ReviewRemarks { get; set; }
+    public decimal? PostedUnitCost { get; set; }
+    public string? CostEvidence { get; set; }
     public string Status { get; set; } = "Pending Approval";
     public DateTime RequestedAtUtc { get; set; } = DateTime.UtcNow;
     public DateTime? ReviewedAtUtc { get; set; }
@@ -466,6 +473,8 @@ public sealed class RetailSupplierDocument
 
 public sealed class RetailHeldBill
 {
+    public int? PricingRevision { get; set; }
+    public decimal DiscountAmount { get; set; }
     public long Id { get; set; }
     public long BusinessId { get; set; }
     public long LocationId { get; set; }
@@ -646,6 +655,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<Business>(entity =>
         {
+            entity.Property(x => x.DiscountType).HasMaxLength(24).HasDefaultValue("FixedAmount");
+            entity.Property(x => x.MaximumDiscountLimit).HasPrecision(18, 2);
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
             entity.Property(x => x.CreationKey).HasMaxLength(80).IsRequired();
             entity.Property(x => x.CountryCode).HasMaxLength(2).IsRequired();
@@ -1045,6 +1056,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailHeldBill>(entity =>
         {
+            entity.Property(x => x.DiscountAmount).HasPrecision(18, 2);
             entity.Property(x => x.RequestKey).HasMaxLength(80).IsRequired();
             entity.Property(x => x.ResolutionKey).HasMaxLength(80);
             entity.Property(x => x.Status).HasMaxLength(12).IsRequired();
@@ -1060,6 +1072,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         });
         builder.Entity<RetailCashSale>(entity =>
         {
+            entity.Property(x => x.DiscountAmount).HasPrecision(18, 2);
+            entity.Property(x => x.PricingPolicy).HasMaxLength(160);
             entity.HasOne<RetailCashRegisterSession>().WithMany().HasForeignKey(x => x.RegisterSessionId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.MerchantLegalName).HasMaxLength(150);
@@ -1092,6 +1106,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.BaseUnitCode).HasMaxLength(12);
             entity.Property(x => x.ConversionFactor).HasPrecision(18, 3);
             entity.Property(x => x.LineTotal).HasPrecision(18, 2);
+            entity.Property(x => x.OriginalUnitPrice).HasPrecision(18, 2);
+            entity.Property(x => x.AllocatedDiscount).HasPrecision(18, 2);
             // SQL Server stores decimals numerically. SQLite test storage uses TEXT affinity,
             // where comparing decimal text to numeric literals would reject valid sales.
             // The API validates three-decimal quantities on both providers.
@@ -1255,6 +1271,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         });
         builder.Entity<RetailStockAdjustment>(entity =>
         {
+            entity.Property(x => x.PostedUnitCost).HasPrecision(18, 4);
+            entity.Property(x => x.CostEvidence).HasMaxLength(500);
             entity.Property(x => x.SystemQuantity).HasPrecision(18, 3);
             entity.Property(x => x.CountedQuantity).HasPrecision(18, 3);
             entity.Property(x => x.Reason).HasMaxLength(80).IsRequired();

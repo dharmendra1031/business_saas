@@ -19,6 +19,7 @@ public static class RetailAdjustmentEndpoints
         {
             var denied = await RetailStockEndpoints.CheckLocation(db, user, businessId, locationId, false, cancellationToken);
             if (denied is not null) return denied;
+            var showCost = await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user, cancellationToken) is not null;
 
             var currentPage = page ?? 1;
             if (currentPage is < 1 or > 100000)
@@ -48,7 +49,9 @@ public static class RetailAdjustmentEndpoints
                             adjustment.ReviewedAtUtc,
                             adjustment.ReviewRemarks,
                             adjustment.PostedByUserId,
-                            adjustment.PostedAtUtc
+                            adjustment.PostedAtUtc,
+                            PostedUnitCost = showCost ? adjustment.PostedUnitCost : null,
+                            CostEvidence = showCost ? adjustment.CostEvidence : null
                         };
 
             var total = await query.CountAsync(cancellationToken);
@@ -137,7 +140,7 @@ public static class RetailAdjustmentEndpoints
         });
 
         group.MapPost("/{adjustmentId:long}/post", async (long businessId, long locationId,
-            long adjustmentId, ClaimsPrincipal user, AppDbContext db) =>
+            long adjustmentId, PostAdjustment? request, ClaimsPrincipal user, AppDbContext db) =>
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true,
                 locationId: locationId, ownerOnly: true);
@@ -160,10 +163,31 @@ public static class RetailAdjustmentEndpoints
                     return Results.Conflict(new { message = "This product is no longer active." });
 
                 var postedAt = DateTime.UtcNow;
+                var change = adjustment.CountedQuantity - adjustment.SystemQuantity;
+                var unitCost = request?.UnitCost;
+                var evidence = request?.CostEvidence?.Trim();
+                if (unitCost.HasValue && (change <= 0 || unitCost is < 0 or > 99999999999999.9999m ||
+                    decimal.Round(unitCost.Value, 4) != unitCost || evidence?.Length is not (>= 1 and <= 500)))
+                    return Results.BadRequest(new { message = "Enter a valid cost and its source for a positive adjustment." });
+                if (!unitCost.HasValue && !string.IsNullOrEmpty(evidence))
+                    return Results.BadRequest(new { message = "Enter the unit cost supported by the cost source." });
+
+                decimal? incomingValue = unitCost * change;
+                if (change > 0 && !unitCost.HasValue && adjustment.SystemQuantity > 0)
+                {
+                    var currentValue = await db.RetailStockBalances.AsNoTracking().Where(x =>
+                        x.BusinessId == businessId && x.LocationId == locationId &&
+                        x.ProductId == adjustment.ProductId && x.Quantity == adjustment.SystemQuantity)
+                        .Select(x => x.InventoryValue).SingleOrDefaultAsync();
+                    var average = currentValue / adjustment.SystemQuantity;
+                    if (average > StockPosting.MaxValue / change)
+                        return Results.BadRequest(new { message = "Adjustment exceeds the supported stock value." });
+                    incomingValue = average * change;
+                }
                 var balanceAfter = await StockPosting.ApplyAsync(db, businessId, locationId,
-                    adjustment.ProductId, adjustment.CountedQuantity - adjustment.SystemQuantity,
+                    adjustment.ProductId, change,
                     "Adjustment", adjustment.Id, UserId(user), adjustment.SystemQuantity,
-                    adjustment.Reason);
+                    adjustment.Reason, incomingValue);
                 if (balanceAfter is null)
                     return Results.Conflict(new { message = "Stock changed since the count. Create a new adjustment." });
 
@@ -173,6 +197,8 @@ public static class RetailAdjustmentEndpoints
                     .ExecuteUpdateAsync(set => set
                         .SetProperty(x => x.Status, "Posted")
                         .SetProperty(x => x.PostedByUserId, UserId(user))
+                        .SetProperty(x => x.PostedUnitCost, unitCost)
+                        .SetProperty(x => x.CostEvidence, evidence)
                         .SetProperty(x => x.PostedAtUtc, postedAt));
                 if (posted != 1)
                     return Results.Conflict(new { message = "This adjustment was already processed." });
@@ -199,4 +225,5 @@ public static class RetailAdjustmentEndpoints
     private sealed record CreateAdjustment(long ProductId, decimal SystemQuantity,
         decimal CountedQuantity, string? Reason, string? Remarks);
     private sealed record ReviewAdjustment(bool Approve, string? Remarks);
+    private sealed record PostAdjustment(decimal? UnitCost, string? CostEvidence);
 }

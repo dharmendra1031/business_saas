@@ -1556,6 +1556,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 x.SourceType == "CashSaleLine").Select(x => x.QuantityChange).SingleAsync());
             Assert.Equal(12m, await db.RetailStockMovements.Where(x => x.ProductId == packProductId &&
                 x.SourceType == "CashReturnLine").Select(x => x.QuantityChange).SingleAsync());
+            Assert.Equal(100m, await db.RetailStockMovements.Where(x => x.ProductId == packProductId &&
+                x.SourceType == "CashReturnLine").Select(x => x.MovementValue).SingleAsync());
         }
 
         // A valid fractional sale can still have return quantities which would
@@ -2282,6 +2284,181 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.NotNull(session.ClosedAtUtc);
             Assert.Equal(expectedCash, session.ClosingActualCash);
         }
+
+        var adjustmentPath = $"{prefix}/stock/locations/{branchId}/adjustments";
+        const decimal originalBranchValue = 8.33m;
+        var adjustmentProduct = await Created(prefix + "/products", new {
+            name = "Adjusted inventory", sku = "SQL-ADJUSTMENT-COST", categoryId, unitId, salePrice = 10m, taxClassification = ""
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, $"{prefix}/stock/locations/{branchId}/opening",
+            new { productId = adjustmentProduct, quantity = 1m, openingUnitCost = originalBranchValue })).StatusCode);
+        var positiveAdjustment = await Created(adjustmentPath, new {
+            productId = adjustmentProduct, systemQuantity = 1m, countedQuantity = 2.25m, reason = "Physical Count"
+        });
+        var positivePath = $"{adjustmentPath}/{positiveAdjustment}";
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/review", new { approve = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, positivePath + "/post", new { unitCost = 6.124m })).StatusCode);
+        var costRequest = new { unitCost = 6.124m, costEvidence = "Supplier invoice 123" };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var postedAdjustment = await db.RetailStockAdjustments.SingleAsync(x => x.Id == positiveAdjustment);
+            Assert.Equal(costRequest.unitCost, postedAdjustment.PostedUnitCost);
+            Assert.Equal(costRequest.costEvidence, postedAdjustment.CostEvidence);
+            var movement = await db.RetailStockMovements.SingleAsync(x => x.BusinessId == businessId &&
+                x.SourceType == "Adjustment" && x.SourceId == positiveAdjustment);
+            Assert.Equal(7.66m, movement.MovementValue);
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == branchId && x.ProductId == adjustmentProduct);
+            Assert.Equal(2.25m, balance.Quantity);
+            Assert.Equal(originalBranchValue + 7.66m, balance.InventoryValue);
+        }
+
+        var currentSettings = await owner.GetFromJsonAsync<JsonElement>(billingSettingsPath);
+        var policy = new { cashSalesEnabled = true, creditSalesEnabled = true,
+            expectedRevision = currentSettings.GetProperty("revision").GetInt32(), reason = "Set verified POS pricing preferences",
+            allowProductPriceEditing = true, preventSellingBelowCost = true, enableDiscount = true,
+            discountType = "GrossProfitPercentage", maximumDiscountLimit = 40m };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, billingSettingsPath, policy)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, billingSettingsPath, policy with { maximumDiscountLimit = 101m })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingSettingsPath, policy)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, billingSettingsPath, policy)).StatusCode);
+        var savedPolicy = await owner.GetFromJsonAsync<JsonElement>(billingSettingsPath);
+        Assert.True(savedPolicy.GetProperty("allowProductPriceEditing").GetBoolean());
+        Assert.True(savedPolicy.GetProperty("preventSellingBelowCost").GetBoolean());
+        Assert.True(savedPolicy.GetProperty("enableDiscount").GetBoolean());
+        Assert.Equal("GrossProfitPercentage", savedPolicy.GetProperty("discountType").GetString());
+        Assert.Equal(40m, savedPolicy.GetProperty("maximumDiscountLimit").GetDecimal());
+        var pricingRevision = savedPolicy.GetProperty("revision").GetInt32();
+        var pricedProduct = await Created(prefix + "/products", new {
+            name = "Priced inventory", sku = "SQL-PRICING", categoryId, unitId, salePrice = 1000m, taxClassification = ""
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
+            new { productId = pricedProduct, quantity = 4m, openingUnitCost = 700m })).StatusCode);
+        var pricedBasket = new { locationId, pricingRevision, discountAmount = 70m, tendered = 880m,
+            requestKey = "sql-priced-checkout-001",
+            lines = new[] { new { productId = pricedProduct, quantity = 1m, expectedUnitPrice = 1000m, editedUnitPrice = 950m } } };
+        var pricingPath = prefix + "/cash-sales/pricing-quote";
+        using var pricedQuote = await Post(cashier, pricingPath, pricedBasket);
+        Assert.Equal(HttpStatusCode.OK, pricedQuote.StatusCode);
+        var quoteData = await pricedQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(70m, quoteData.GetProperty("maximumDiscount").GetDecimal());
+        Assert.Equal(880m, quoteData.GetProperty("total").GetDecimal());
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, prefix + "/cash-sales", pricedBasket with { discountAmount = 70.01m })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, prefix + "/cash-sales", pricedBasket with { pricingRevision = pricingRevision - 1 })).StatusCode);
+        var raisedBasket = pricedBasket with { discountAmount = 120.01m,
+            lines = new[] { pricedBasket.lines[0] with { editedUnitPrice = 1500m } } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(cashier, pricingPath, raisedBasket)).StatusCode);
+        var belowCost = pricedBasket with { discountAmount = 0m,
+            lines = new[] { pricedBasket.lines[0] with { editedUnitPrice = 699.99m } } };
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(cashier, pricingPath, belowCost)).StatusCode);
+        var unknownProduct = await Created(prefix + "/products", new {
+            name = "Inventory awaiting cost", sku = "SQL-PRICING-UNKNOWN", categoryId, unitId, salePrice = 500m, taxClassification = ""
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
+            new { productId = unknownProduct, quantity = 1m })).StatusCode);
+        using var unknownCost = await Post(cashier, pricingPath, pricedBasket with { discountAmount = 0m,
+            lines = new[] { new { productId = unknownProduct, quantity = 1m, expectedUnitPrice = 500m, editedUnitPrice = 500m } } });
+        Assert.Equal(HttpStatusCode.Conflict, unknownCost.StatusCode);
+        Assert.Equal("INVENTORY_COST_UNKNOWN", (await unknownCost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var pricedReceipt = await Post(owner, prefix + "/cash-sales", pricedBasket);
+        Assert.Equal(HttpStatusCode.OK, pricedReceipt.StatusCode);
+        var pricedSale = await pricedReceipt.Content.ReadFromJsonAsync<JsonElement>();
+        var pricedLine = pricedSale.GetProperty("lines")[0];
+        Assert.Equal(1000m, pricedLine.GetProperty("originalUnitPrice").GetDecimal());
+        Assert.Equal(950m, pricedLine.GetProperty("unitPrice").GetDecimal());
+        Assert.Equal(70m, pricedLine.GetProperty("allocatedDiscount").GetDecimal());
+        Assert.Equal(880m, pricedLine.GetProperty("lineTotal").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, prefix + "/cash-sales", pricedBasket)).StatusCode);
+        var pricedReturn = await Post(owner, prefix + "/cash-sales/business-receipts/" + pricedSale.GetProperty("id").GetInt64() + "/returns",
+            new { locationId, requestKey = "sql-priced-return-001", reason = "Partial priced return", expectedRefund = 440m,
+                cashRefundConfirmed = true, lines = new[] { new { lineId = pricedLine.GetProperty("id").GetInt64(), quantity = .5m, restock = true } } });
+        Assert.Equal(HttpStatusCode.OK, pricedReturn.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == pricedProduct);
+            Assert.Equal(3.5m, balance.Quantity);
+            Assert.Equal(2450m, balance.InventoryValue);
+        }
+
+        var lowMarginProduct = await Created(prefix + "/products", new {
+            name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId, salePrice = 500m, taxClassification = ""
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
+            new { productId = lowMarginProduct, quantity = 1m, openingUnitCost = 600m })).StatusCode);
+        using var grossOnly = await Put(owner, billingSettingsPath, policy with {
+            expectedRevision = pricingRevision, preventSellingBelowCost = false });
+        Assert.Equal(HttpStatusCode.OK, grossOnly.StatusCode);
+        pricingRevision = (await grossOnly.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("revision").GetInt32();
+        foreach (var catalogueAmount in new[] { 500m, 600m })
+        {
+            if (catalogueAmount == 600m)
+                Assert.Equal(HttpStatusCode.OK, (await Put(owner, prefix + "/products/" + lowMarginProduct, new {
+                    name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId,
+                    salePrice = catalogueAmount, taxClassification = "", isActive = true })).StatusCode);
+            using var marginQuote = await Post(cashier, pricingPath, new { locationId, pricingRevision,
+                lines = new[] { new { productId = lowMarginProduct, quantity = 1m, expectedUnitPrice = catalogueAmount } } });
+            Assert.Equal(HttpStatusCode.OK, marginQuote.StatusCode);
+            Assert.Equal(0m, (await marginQuote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("maximumDiscount").GetDecimal());
+        }
+
+        for (var flags = 0; flags < 8; flags++)
+        {
+            var edit = (flags & 1) != 0;
+            var protect = (flags & 2) != 0;
+            var discount = (flags & 4) != 0;
+            using var update = await Put(owner, billingSettingsPath, policy with { expectedRevision = pricingRevision,
+                allowProductPriceEditing = edit, preventSellingBelowCost = protect, enableDiscount = discount,
+                discountType = "FixedAmount", maximumDiscountLimit = 150m });
+            Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+            pricingRevision = (await update.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("revision").GetInt32();
+            using var matrixQuote = await Post(cashier, pricingPath, pricedBasket with { pricingRevision = pricingRevision,
+                discountAmount = discount ? 100m : 0m,
+                lines = new[] { pricedBasket.lines[0] with { editedUnitPrice = edit ? 950m : 1000m } } });
+            Assert.Equal(HttpStatusCode.OK, matrixQuote.StatusCode);
+            Assert.Equal((edit ? 950m : 1000m) - (discount ? 100m : 0m),
+                (await matrixQuote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("total").GetDecimal());
+            if (!edit)
+                Assert.Equal(HttpStatusCode.BadRequest, (await Post(cashier, pricingPath,
+                    pricedBasket with { pricingRevision = pricingRevision, discountAmount = 0m })).StatusCode);
+            if (!discount)
+                Assert.Equal(HttpStatusCode.BadRequest, (await Post(cashier, pricingPath, pricedBasket with {
+                    pricingRevision = pricingRevision, discountAmount = .01m,
+                    lines = new[] { pricedBasket.lines[0] with { editedUnitPrice = 1000m } }
+                })).StatusCode);
+        }
+        using var billPercentage = await Put(owner, billingSettingsPath, policy with { expectedRevision = pricingRevision,
+            discountType = "TotalBillPercentage", maximumDiscountLimit = 12m });
+        Assert.Equal(HttpStatusCode.OK, billPercentage.StatusCode);
+        pricingRevision = (await billPercentage.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("revision").GetInt32();
+        using var billQuote = await Post(cashier, pricingPath, pricedBasket with { pricingRevision = pricingRevision });
+        Assert.Equal(HttpStatusCode.OK, billQuote.StatusCode);
+        Assert.Equal(70m, (await billQuote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("maximumDiscount").GetDecimal());
+        using var unprotectedPercentage = await Put(owner, billingSettingsPath, policy with { expectedRevision = pricingRevision,
+            preventSellingBelowCost = false, discountType = "TotalBillPercentage", maximumDiscountLimit = 12m });
+        Assert.Equal(HttpStatusCode.OK, unprotectedPercentage.StatusCode);
+        pricingRevision = (await unprotectedPercentage.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("revision").GetInt32();
+        using var roundedQuote = await Post(cashier, pricingPath, new { locationId, pricingRevision, discountAmount = 1.01m,
+            lines = new[] { new { productId = lowMarginProduct, quantity = .2m, expectedUnitPrice = 600m },
+                new { productId = pricedProduct, quantity = .12m, expectedUnitPrice = 1000m } } });
+        Assert.Equal(HttpStatusCode.OK, roundedQuote.StatusCode);
+        var rounded = await roundedQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(238.99m, rounded.GetProperty("total").GetDecimal());
+        Assert.Equal(.51m, rounded.GetProperty("lines")[1].GetProperty("allocatedDiscount").GetDecimal());
+        Assert.Equal(.50m, rounded.GetProperty("lines")[0].GetProperty("allocatedDiscount").GetDecimal());
+        var concurrentPolicy = policy with { expectedRevision = pricingRevision, maximumDiscountLimit = 30m };
+        var policyWrites = await Task.WhenAll(Put(owner, billingSettingsPath, concurrentPolicy),
+            Put(owner, billingSettingsPath, concurrentPolicy with { maximumDiscountLimit = 20m }));
+        var winningPolicy = Assert.Single(policyWrites, response => response.StatusCode == HttpStatusCode.OK);
+        Assert.Single(policyWrites, response => response.StatusCode == HttpStatusCode.Conflict);
+        pricingRevision = (await winningPolicy.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("revision").GetInt32();
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingSettingsPath, policy with {
+            expectedRevision = pricingRevision, allowProductPriceEditing = false, preventSellingBelowCost = false,
+            enableDiscount = false, discountType = "FixedAmount", maximumDiscountLimit = 0m })).StatusCode);
     }
 
     [Fact]

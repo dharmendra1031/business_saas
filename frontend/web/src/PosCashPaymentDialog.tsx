@@ -97,9 +97,9 @@ export default function PosCashPaymentDialog({
         </div>
         <div className="pos-dialog-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={onCancel}>Back to Cart</button>
-          {autoOpen && <button type="button" className="btn btn-outline-primary" disabled={busy || !validCash || amount <= 0}
+          {autoOpen && <button type="button" className="btn btn-outline-primary" disabled={busy || !validCash}
             onClick={() => onConfirm(false)}>Save Only</button>}
-          <button type="submit" className="btn btn-primary" disabled={busy || !validCash || amount <= 0}>
+          <button type="submit" className="btn btn-primary" disabled={busy || !validCash}>
             {busy ? 'Saving…' : autoOpen ? 'Save & Print' : 'Save Only'}
           </button>
         </div>

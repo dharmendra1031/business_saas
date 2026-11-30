@@ -3,10 +3,13 @@ import { api, ApiResponseError, operationKey, post } from './api'
 import { baseQuantity } from './stockQuantity'
 import LookupDialog from './LookupDialog'
 import CashRegisterOpening from './CashRegisterOpening'
+import { useLocalization } from './Localization'
 
 export interface Receipt {
   id: number
   total: number
+  subtotal?: number
+  discountAmount?: number
   tendered: number
   currencyCode: string
   postedAtUtc: string
@@ -289,12 +292,14 @@ interface ExchangeProduct {
 interface ExchangeQuote {
   currencyCode: string; returnTotal: number; replacementTotal: number; difference: number
   settlement: 'Collect' | 'Refund' | 'Even'; canPost: boolean
+  pricingRevision?: number; discountAmount?: number; maximumDiscount?: number
 }
 interface ExchangeRequest {
   locationId: number; requestKey: string; reason: string; expectedSettlement: number; settlementConfirmed: true
+  pricingRevision?: number; discountAmount?: number
   returns: ReturnRequest['lines']
   replacements: { productId: number; quantity: number; expectedUnitPrice: number;
-    expectedBaseUnitCode: string | null; unitId?: number; expectedFactor?: number }[]
+    expectedBaseUnitCode: string | null; unitId?: number; expectedFactor?: number; editedUnitPrice?: number }[]
 }
 interface PendingExchange { request: ExchangeRequest; currencyCode: string; returnTotal: number; replacementTotal: number }
 interface PostedExchange extends ExchangeQuote {
@@ -339,8 +344,11 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
   receipt: Receipt; options: ReturnOptions; pending: PendingExchange | null
   onPending: (value: PendingExchange | null) => void
 }) {
+  const { t } = useLocalization()
   const [returns, setReturns] = useState<Record<number, { quantity: string; condition: string }>>({})
-  const [replacements, setReplacements] = useState<{ product: ExchangeProduct; quantity: string; unitId: number }[]>([])
+  const [replacements, setReplacements] = useState<{ product: ExchangeProduct; quantity: string; unitId: number; editedPrice?: string }[]>([])
+  const [discount, setDiscount] = useState('')
+  const [pricing, setPricing] = useState<{ allowProductPriceEditing: boolean; enableDiscount: boolean } | null>(null)
   const [lookup, setLookup] = useState(false)
   const [search, setSearch] = useState('')
   const [products, setProducts] = useState<ExchangeProduct[]>([])
@@ -364,6 +372,14 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    api<{ allowProductPriceEditing: boolean; enableDiscount: boolean }>(
+      `/businesses/${options.businessId}/cash-sales/pricing?locationId=${options.locationId}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setPricing(value) })
+      .catch(() => { if (!controller.signal.aborted) setPricing(null) })
+    return () => controller.abort()
+  }, [options.businessId, options.locationId])
   useEffect(() => {
     if (!lookup) return
     const controller = new AbortController()
@@ -390,12 +406,14 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
   function exchangeItems() {
     return {
       locationId: options.locationId,
+      discountAmount: Number(discount || 0),
       returns: selected.map(line => ({ lineId: line.id, quantity: Number(returns[line.id].quantity),
         restock: returns[line.id].condition === 'restock' })),
       replacements: replacements.map(line => {
         const chosen = unit(line)
         return { productId: line.product.id, quantity: Number(line.quantity),
           expectedUnitPrice: chosen?.salePrice ?? line.product.salePrice,
+          editedUnitPrice: line.editedPrice ? Number(line.editedPrice) : undefined,
           expectedBaseUnitCode: line.product.unitCode,
           ...(chosen ? { unitId: chosen.unitId, expectedFactor: chosen.factor } : {}) }
       })
@@ -487,17 +505,32 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
         <tbody>{replacements.map(line => <tr key={line.product.id}>
           <td>{line.product.name}<small className="d-block">{line.product.sku}</small></td>
           <td><select className="form-select form-select-sm" aria-label={'Replacement unit for ' + line.product.name} disabled={busy}
-            value={line.unitId} onChange={e => { const id = Number(e.target.value); setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, unitId: id, quantity: '1' } : x)); invalidate() }}>
+            value={line.unitId} onChange={e => { const id = Number(e.target.value); setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, unitId: id, quantity: '1', editedPrice: undefined } : x)); invalidate() }}>
             <option value={0}>{line.product.unitCode ?? 'Base unit'}</option>
             {line.product.conversions?.map(x => <option key={x.unitId} value={x.unitId}>{x.unitCode}</option>)}
           </select></td>
           <td><input className="form-control form-control-sm" type="number" min="0.001" max="1000000" step="0.001"
             aria-label={'Replacement quantity for ' + line.product.name} disabled={busy} value={line.quantity}
             onChange={e => { const quantity = e.target.value; setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, quantity } : x)); invalidate() }} /></td>
-          <td className="text-nowrap">{money(unit(line)?.salePrice ?? line.product.salePrice)}</td>
+          <td className="text-nowrap">{money(unit(line)?.salePrice ?? line.product.salePrice)}
+            {pricing?.allowProductPriceEditing && <input className="form-control form-control-sm" type="number"
+              min="0" step="0.01" aria-label={`${t('pricing.sellingPrice')} · ${line.product.name}`} disabled={busy}
+              value={line.editedPrice ?? ''} placeholder={String(unit(line)?.salePrice ?? line.product.salePrice)}
+              onChange={event => {
+                const editedPrice = event.target.value
+                setReplacements(items => items.map(item => item.product.id === line.product.id ? { ...item, editedPrice } : item))
+                invalidate()
+              }} />}
+          </td>
           <td><button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy}
             onClick={() => { setReplacements(items => items.filter(x => x.product.id !== line.product.id)); invalidate() }}>Remove</button></td>
         </tr>)}</tbody></table></div>}
+      {pricing?.enableDiscount && <label className="form-label">
+        {t('pricing.discount')}
+        <input className="form-control form-control-sm" type="number" min="0" step="0.01" disabled={busy}
+          value={discount} onChange={event => { setDiscount(event.target.value); invalidate() }} />
+        {quote?.maximumDiscount != null && <small>{t('pricing.availableDiscount')} {money(quote.maximumDiscount)}</small>}
+      </label>}
       <div className="d-flex gap-2 flex-wrap">
         <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || replacements.length >= 100}
           onClick={() => { setSearch(''); setLookup(true) }}>Add replacement</button>
@@ -526,7 +559,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
         if (!canRecord || !quote) return
         void record({ currencyCode: quote.currencyCode, returnTotal: quote.returnTotal, replacementTotal: quote.replacementTotal,
           request: { ...exchangeItems(), requestKey: operationKey(), reason: reason.trim(),
-            expectedSettlement: quote.difference, settlementConfirmed: true } })
+            pricingRevision: quote.pricingRevision, expectedSettlement: quote.difference, settlementConfirmed: true } })
       }}>Record exchange</button>
     </div>}
     {lookup && <LookupDialog title="Replacement products" searchId="exchange-product-search" search={search}
@@ -550,6 +583,7 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
   returnEstimate?: ReturnOptions
   returnNotice?: string
 }) {
+  const { t } = useLocalization()
   const [showEstimate, setShowEstimate] = useState(() => !!returnEstimate && !!readPending(returnEstimate).request)
   const [restoredExchange] = useState(() => returnEstimate && !returnEstimate.creditAdjustment ? readExchange(returnEstimate) : { pending: null, error: '' })
   const [pendingExchange, setPendingExchange] = useState(restoredExchange.pending)
@@ -581,6 +615,10 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
         </tr>)}</tbody>
       </table>
     </div>
+    {(receipt.discountAmount ?? 0) > 0 && <p className="mb-1">
+      {t('pricing.subtotal')} {money(receipt.subtotal ?? receipt.total + receipt.discountAmount!)}<br />
+      {t('pricing.discount')} {money(receipt.discountAmount!)}
+    </p>}
     {receipt.exchange ? <p><strong>Replacement invoice total {money(receipt.total)}</strong><br />
       Original invoice #{receipt.exchange.originalSaleId} · Return #{receipt.exchange.returnId}<br />
       Return value {money(receipt.exchange.returnTotal)}<br />

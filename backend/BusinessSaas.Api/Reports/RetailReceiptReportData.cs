@@ -11,7 +11,8 @@ public sealed record RetailReceiptHeader(
     decimal CashReceived, decimal ChangeAmount, string FooterText, string MerchantLegalName, string MerchantAddress, string MerchantPhone, string MerchantEmail,
     string CustomerName, string CustomerPhone, string CustomerAddress, string LocationName, byte[]? MerchantLogo,
     string CreditDueDateText = "", string OriginalSaleNumber = "", string ReturnNumber = "",
-    decimal ReturnValue = 0m, decimal NetSettlement = 0m);
+    decimal ReturnValue = 0m, decimal NetSettlement = 0m,
+    decimal SubtotalAmount = 0m, decimal DiscountAmount = 0m);
 
 public sealed record RetailReceiptLine(
     int LineNumber, string ProductName, decimal Quantity,
@@ -53,7 +54,7 @@ public sealed record RetailReceiptReportData(
             exchange.NetCashSettlement != sale.Total - exchange.Total ||
             sale.Tendered != Math.Max(0m, exchange.NetCashSettlement.GetValueOrDefault())))
             throw new InvalidOperationException("Posted exchange amounts require reconciliation.");
-        if (lines.Sum(x => x.LineTotal) != sale.Total ||
+        if (lines.Sum(x => x.LineTotal) != sale.Total || sale.DiscountAmount < 0m ||
             (credit ? sale.Tendered != 0m || !sale.CustomerId.HasValue || string.IsNullOrWhiteSpace(sale.CustomerName)
                     : exchange is null && sale.Tendered < sale.Total))
             throw new InvalidOperationException("Posted receipt amounts require reconciliation.");
@@ -73,7 +74,8 @@ public sealed record RetailReceiptReportData(
             sale.CreditDueDate?.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) ?? "",
             exchange?.SaleId.ToString(CultureInfo.InvariantCulture) ?? "",
             exchange?.Id.ToString(CultureInfo.InvariantCulture) ?? "",
-            exchange?.Total ?? 0m, exchange?.NetCashSettlement ?? 0m);
+            exchange?.Total ?? 0m, exchange?.NetCashSettlement ?? 0m,
+            sale.Total + sale.DiscountAmount, sale.DiscountAmount);
         return new RetailReceiptReportData(header, lines,
             new RetailReceiptParameters(
                 business.ReceiptShowTime, business.ReceiptShowUnitPrice,

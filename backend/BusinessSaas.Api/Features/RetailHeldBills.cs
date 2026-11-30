@@ -62,7 +62,11 @@ internal static class RetailHeldBills
             var prior = await db.RetailHeldBills.AsNoTracking().SingleOrDefaultAsync(x =>
                 x.BusinessId == businessId && x.ActorUserId == actor && x.RequestKey == key, ct);
             if (prior is not null)
-                return prior.LocationId == request.LocationId && prior.CustomerId == request.CustomerId && prior.ItemsJson == itemsJson
+                return prior.LocationId == request.LocationId && prior.CustomerId == request.CustomerId &&
+                    prior.DiscountAmount == request.DiscountAmount &&
+                    (!request.PricingRevision.HasValue || prior.PricingRevision == request.PricingRevision) &&
+                    JsonSerializer.Deserialize<List<RetailCashSales.Item>>(prior.ItemsJson, Json)!
+                        .SequenceEqual(request.Items.OrderBy(x => x.ProductId))
                     ? Results.Ok(Confirmation(prior))
                     : Results.Conflict(new { message = "Held bill request key already belongs to another draft." });
             if (!await CanWrite(db, businessId, ct)) return Results.StatusCode(403);
@@ -75,8 +79,12 @@ internal static class RetailHeldBills
             var basket = new RetailCashSale();
             var invalid = await RetailCashSales.BuildSaleLines(db, businessId, request.Items, basket, config);
             if (invalid is not null) return invalid;
+            var (pricingError, _) = await RetailCashSales.ApplyPricing(db, shop, request.LocationId,
+                basket, request.Items, request.PricingRevision, request.DiscountAmount);
+            if (pricingError is not null) return pricingError;
             var bill = new RetailHeldBill { BusinessId = businessId, LocationId = request.LocationId,
-                ActorUserId = actor, CustomerId = request.CustomerId, RequestKey = key, ItemsJson = itemsJson, Total = basket.Total };
+                ActorUserId = actor, CustomerId = request.CustomerId, RequestKey = key, ItemsJson = itemsJson, Total = basket.Total,
+                PricingRevision = basket.PricingRevision, DiscountAmount = basket.DiscountAmount };
             db.RetailHeldBills.Add(bill);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
@@ -128,13 +136,14 @@ internal static class RetailHeldBills
         var customer = await db.RetailCustomers.AsNoTracking().Where(c => c.BusinessId == x.BusinessId && c.Id == x.CustomerId && c.IsActive)
             .Select(c => new { c.Id, c.Name, c.Phone }).SingleOrDefaultAsync(ct);
         return new { x.Id, x.LocationId, x.CustomerId, x.Status, x.Total, x.CreatedAtUtc, x.RequestKey,
-            x.ResolutionKey, items, products, customer };
+            x.ResolutionKey, x.PricingRevision, x.DiscountAmount, items, products, customer };
     }
 
     private static object Confirmation(RetailHeldBill x) => new { x.Id, x.LocationId, x.CustomerId, x.Status,
-        x.Total, x.CreatedAtUtc, x.RequestKey, x.ResolutionKey,
+        x.Total, x.CreatedAtUtc, x.RequestKey, x.ResolutionKey, x.PricingRevision, x.DiscountAmount,
         items = JsonSerializer.Deserialize<List<RetailCashSales.Item>>(x.ItemsJson, Json) };
 
-    internal sealed record HoldRequest(long LocationId, string? RequestKey, long? CustomerId, List<RetailCashSales.Item>? Items);
+    internal sealed record HoldRequest(long LocationId, string? RequestKey, long? CustomerId, List<RetailCashSales.Item>? Items,
+        int? PricingRevision = null, decimal DiscountAmount = 0m);
     internal sealed record ResolveRequest(long LocationId, string? RequestKey);
 }

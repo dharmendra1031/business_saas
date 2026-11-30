@@ -56,7 +56,7 @@ function response(route, status, data) {
   })
 }
 
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, executablePath: process.env.BUSINESS_SAAS_QA_BROWSER })
 
 async function scenario(name, {
   width = 1366, height = 768, role = 'Owner', initialFailure = false,
@@ -76,6 +76,9 @@ async function scenario(name, {
 
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api/, '')
+    if (path === '/businesses/1/cash-sales/pricing') return response(route, 200, {
+      pricingRevision: 0, allowProductPriceEditing: false, enableDiscount: false, requiresQuote: false
+    })
     if (path === '/auth/me') {
       if (state.initialFailure) return response(route, 503, { message: 'Temporary authentication service outage' })
       if (!state.authenticated) return response(route, 401, { message: 'Unauthenticated' })
@@ -1126,9 +1129,9 @@ try {
     assert.equal(await cashToggle.isChecked(), true)
     assert.equal(await creditToggle.isDisabled(), true, 'Unreleased credit cannot be enabled')
     await cashToggle.uncheck()
-    await t.page.getByLabel('Reason for changing payment options')
+    await t.page.getByLabel('Reason for changing billing settings')
       .fill('Owner paused the store cash register')
-    await t.page.getByRole('button', { name: 'Save payment settings' }).click()
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await firstSaveStartedPromise
     await t.page.locator('.action-feedback--saving').waitFor()
     assert.equal(await t.page.getByRole('button', { name: 'Saving…' }).isDisabled(), true,
@@ -1172,8 +1175,8 @@ try {
     await t.page.getByRole('tab', { name: 'Billing & Payments' }).click()
     const toggle = t.page.locator('#billing-credit-toggle')
     await toggle.check()
-    await t.page.getByLabel('Reason for changing payment options').fill('Owner approved customer credit pilot')
-    await t.page.getByRole('button', { name: 'Save payment settings' }).click()
+    await t.page.getByLabel('Reason for changing billing settings').fill('Owner approved customer credit pilot')
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await t.page.locator('.action-feedback--success').waitFor()
     assert.equal(saves, 1)
     assert.equal(credit, true)
@@ -1265,16 +1268,16 @@ try {
     await t.page.locator('.business-preview-nav').filter({ hasText: 'Business Settings' }).click()
     await t.page.getByRole('tab', { name: 'Billing & Payments' }).click()
     await t.page.locator('#billing-cash-toggle').uncheck()
-    await t.page.getByLabel('Reason for changing payment options')
+    await t.page.getByLabel('Reason for changing billing settings')
       .fill('Close register during store reconciliation')
-    await t.page.getByRole('button', { name: 'Save payment settings' }).click()
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await t.page.locator('.action-feedback--error').waitFor()
     assert.ok((await t.page.locator('.action-feedback--error').innerText())
       .includes('Payment settings changed. Reload and retry.'))
     assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), false)
-    assert.equal(await t.page.getByLabel('Reason for changing payment options').inputValue(),
+    assert.equal(await t.page.getByLabel('Reason for changing billing settings').inputValue(),
       'Close register during store reconciliation', 'Failed write must preserve form inputs')
-    assert.equal(await t.page.getByRole('button', { name: 'Save payment settings' }).isDisabled(), true,
+    assert.equal(await t.page.getByRole('button', { name: 'Save billing settings' }).isDisabled(), true,
       'Stale settings must be reloaded before another write')
     assert.equal(attempts, 1, 'No automatic retry for failed write')
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= 361),
@@ -1285,15 +1288,15 @@ try {
     await t.page.getByText('Loading saved payment preferences…').waitFor()
     await t.page.locator('#billing-cash-toggle').waitFor()
     await t.page.locator('#billing-cash-toggle').uncheck()
-    await t.page.getByRole('button', { name: 'Save payment settings' }).click()
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await t.page.locator('.action-feedback--uncertain').waitFor()
     assert.ok((await t.page.locator('.action-feedback--uncertain').innerText())
       .includes('The action may have completed. Check the record before retrying.'))
     assert.equal(attempts, 2, 'Lost response must not trigger automatic repeated mutation')
-    assert.equal(await t.page.getByRole('button', { name: 'Save payment settings' }).isDisabled(), true,
+    assert.equal(await t.page.getByRole('button', { name: 'Save billing settings' }).isDisabled(), true,
       'Unknown outcome must be reconciled before another write')
     assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), false)
-    assert.equal(await t.page.getByLabel('Reason for changing payment options').inputValue(),
+    assert.equal(await t.page.getByLabel('Reason for changing billing settings').inputValue(),
       'Close register during store reconciliation')
     await t.check()
     await t.context.close()

@@ -23,6 +23,9 @@ public sealed class RetailCashSale
     public string? TimeZoneId { get; set; }
     public string CurrencyCode { get; set; } = "";
     public decimal Total { get; set; }
+    public decimal DiscountAmount { get; set; }
+    public int? PricingRevision { get; set; }
+    public string? PricingPolicy { get; set; }
     public decimal Tendered { get; set; }
     // Null identifies an immediately settled cash sale; credit is a separate receivable.
     public DateOnly? CreditDueDate { get; set; }
@@ -42,6 +45,8 @@ public sealed class RetailCashSaleLine
     public decimal? ConversionFactor { get; set; }
     public string? BaseUnitCode { get; set; }
     public decimal? LineTotal { get; set; }
+    public decimal? OriginalUnitPrice { get; set; }
+    public decimal? AllocatedDiscount { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal Quantity { get; set; }
 }

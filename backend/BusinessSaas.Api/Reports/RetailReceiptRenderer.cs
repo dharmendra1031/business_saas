@@ -61,7 +61,8 @@ public static class RetailReceiptRenderer
             h.PaymentMethod, h.TotalAmount, h.CashReceived, h.ChangeAmount, h.FooterText,
             h.MerchantLegalName, h.MerchantAddress, h.MerchantPhone, h.MerchantEmail,
             h.CustomerName, h.CustomerPhone, h.CustomerAddress, h.LocationName, (object?)logo ?? DBNull.Value,
-            h.CreditDueDateText, h.OriginalSaleNumber, h.ReturnNumber, h.ReturnValue, h.NetSettlement);
+            h.CreditDueDateText, h.OriginalSaleNumber, h.ReturnNumber, h.ReturnValue, h.NetSettlement,
+            h.SubtotalAmount, h.DiscountAmount);
         var lines = dataset.Tables["InvoiceLines"]!;
         foreach (var line in data.Lines)
             lines.Rows.Add(line.LineNumber, line.ProductName, line.Quantity, line.UnitPrice,
@@ -140,6 +141,8 @@ public static class RetailReceiptRenderer
                 Row(Amount(line.LineTotal), regular, .91, .31));
         }
 
+        if (h.DiscountAmount > 0)
+            height += Row(Amount(h.SubtotalAmount), regular, .91, .18) + Row(Amount(h.DiscountAmount), regular, .91, .18);
         height += Row(Amount(h.TotalAmount), total, .91, .25);
         if (p.ShowCashReceived) height += Row(Amount(h.CashReceived), regular, .91, .18);
         if (p.ShowChange) height += Row(Amount(h.ChangeAmount), regular, .91, .18);

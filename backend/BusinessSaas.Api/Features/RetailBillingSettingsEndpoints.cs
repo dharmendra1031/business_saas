@@ -33,44 +33,78 @@ public static class RetailBillingSettingsEndpoints
                     message = "Customer Credit requires both sales and collection release gates." });
 
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-            var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
-            if (denied is not null) return denied;
-            var business = await db.Businesses.AsNoTracking()
-                .SingleOrDefaultAsync(x => x.Id == businessId);
-            if (business is null) return Results.NotFound();
-            if (business.BillingSettingsRevision != request.ExpectedRevision)
+            try
+            {
+                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
+                if (denied is not null) return denied;
+                var business = await db.Businesses.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.Id == businessId);
+                if (business is null) return Results.NotFound();
+                if (business.BillingSettingsRevision != request.ExpectedRevision)
+                    return Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
+                        message = "Billing settings changed. Reload before saving." });
+
+                var allowPriceEditing = request.AllowProductPriceEditing ?? business.AllowProductPriceEditing;
+                var preventBelowCost = request.PreventSellingBelowCost ?? business.PreventSellingBelowCost;
+                var enableDiscount = request.EnableDiscount ?? business.EnableDiscount;
+                var discountType = request.DiscountType ?? business.DiscountType;
+                var discountLimit = request.MaximumDiscountLimit ?? business.MaximumDiscountLimit;
+                if (discountType is not ("FixedAmount" or "TotalBillPercentage" or "GrossProfitPercentage") ||
+                    discountLimit < 0 || discountLimit > (discountType == "FixedAmount" ? 9999999999999999.99m : 100m) ||
+                    decimal.Round(discountLimit, 2) != discountLimit)
+                    return Results.BadRequest(new { message = "Enter a valid discount type and limit." });
+
+                if (business.CashSalesEnabled == request.CashSalesEnabled &&
+                    business.CreditSalesEnabled == request.CreditSalesEnabled &&
+                    business.AllowProductPriceEditing == allowPriceEditing &&
+                    business.PreventSellingBelowCost == preventBelowCost && business.EnableDiscount == enableDiscount &&
+                    business.DiscountType == discountType && business.MaximumDiscountLimit == discountLimit)
+                    return Results.Ok(new { settings = View(business, creditAvailable), unchanged = true });
+
+                var nextRevision = business.BillingSettingsRevision + 1;
+                var changed = await db.Businesses.Where(x => x.Id == businessId &&
+                        x.BillingSettingsRevision == request.ExpectedRevision)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(x => x.CashSalesEnabled, request.CashSalesEnabled)
+                        .SetProperty(x => x.CreditSalesEnabled, request.CreditSalesEnabled)
+                        .SetProperty(x => x.AllowProductPriceEditing, allowPriceEditing)
+                        .SetProperty(x => x.PreventSellingBelowCost, preventBelowCost)
+                        .SetProperty(x => x.EnableDiscount, enableDiscount)
+                        .SetProperty(x => x.DiscountType, discountType)
+                        .SetProperty(x => x.MaximumDiscountLimit, discountLimit)
+                        .SetProperty(x => x.BillingSettingsRevision, nextRevision));
+                if (changed != 1)
+                    return Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
+                        message = "Billing settings changed. Reload before saving." });
+
+                db.PlatformAuditEvents.Add(new PlatformAuditEvent {
+                    ActorUserId = actorId.Value, Action = "Business.BillingSettingsChanged",
+                    TargetType = "Business", TargetId = businessId,
+                    PreviousValue = AuditValue(business.CashSalesEnabled, business.CreditSalesEnabled,
+                        business.AllowProductPriceEditing, business.PreventSellingBelowCost, business.EnableDiscount,
+                        business.DiscountType, business.MaximumDiscountLimit),
+                    NewValue = AuditValue(request.CashSalesEnabled, request.CreditSalesEnabled, allowPriceEditing,
+                        preventBelowCost, enableDiscount, discountType, discountLimit),
+                    Reason = request.Reason.Trim()
+                });
+                await db.SaveChangesAsync();
+                await tx.CommitAsync();
+
+                business.CashSalesEnabled = request.CashSalesEnabled;
+                business.CreditSalesEnabled = request.CreditSalesEnabled;
+                business.AllowProductPriceEditing = allowPriceEditing;
+                business.PreventSellingBelowCost = preventBelowCost;
+                business.EnableDiscount = enableDiscount;
+                business.DiscountType = discountType;
+                business.MaximumDiscountLimit = discountLimit;
+                business.BillingSettingsRevision = nextRevision;
+                return Results.Ok(new { settings = View(business, creditAvailable), unchanged = false });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error))
+            {
                 return Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
-                    message = "Billing settings changed. Reload before saving." });
-
-            if (business.CashSalesEnabled == request.CashSalesEnabled &&
-                business.CreditSalesEnabled == request.CreditSalesEnabled)
-                return Results.Ok(new { settings = View(business, creditAvailable), unchanged = true });
-
-            var nextRevision = business.BillingSettingsRevision + 1;
-            var changed = await db.Businesses.Where(x => x.Id == businessId &&
-                    x.BillingSettingsRevision == request.ExpectedRevision)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(x => x.CashSalesEnabled, request.CashSalesEnabled)
-                    .SetProperty(x => x.CreditSalesEnabled, request.CreditSalesEnabled)
-                    .SetProperty(x => x.BillingSettingsRevision, nextRevision));
-            if (changed != 1)
-                return Results.Conflict(new { code = "BILLING_SETTINGS_CHANGED",
-                    message = "Billing settings changed. Reload before saving." });
-
-            db.PlatformAuditEvents.Add(new PlatformAuditEvent {
-                ActorUserId = actorId.Value, Action = "Business.BillingSettingsChanged",
-                TargetType = "Business", TargetId = businessId,
-                PreviousValue = $"cash={business.CashSalesEnabled};credit={business.CreditSalesEnabled}",
-                NewValue = $"cash={request.CashSalesEnabled};credit={request.CreditSalesEnabled}",
-                Reason = request.Reason.Trim()
-            });
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-
-            business.CashSalesEnabled = request.CashSalesEnabled;
-            business.CreditSalesEnabled = request.CreditSalesEnabled;
-            business.BillingSettingsRevision = nextRevision;
-            return Results.Ok(new { settings = View(business, creditAvailable), unchanged = false });
+                    message = "Billing settings or checkout are being updated. Reload before saving." });
+            }
         });
 
         var rendererAvailable = RetailModule.PilotEnabled(app.Environment) && OperatingSystem.IsWindows();
@@ -285,6 +319,11 @@ public static class RetailBillingSettingsEndpoints
     private static object View(Business business, bool creditAvailable) => new {
         cashSalesEnabled = business.CashSalesEnabled,
         creditSalesEnabled = business.CreditSalesEnabled,
+        business.AllowProductPriceEditing,
+        business.PreventSellingBelowCost,
+        business.EnableDiscount,
+        business.DiscountType,
+        business.MaximumDiscountLimit,
         creditAvailable,
         revision = business.BillingSettingsRevision,
         salesPaused = !business.CashSalesEnabled && !(business.CreditSalesEnabled && creditAvailable)
@@ -304,6 +343,11 @@ public static class RetailBillingSettingsEndpoints
                       select (long?)membership.UserId).SingleOrDefaultAsync(cancellationToken);
     }
 
+    private static string AuditValue(bool cash, bool credit, bool edit, bool protect, bool discount,
+        string type, decimal limit) => FormattableString.Invariant(
+        $"cash={cash};credit={credit};edit={edit};protect={protect};discount={discount};{type}={limit}");
+
     private sealed record BillingSettingsRequest(bool CashSalesEnabled, bool CreditSalesEnabled,
-        int ExpectedRevision, string? Reason);
+        int ExpectedRevision, string? Reason, bool? AllowProductPriceEditing, bool? PreventSellingBelowCost,
+        bool? EnableDiscount, string? DiscountType, decimal? MaximumDiscountLimit);
 }
