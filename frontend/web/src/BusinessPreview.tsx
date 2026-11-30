@@ -18,6 +18,7 @@ import RetailMasters from './RetailMasters'
 export type BusinessPreviewModule = 'sales' | 'reports' | 'settings'
 export type SettingsTab = 'general' | 'print' | 'billing' | 'subscription' | 'staff' | 'masters'
 const settingsTabs: SettingsTab[] = ['general', 'print', 'billing', 'subscription', 'staff', 'masters']
+const settingsLabels = ['settings.general', 'settings.print', 'settings.billing', 'settings.subscription', 'nav.staff', 'nav.masters'] as const
 
 const modules = {
   sales: {
@@ -72,9 +73,9 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
   const dailySales = module === 'reports' && tab === 0 && dashboard.roleCode === 'Owner'
   const outstanding = module === 'reports' && tab === 1 && dashboard.roleCode === 'Owner'
 
-  return <div className="business-preview">
+  return <div className={'business-preview' + (module === 'settings' ? ' owner-settings' : '')}>
     <div className="business-preview-heading">
-      <h2>{item.title}</h2>
+      <h2>{module === 'settings' ? t('nav.settings') : item.title}</h2>
     </div>
 
     <div className="business-preview-tabs" role="tablist" aria-label={`${item.title} sections`}>
@@ -83,7 +84,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
         return <button type="button" role="tab" aria-selected={index === tab}
           className={index === tab ? 'is-active' : ''} key={entry.name}
           onClick={() => selectTab(index)}>
-          <TabIcon size={17} /> {module === 'settings' && index === 4 ? t('nav.staff') : module === 'settings' && index === 5 ? t('nav.masters') : entry.name}
+          <TabIcon size={17} aria-hidden="true" /> <span>{module === 'settings' ? t(settingsLabels[index]) : entry.name}</span>
         </button>
       })}
     </div>

@@ -99,5 +99,19 @@
   "pos.allCategories": "सभी श्रेणियाँ",
   "pos.previousPage": "पिछला",
   "pos.nextPage": "अगला",
-  "pos.page": "पृष्ठ"
+  "pos.page": "पृष्ठ",
+  "settings.general": "सामान्य",
+  "settings.print": "बिल और प्रिंट",
+  "settings.billing": "बिलिंग और भुगतान",
+  "settings.subscription": "सब्सक्रिप्शन और बिलिंग",
+  "staff.add": "स्टाफ जोड़ें",
+  "staff.intro": "स्टाफ का लॉगिन बनाएँ और शाखाएँ चुनें। ईमेल निमंत्रण की जरूरत नहीं है।",
+  "staff.cashUnavailable": "नकद बिलिंग उपलब्ध नहीं है।",
+  "staff.login": "लॉगिन ईमेल",
+  "staff.passwordHint": "कम से कम 12 अक्षर रखें। पासवर्ड निजी रूप से साझा करें।",
+  "staff.mismatch": "पासवर्ड मेल नहीं खाते।",
+  "staff.branches": "निर्धारित शाखाएँ",
+  "staff.active": "सक्रिय",
+  "staff.inactive": "निष्क्रिय",
+  "staff.manage": "प्रबंधित करें"
 }

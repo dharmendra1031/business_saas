@@ -350,3 +350,37 @@
   .business-shell .stock-transfer-workspace { padding-inline: 12px; }
   .stock-transfer-workspace .form-select, .stock-transfer-workspace .form-control { min-width: 0; }
 }
+
+/* Owner settings and staff: one clear action per row. */
+.owner-settings .business-preview-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.owner-settings .business-preview-tabs button { min-width:0; text-align:start; min-height:48px; }
+.owner-settings .business-preview-tabs button svg { flex-shrink:0; }
+.owner-settings .business-preview-tabs button span { overflow-wrap:anywhere; }
+.staff-workspace { padding:16px; min-width:0; }
+.staff-workspace-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px; }
+.staff-workspace-heading h2,.staff-workspace h3 { font-size:1rem; font-weight:750; color:#111827; overflow-wrap:anywhere; }
+.staff-workspace-heading .btn,.staff-manage { display:inline-flex; align-items:center; gap:6px; }
+.staff-workspace .product-form { margin:0; padding:14px; border:1px solid #dce5f2; border-radius:8px; }
+.staff-form-hint { color:#405367; font-size:.8rem; margin:10px 0; }
+.staff-single-branch { display:flex; flex-wrap:wrap; gap:8px; padding:10px; background:#f4f7fc; border-radius:8px; font-size:.85rem; margin-bottom:12px; }
+.staff-branch-choices .form-check { display:inline-flex; align-items:center; gap:8px; padding:8px 10px; margin:4px 8px 4px 0; border:1px solid #dce5f2; border-radius:7px; }
+.staff-branch-choices .form-check-input { margin:0; float:none; }
+.staff-status { display:inline-block; padding:3px 8px; border-radius:999px; font-size:.76rem; font-weight:700; }
+.staff-status.is-active { background:#e8f4ec; color:#166534; }
+.staff-status.is-inactive { background:#edf0f3; color:#475569; }
+.staff-mobile-meta { display:none; }
+.staff-row-actions { display:grid; gap:6px; margin-top:7px; }
+.staff-row-actions .btn { margin:0!important; white-space:normal; }
+@media(max-width:680px){
+.owner-settings .business-preview-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.staff-workspace { padding:12px; }
+.staff-table .staff-desktop-meta { display:none; }
+.staff-mobile-meta { display:block; color:#475569; margin-top:4px; font-size:.72rem; overflow-wrap:anywhere; }
+.staff-table { table-layout:fixed; width:100%; }
+.staff-table th:first-child { width:45%; }
+.staff-table th:nth-child(3) { width:24%; }
+.staff-table th,.staff-table td { padding:8px 4px; font-size:.78rem; vertical-align:top; }
+.staff-table .btn { font-size:.73rem; padding:6px; min-height:36px; }
+.staff-status { padding:3px 5px; overflow-wrap:anywhere; }
+.staff-manage { max-width:100%; flex-wrap:wrap; }
+}

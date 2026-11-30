@@ -1,9 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, post, SessionExpiredError, type StaffMember } from './api'
 import { ActionButton, useActionFeedback } from './ActionFeedback'
+import { useLocalization } from './Localization'
+import { ChevronDown, Plus } from 'lucide-react'
 
 export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, locations }: { businessId: number; canOperate: boolean; cashSaleEnabled: boolean; locations: { id: number; name: string }[] }) {
   const { run } = useActionFeedback()
+  const { t } = useLocalization()
+  const [expandedId, setExpandedId] = useState<number | null>(null)
   const [members, setMembers] = useState<StaffMember[]>([])
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -27,6 +31,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
     setLoading(true)
     setLoadFailed(false)
     setMembers([])
+    setExpandedId(null)
     setError('')
     api<StaffMember[]>(path)
       .then(list => { if (active) setMembers(list) })
@@ -69,6 +74,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
       await run('Resetting password…', 'Password reset. Previous sessions signed out.', () =>
         post<void>(path + '/' + resetting.userId + '/reset-password', { password, reason: reason.trim() }))
       setResetting(null)
+      setExpandedId(null)
     } catch {
       // Do not retain passwords after uncertain requests.
       setResetting(null)
@@ -108,7 +114,8 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   }
 
   function branchChoices() {
-    return <fieldset className="mb-2"><legend className="form-label">Assigned branches</legend>
+    if (adding && locations.length === 1) return <div className="staff-single-branch"><span>{t('staff.branches')}</span><strong>{locations[0].name}</strong></div>
+    return <fieldset className="staff-branch-choices mb-2"><legend className="form-label">{t('staff.branches')}</legend>
       {locations.map(location => <label key={location.id} className="form-check">
         <input className="form-check-input" type="checkbox" checked={locationIds.includes(location.id)} disabled={busy}
           onChange={event => setLocationIds(ids => event.target.checked ? [...ids, location.id] : ids.filter(id => id !== location.id))} />
@@ -135,14 +142,14 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
   }
 
   return (
-    <section className="content-section" aria-labelledby="team-heading">
-      <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
+    <section className="content-section staff-workspace" aria-labelledby="team-heading">
+      <div className="staff-workspace-heading">
         <h2 id="team-heading" className="mb-0">Team Access</h2>
         {canOperate && !adding && !editing && !resetting && <button type="button" className="btn btn-primary" disabled={busy || loading || loadFailed}
-          onClick={() => { setEmail(''); setPassword(''); setPasswordConfirm(''); setRole('Manager'); setLocationIds(locations.length === 1 ? [locations[0].id] : []); setConfirmRemove(null); setAdding(true) }}>Add Team Member</button>}
+          onClick={() => { setEmail(''); setPassword(''); setPasswordConfirm(''); setRole('Manager'); setLocationIds(locations.length === 1 ? [locations[0].id] : []); setConfirmRemove(null); setAdding(true) }}><Plus size={17} aria-hidden="true" /> {t('staff.add')}</button>}
       </div>
       <p className="text-secondary small mb-3">
-        Create staff login credentials directly. No email invitation is required. Managers and cashiers can work only in assigned branches. {cashSaleEnabled ? "Cashiers can record cash sales." : "Cash checkout is unavailable."}
+        {t('staff.intro')} {!cashSaleEnabled && t('staff.cashUnavailable')}
       </p>
       {error && <div className="alert alert-danger" role="alert">{error}</div>}
       {!canOperate && <p role="status">Team access is read-only while the subscription is inactive.</p>}
@@ -150,7 +157,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
         <h3>New team member</h3>
         <div className="form-grid">
         <div>
-          <label className="form-label" htmlFor="staff-email">Account email</label>
+          <label className="form-label" htmlFor="staff-email">{t('staff.login')}</label>
           <input id="staff-email" className="form-control" type="email" autoFocus autoComplete="off" disabled={busy}
             value={email} onChange={event => setEmail(event.target.value)}
             placeholder="person@example.com" maxLength={256} required />
@@ -176,6 +183,8 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
           </select>
         </div>
         </div>
+        <p className="staff-form-hint">{t('staff.passwordHint')}</p>
+        {passwordConfirm && password !== passwordConfirm && <p className="small text-danger" role="status">{t('staff.mismatch')}</p>}
         {branchChoices()}
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => { setAdding(false); setPassword(''); setPasswordConfirm('') }}>Cancel</button>
@@ -217,17 +226,25 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
             onClick={() => setReload(value => value + 1)}>Retry loading team</button>
           : members.length === 0 ? <p className="text-secondary">No team members yet.</p>
             : <div className="table-responsive">
-            <table className="table table-sm align-middle mb-0">
-              <thead><tr><th scope="col">Account</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Branches</th><th scope="col" className="text-end">Action</th></tr></thead>
+            <table className="table table-sm align-middle mb-0 staff-table">
+              <thead><tr><th scope="col">Account</th><th scope="col" className="staff-desktop-meta">Role</th><th scope="col">Status</th><th scope="col" className="staff-desktop-meta">Branches</th><th scope="col" className="text-end">Action</th></tr></thead>
               <tbody>
                 {members.map(member => (
                   <tr key={member.userId}>
-                    <td className="text-break">{member.email}</td>
-                    <td>{member.roleCode}</td>
-                    <td>{member.isActive === false ? 'Inactive' : 'Active'}</td>
-                    <td>{member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</td>
+                    <td className="text-break"><strong>{member.email}</strong>
+                      <small className="staff-mobile-meta">{member.roleCode} · {member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</small>
+                    </td>
+                    <td className="staff-desktop-meta">{member.roleCode}</td>
+                    <td><span className={'staff-status ' + (member.isActive === false ? 'is-inactive' : 'is-active')}>{member.isActive === false ? t('staff.inactive') : t('staff.active')}</span></td>
+                    <td className="staff-desktop-meta">{member.roleCode === 'Owner' ? 'All branches' : locations.filter(x => member.locationIds?.includes(x.id)).map(x => x.name).join(', ') || 'No branch access'}</td>
                     <td className="text-end">
-                      {member.roleCode !== 'Owner' && <>
+                      {member.roleCode !== 'Owner' && <button type="button" className="btn btn-outline-secondary btn-sm staff-manage"
+                        disabled={!canOperate || busy} aria-expanded={expandedId === member.userId}
+                        onClick={() => { setExpandedId(id => id === member.userId ? null : member.userId); setConfirmRemove(null) }}>
+                        {t('staff.manage')} <ChevronDown size={14} aria-hidden="true" />
+                      </button>}
+                      {member.roleCode !== 'Owner' && expandedId === member.userId && <div className="staff-row-actions">
+                      <>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
                           onClick={() => { setResetting(member); setPassword(''); setPasswordConfirm(''); setReason(''); setConfirmRemove(null) }}>Reset password</button>
                         <button type="button" className="btn btn-outline-secondary btn-sm me-1" disabled={!canOperate || busy}
@@ -248,6 +265,7 @@ export default function TeamMembers({ businessId, canOperate, cashSaleEnabled, l
                         : <button type="button" className="btn btn-outline-danger btn-sm"
                             disabled={!canOperate || busy} onClick={() => setConfirmRemove(member.userId)}
                             aria-label={`Remove ${member.email}`}>Remove</button>)}
+                      </div>}
                     </td>
                   </tr>
                 ))}

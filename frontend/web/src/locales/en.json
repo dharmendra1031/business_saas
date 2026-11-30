@@ -99,5 +99,19 @@
   "pos.allCategories": "All categories",
   "pos.previousPage": "Previous",
   "pos.nextPage": "Next",
-  "pos.page": "Page"
+  "pos.page": "Page",
+  "settings.general": "General",
+  "settings.print": "Invoice & Print",
+  "settings.billing": "Billing & Payments",
+  "settings.subscription": "Subscription & billing",
+  "staff.add": "Add Team Member",
+  "staff.intro": "Create staff login details and choose their branches. No email invitation is needed.",
+  "staff.cashUnavailable": "Cash checkout is unavailable.",
+  "staff.login": "Login email",
+  "staff.passwordHint": "Use at least 12 characters. Share the password privately.",
+  "staff.mismatch": "Passwords do not match.",
+  "staff.branches": "Assigned branches",
+  "staff.active": "Active",
+  "staff.inactive": "Inactive",
+  "staff.manage": "Manage"
 }

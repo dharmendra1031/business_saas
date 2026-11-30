@@ -99,5 +99,19 @@
   "pos.allCategories": "جميع الفئات",
   "pos.previousPage": "السابق",
   "pos.nextPage": "التالي",
-  "pos.page": "صفحة"
+  "pos.page": "صفحة",
+  "settings.general": "عام",
+  "settings.print": "الفاتورة والطباعة",
+  "settings.billing": "الفوترة والمدفوعات",
+  "settings.subscription": "الاشتراك والفوترة",
+  "staff.add": "إضافة موظف",
+  "staff.intro": "أنشئ بيانات دخول الموظف وحدد فروعه. لا حاجة إلى دعوة بالبريد الإلكتروني.",
+  "staff.cashUnavailable": "الدفع النقدي غير متاح.",
+  "staff.login": "بريد تسجيل الدخول",
+  "staff.passwordHint": "استخدم 12 حرفًا على الأقل وشارك كلمة المرور بسرية.",
+  "staff.mismatch": "كلمتا المرور غير متطابقتين.",
+  "staff.branches": "الفروع المعينة",
+  "staff.active": "نشط",
+  "staff.inactive": "غير نشط",
+  "staff.manage": "إدارة"
 }

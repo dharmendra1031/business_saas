@@ -2887,6 +2887,7 @@ try {
         await t.page.getByRole('button', { name: 'Save', exact: true }).click()
         const staffRow = t.page.getByRole('row').filter({ hasText: 'new@example.test' })
         await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
         await staffRow.getByRole('button', { name: 'Reset password', exact: true }).click()
         await t.page.locator('#reset-staff-password').fill('ChangedPassword123!')
         await t.page.locator('#reset-staff-confirm').fill('ChangedPassword123!')
@@ -2895,12 +2896,20 @@ try {
         await staffRow.waitFor()
         assert.equal(staffResets, 1)
         t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
         await staffRow.getByRole('button', { name: 'Deactivate', exact: true }).click()
         await staffRow.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
         t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
         await staffRow.getByRole('button', { name: 'Activate', exact: true }).click()
         await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
         assert.equal(staffStatusWrites, 2)
+        for (const width of [360, 768, 1366]) {
+          await t.page.setViewportSize({ width, height: 820 })
+          assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Staff workspace must fit viewport')
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).waitFor()
+        }
+        await t.page.setViewportSize({ width: 1366, height: 768 })
         console.log('PASS Owner staff creation, password reset and active/inactive controls (mocked API)')
       }
       if (label === 'Sales & Returns') {
