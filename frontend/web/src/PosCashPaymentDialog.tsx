@@ -43,6 +43,7 @@ export default function PosCashPaymentDialog({
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     cashRef.current?.focus()
+    cashRef.current?.select()
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape' && !busyRef.current) {
         event.preventDefault()
@@ -95,6 +96,7 @@ export default function PosCashPaymentDialog({
           <input ref={cashRef} id="pos-cash-received" className="form-control pos-dialog-cash"
             type="number" min={amount} step="0.01" inputMode="decimal" required
             value={cash} onChange={event => onCashChange(event.target.value)} disabled={busy}
+            onFocus={event => event.currentTarget.select()} onClick={event => event.currentTarget.select()}
             aria-describedby="pos-cash-help" />
           <div className="pos-quick-cash" role="group" aria-label={t('pos.quickCash')}>
             <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || !Number.isFinite(amountCents)} onClick={() => onCashChange(amount.toFixed(2))}>{t('pos.exactAmount')}</button>

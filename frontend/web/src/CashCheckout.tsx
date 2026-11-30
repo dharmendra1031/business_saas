@@ -670,7 +670,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
     }
     if (retry) void recordSale()
     else {
-      if (total === 0) setCash('0')
+      // Default to exact tender for a new payment; retain an explicitly entered amount on reopening.
+      setCash(previous => total === 0 ? '0.00' : previous === '' ? total.toFixed(2) : previous)
       setShowPayment(true)
     }
   }
@@ -1139,6 +1140,8 @@ export default function CashCheckout({ userId, dashboard, onExit }: {
                 <input className="form-control form-control-sm" type="number" min="0" step="0.01" inputMode="decimal"
                   aria-label={`${t('pricing.sellingPrice')} · ${line.name}`} disabled={busy || scanBusy}
                   value={line.editedUnitPrice ?? line.expectedUnitPrice}
+                  onFocus={event => event.currentTarget.select()}
+                  onClick={event => event.currentTarget.select()}
                   onChange={event => {
                     const value = event.target.value
                     setBasket(previous => previous.map(item => item.productId === line.productId ? {
