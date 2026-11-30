@@ -256,7 +256,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setTransfersOpen(false); setTransferSource(undefined); setReload(value => value + 1) }}>Stock</button>
       <button type="button" className="btn btn-sm btn-primary" aria-pressed="true">Stock Transfer</button>
     </div>
-    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} initialSource={transferSource} />
+    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} initialSource={transferSource} suggestedSource={isOwner ? locationId : undefined} />
   </section>
 
   return (
@@ -319,6 +319,8 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
 
       {!opening && !adjustmentsOpen && historyProductId === null && <>
       <div className="d-flex flex-wrap justify-content-end gap-2 px-3 mt-2">
+        {isOwner && canOperate && locations.length > 1 && <button type="button" className="btn btn-primary btn-sm"
+          onClick={() => { setTransferSource(locationId); setTransfersOpen(true) }}>Transfer stock</button>}
         {canOperate && <button type="button" className="btn btn-outline-primary btn-sm" onClick={() => setQuickOpening(true)}>Quick Opening Stock</button>}
         <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => { setAdjusting(null); setAdjustmentsOpen(true) }}>Stock adjustments</button></div>
       <form className="masters-search business-stock-search" onSubmit={event => {

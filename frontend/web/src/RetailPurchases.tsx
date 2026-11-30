@@ -846,7 +846,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 <div className="table-responsive">
                   <table className="table table-sm align-middle business-record-table">
                     <thead><tr><th>Product</th><th className="text-end">Remaining</th>
-                      <th>Receive now</th>{roleCode === 'Owner' && <th className="text-end">Pending after</th>}</tr></thead>
+                      <th scope="col">Receive now</th>{roleCode === 'Owner' && <th scope="col" className="text-end">Pending after</th>}</tr></thead>
                     <tbody>{detail.lines.filter(x => x.remainingQuantity > 0).map(line => <tr key={line.id}>
                       <td>{line.name}{line.unitCode && <span className="product-secondary">{line.unitCode}</span>}</td>
                       <td className="text-end">{line.remainingQuantity.toFixed(3)}</td>

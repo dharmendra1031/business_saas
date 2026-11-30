@@ -339,3 +339,14 @@
 .purchase-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .purchase-action-hint { flex-basis: 100%; color: #405367; font-size: .8rem; text-align: end; }
 .purchase-receiving-summary { margin: 12px 0 0; padding: 10px 12px; background: #f4f7fc; border: 1px solid #dce5f2; border-radius: 7px; color: #23476f; font-size: .86rem; font-weight: 650; }
+
+/* Stock and transfer workspace: preserve compact gutters and keep wide ledgers scrollable. */
+.business-shell .stock-transfer-workspace { min-width: 0; padding-inline: 18px; }
+.stock-transfer-workspace .table-responsive { max-width: 100%; }
+.stock-transfer-entry { min-width: 0; }
+.stock-transfer-entry input[type="number"] { min-width: 84px; }
+.stock-transfer-entry .btn { white-space: normal; }
+@media (max-width: 600px) {
+  .business-shell .stock-transfer-workspace { padding-inline: 12px; }
+  .stock-transfer-workspace .form-select, .stock-transfer-workspace .form-control { min-width: 0; }
+}
