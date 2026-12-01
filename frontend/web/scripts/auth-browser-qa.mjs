@@ -1621,6 +1621,130 @@ try {
   }
 
   {
+    // Draft payment badges must come from the joined server record, not
+    // only from the first page of the independent payment-request register.
+    const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })
+    const requestPages = [], capturePages = []
+    let draftReads = 0, planReads = 0
+    await t.page.route('**/api/platform/plans', route => {
+      planReads++
+      return response(route, 200, { items: [], unknownPlanAssignments: 0 })
+    })
+    await t.page.route('**/api/platform/billing/drafts?*', route => {
+      draftReads++
+      return response(route, 200, {
+        items: [{
+          id: 7, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
+          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-11-01',
+          periodEndDate: '2026-12-01', currencyCode: 'INR', amount: 1099,
+          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
+          paymentRequestId: 900, paymentStatus: 'Captured'
+        }, {
+          id: 8, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
+          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-12-01',
+          periodEndDate: '2027-01-01', currencyCode: 'INR', amount: 1099,
+          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
+          paymentRequestId: null, paymentStatus: null
+        }], total: 2, page: 1, pageSize: 20
+      })
+    })
+    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
+      requestPages.push(page)
+      return response(route, 200, {
+        // Request #900 is not in the first page, so the first page cannot be
+        // used to decide whether billing draft #7 has already been prepared.
+        items: page === 1 ? Array.from({ length: 20 }, (_, i) => ({
+          id: 100 + i, billingDraftId: 50 + i, businessId: 12,
+          businessName: 'Other Retail', currencyCode: 'INR', amount: 100,
+          status: 'AwaitingGateway'
+        })) : [{
+          id: 900, billingDraftId: 7, businessId: 11,
+          businessName: 'Paid Retail', currencyCode: 'INR', amount: 1099,
+          status: 'Captured'
+        }],
+        total: 21, page, pageSize: 20
+      })
+    })
+    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
+      capturePages.push(page)
+      return response(route, 200, {
+        items: [{ id: page, paymentRequestId: 900,
+          providerPaymentId: 'pay_test_verified', businessId: 11,
+          businessName: 'Paid Retail', amount: 1099, currencyCode: 'INR',
+          refundedAmount: 0, netAmount: 1099, activationStatus: 'Activated' }],
+        total: 21, page, pageSize: 20, unresolvedOrders: []
+      })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
+      .filter({ hasText: 'Plans & Billing' }).click()
+    await t.page.getByRole('heading', { name: 'Plans & Billing' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Subscription Plans' }).waitFor()
+    await t.page.getByText('0 plan types', { exact: true }).waitFor()
+    assert.equal(planReads, 1)
+    await t.page.getByRole('tab', { name: 'Billing Drafts' }).click()
+    await t.page.getByRole('heading', { name: 'Billing Draft History' }).waitFor()
+    await t.page.getByText('Captured — verified').waitFor()
+    await t.page.getByText('Request #900').waitFor()
+    const capturedDraft = t.page.getByRole('row').filter({ hasText: 'Captured — verified' })
+    assert.equal(await capturedDraft.getByRole('button', { name: 'Prepare Payment' }).count(),
+      0, 'Existing captured draft may never expose a duplicate payment preparation action')
+    assert.equal(requestPages.length, 0, 'Hidden payment requests must not load')
+    assert.equal(capturePages.length, 0, 'Hidden reconciliation must not load')
+    const historyLayout = () => t.page.locator('h2').filter({ hasText: 'Billing Draft History' }).evaluate(el => {
+      const rect = el.closest('section').getBoundingClientRect()
+      return { width: rect.width, height: rect.height, scrollHeight: document.documentElement.scrollHeight }
+    })
+    const before = await historyLayout()
+    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
+    const modal = t.page.getByRole('dialog', { name: 'Prepare Payment Request for Draft #8' })
+    await modal.waitFor()
+    assert.deepEqual(await historyLayout(), before, 'Payment preparation must not expand billing history')
+    await modal.getByLabel('Reason').fill('Discard this reason')
+    await t.page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
+    assert.equal(await modal.getByLabel('Reason').inputValue(), '')
+    let attemptedPreparation = 0
+    await t.page.route('**/api/platform/billing/drafts/8/payment-requests', route => {
+      assert.equal(route.request().method(), 'POST')
+      const body = route.request().postDataJSON()
+      assert.equal(body.reason, 'Approved payment preparation')
+      assert.ok(body.requestKey)
+      attemptedPreparation++
+      return response(route, 409, { message: 'Payment preparation rejected.' })
+    })
+    await modal.getByLabel('Reason').fill('Approved payment preparation')
+    await modal.getByRole('button', { name: 'Confirm Preparation' }).click()
+    await modal.getByRole('alert').getByText('Payment preparation rejected.').waitFor()
+    assert.equal(await modal.getByLabel('Reason').inputValue(), 'Approved payment preparation')
+    assert.equal(attemptedPreparation, 1)
+    assert.deepEqual(await historyLayout(), before, 'Rejected preparation must preserve register layout')
+    await modal.getByRole('button', { name: 'Cancel' }).click()
+    await modal.waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: 'Payment Requests', exact: true }).click()
+    await t.page.getByText('21 payment requests · Page 1').waitFor()
+    assert.equal(capturePages.length, 0)
+    await t.page.getByRole('button', { name: 'Next requests' }).click()
+    await t.page.getByText('21 payment requests · Page 2').waitFor()
+    assert.deepEqual(requestPages.slice(-2), [1, 2])
+    await t.page.getByRole('button', { name: 'Reconciliation', exact: true }).click()
+    await t.page.getByText('Page 1.', { exact: false }).waitFor()
+    await t.page.getByRole('button', { name: 'Next captures' }).click()
+    await t.page.getByText('Page 2.', { exact: false }).waitFor()
+    assert.deepEqual(capturePages, [1, 2])
+    assert.deepEqual(requestPages, [1, 2])
+    assert.equal(draftReads, 1, 'Paging payment and capture registers must not reload draft history')
+    assert.equal(planReads, 1, 'Billing operations must not reload the hidden plan catalog')
+    await t.screenshot('SA-billing-captured-status-pagination')
+    await t.check()
+    await t.context.close()
+    console.log('PASS billing paid status and independent payment/reconciliation pagination')
+  }
+
+  {
     const t = await scenario('super-admin-edit-all-five-plans', { role: 'Platform' })
     const plans = ['Starter', 'Growth', 'Professional', 'Business', 'Enterprise'].map(name => ({
       code: name.toUpperCase(), name, isPublic: name !== 'Enterprise', assignedBusinesses: 0,
@@ -3920,125 +4044,6 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS Super Admin starter template product selection and save UI (mocked API)')
-  }
-
-  {
-    // Draft payment badges must come from the joined server record, not
-    // only from the first page of the independent payment-request register.
-    const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })
-    const requestPages = [], capturePages = []
-    let draftReads = 0, planReads = 0
-    await t.page.route('**/api/platform/plans', route => {
-      planReads++
-      return response(route, 200, { items: [], unknownPlanAssignments: 0 })
-    })
-    await t.page.route('**/api/platform/billing/drafts?*', route => {
-      draftReads++
-      return response(route, 200, {
-        items: [{
-          id: 7, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
-          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-11-01',
-          periodEndDate: '2026-12-01', currencyCode: 'INR', amount: 1099,
-          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
-          paymentRequestId: 900, paymentStatus: 'Captured'
-        }, {
-          id: 8, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
-          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-12-01',
-          periodEndDate: '2027-01-01', currencyCode: 'INR', amount: 1099,
-          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
-          paymentRequestId: null, paymentStatus: null
-        }], total: 2, page: 1, pageSize: 20
-      })
-    })
-    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
-      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
-      requestPages.push(page)
-      return response(route, 200, {
-        // Request #900 is not in the first page, so the first page cannot be
-        // used to decide whether billing draft #7 has already been prepared.
-        items: page === 1 ? Array.from({ length: 20 }, (_, i) => ({
-          id: 100 + i, billingDraftId: 50 + i, businessId: 12,
-          businessName: 'Other Retail', currencyCode: 'INR', amount: 100,
-          status: 'AwaitingGateway'
-        })) : [{
-          id: 900, billingDraftId: 7, businessId: 11,
-          businessName: 'Paid Retail', currencyCode: 'INR', amount: 1099,
-          status: 'Captured'
-        }],
-        total: 21, page, pageSize: 20
-      })
-    })
-    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
-      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
-      capturePages.push(page)
-      return response(route, 200, {
-        items: [{ id: page, paymentRequestId: 900,
-          providerPaymentId: 'pay_test_verified', businessId: 11,
-          businessName: 'Paid Retail', amount: 1099, currencyCode: 'INR',
-          refundedAmount: 0, netAmount: 1099, activationStatus: 'Activated' }],
-        total: 21, page, pageSize: 20, unresolvedOrders: []
-      })
-    })
-    await t.login()
-    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
-      .filter({ hasText: 'Plans & Billing' }).click()
-    await t.page.getByRole('heading', { name: 'Plans & Billing' }).waitFor()
-    await t.page.getByRole('heading', { name: 'Subscription Plans' }).waitFor()
-    await t.page.getByText('0 plan types', { exact: true }).waitFor()
-    assert.equal(planReads, 1)
-    await t.page.getByRole('tab', { name: 'Billing Drafts' }).click()
-    await t.page.getByRole('heading', { name: 'Billing Draft History' }).waitFor()
-    await t.page.getByText('Captured — verified').waitFor()
-    await t.page.getByText('Request #900').waitFor()
-    const capturedDraft = t.page.getByRole('row').filter({ hasText: 'Captured — verified' })
-    assert.equal(await capturedDraft.getByRole('button', { name: 'Prepare Payment' }).count(),
-      0, 'Existing captured draft may never expose a duplicate payment preparation action')
-    await t.page.getByText('21 payment requests · Page 1').waitFor()
-    await t.page.getByText('Page 1.', { exact: false }).waitFor()
-    const historyLayout = () => t.page.locator('h2').filter({ hasText: 'Billing Draft History' }).evaluate(el => {
-      const rect = el.closest('section').getBoundingClientRect()
-      return { width: rect.width, height: rect.height, scrollHeight: document.documentElement.scrollHeight }
-    })
-    const before = await historyLayout()
-    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
-    const modal = t.page.getByRole('dialog', { name: 'Prepare Payment Request for Draft #8' })
-    await modal.waitFor()
-    assert.deepEqual(await historyLayout(), before, 'Payment preparation must not expand billing history')
-    await modal.getByLabel('Reason').fill('Discard this reason')
-    await t.page.keyboard.press('Escape')
-    await modal.waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
-    assert.equal(await modal.getByLabel('Reason').inputValue(), '')
-    let attemptedPreparation = 0
-    await t.page.route('**/api/platform/billing/drafts/8/payment-requests', route => {
-      assert.equal(route.request().method(), 'POST')
-      const body = route.request().postDataJSON()
-      assert.equal(body.reason, 'Approved payment preparation')
-      assert.ok(body.requestKey)
-      attemptedPreparation++
-      return response(route, 409, { message: 'Payment preparation rejected.' })
-    })
-    await modal.getByLabel('Reason').fill('Approved payment preparation')
-    await modal.getByRole('button', { name: 'Confirm Preparation' }).click()
-    await modal.getByRole('alert').getByText('Payment preparation rejected.').waitFor()
-    assert.equal(await modal.getByLabel('Reason').inputValue(), 'Approved payment preparation')
-    assert.equal(attemptedPreparation, 1)
-    assert.deepEqual(await historyLayout(), before, 'Rejected preparation must preserve register layout')
-    await modal.getByRole('button', { name: 'Cancel' }).click()
-    await modal.waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'Next requests' }).click()
-    await t.page.getByText('21 payment requests · Page 2').waitFor()
-    assert.deepEqual(requestPages.slice(-2), [1, 2])
-    await t.page.getByRole('button', { name: 'Next captures' }).click()
-    await t.page.getByText('Page 2.', { exact: false }).waitFor()
-    assert.deepEqual(capturePages, [1, 2])
-    assert.deepEqual(requestPages, [1, 2])
-    assert.equal(draftReads, 1, 'Paging payment and capture registers must not reload draft history')
-    assert.equal(planReads, 1, 'Billing operations must not reload the hidden plan catalog')
-    await t.screenshot('SA-billing-captured-status-pagination')
-    await t.check()
-    await t.context.close()
-    console.log('PASS billing paid status and independent payment/reconciliation pagination')
   }
 
   {
