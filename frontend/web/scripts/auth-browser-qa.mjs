@@ -1049,6 +1049,11 @@ try {
       await t.page.getByRole('combobox',{name:previous,exact:true}).selectOption(lang)
       await t.page.getByRole('heading',{name:heading,exact:true}).waitFor()
       await t.page.waitForFunction(d=>document.documentElement.dir===d,direction)
+      const n = value => value.toLocaleString(lang)
+      const approvalLabel = lang === 'hi' ? n(3)+' मसौदा खरीद आदेश देखें' : lang === 'ar' ? 'مراجعة '+n(3)+' طلبات شراء مسودة' : 'Review 3 draft purchase orders'
+      const stockLabel = lang === 'hi' ? n(2)+' स्टॉक अलर्ट · '+n(1)+' स्टॉक समाप्त' : lang === 'ar' ? n(2)+' تنبيه مخزون · '+n(1)+' نفاد المخزون' : '2 stock alerts · 1 out of stock'
+      await t.page.getByRole('button',{name:approvalLabel,exact:true}).waitFor()
+      await t.page.getByText(stockLabel,{exact:true}).waitFor()
       for(const width of [360,390,768,1024,1366,1920]) {
         await t.page.setViewportSize({width,height:820})
         assert.ok(await t.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),lang+' at '+width)

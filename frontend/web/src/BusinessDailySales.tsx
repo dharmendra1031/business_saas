@@ -49,7 +49,7 @@ export default function BusinessDailySales({ dashboard, initialScope }: { dashbo
         {locations.length === 1 ? <div className="fw-semibold">{locations[0].name}</div> :
           <MasterLookup id="daily-sales-location" title="Select report location" value={locationId}
             emptyLabel="Select location" options={[{ id: 0, name: 'All locations' }, ...locations]} onChange={setLocationId} />}</div>
-      <label>Sales scope<select className="form-select" value={includeCredit ? 'all' : 'cash'}
+      <label>Sales scope<select aria-label="Sales scope" className="form-select" value={includeCredit ? 'all' : 'cash'}
         onChange={event => setIncludeCredit(event.target.value === 'all')}>
         <option value="cash">Cash only</option><option value="all">Cash + Credit</option>
       </select></label>

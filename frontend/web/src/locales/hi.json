@@ -205,5 +205,22 @@
   "dashboard.stockAlertScope": "केवल निर्धारित सीमा और दर्ज स्टॉक वाले उत्पादों की निगरानी होती है।",
   "dashboard.configureReorder": "स्टॉक अलर्ट के लिए उत्पादों में पुनः ऑर्डर की सीमा निर्धारित करें",
   "dashboard.noLocation": "कोई शाखा निर्धारित नहीं है। अपने व्यवसाय व्यवस्थापक से संपर्क करें।",
-  "dashboard.noLocationReview": "कोई शाखा निर्धारित नहीं है। व्यवस्थापक से अपनी पहुँच की जाँच करवाएँ।"
+  "dashboard.noLocationReview": "कोई शाखा निर्धारित नहीं है। व्यवस्थापक से अपनी पहुँच की जाँच करवाएँ।",
+  "dashboard.trialActive": "परीक्षण अवधि सक्रिय",
+  "dashboard.trialExpired": "परीक्षण अवधि समाप्त",
+  "dashboard.suspended": "निलंबित",
+  "dashboard.planActive": "प्लान सक्रिय",
+  "dashboard.subscriptionInactive": "सदस्यता निष्क्रिय",
+  "dashboard.noPlan": "कोई प्लान नहीं",
+  "dashboard.trialEnded": "समाप्त",
+  "dashboard.trialEnds": "समाप्ति",
+  "dashboard.subscriptionStatus": "सदस्यता की स्थिति",
+  "dashboard.reviewPurchaseOne": "{count} मसौदा खरीद आदेश देखें",
+  "dashboard.reviewPurchaseMany": "{count} मसौदा खरीद आदेश देखें",
+  "dashboard.stockAlertTotals": "{count} स्टॉक अलर्ट · {out} स्टॉक समाप्त",
+  "dashboard.stockAlertList": "स्टॉक पर ध्यान देने वाले उत्पाद",
+  "dashboard.stockAlertQuantity": "{quantity} शेष · {level} पर अलर्ट",
+  "dashboard.recentCashSales": "हाल की दर्ज नकद बिक्री",
+  "dashboard.cashReceipt": "नकद रसीद #{id}",
+  "dashboard.noCashSales": "अभी कोई नकद बिक्री दर्ज नहीं है।"
 }

@@ -205,5 +205,22 @@
   "dashboard.stockAlertScope": "Only configured products with recorded stock are monitored.",
   "dashboard.configureReorder": "Configure reorder levels in Products to enable stock alerts",
   "dashboard.noLocation": "No location assigned. Contact your business administrator.",
-  "dashboard.noLocationReview": "No location assigned. Ask your administrator to review access."
+  "dashboard.noLocationReview": "No location assigned. Ask your administrator to review access.",
+  "dashboard.trialActive": "Trial active",
+  "dashboard.trialExpired": "Trial expired",
+  "dashboard.suspended": "Suspended",
+  "dashboard.planActive": "Plan active",
+  "dashboard.subscriptionInactive": "Subscription inactive",
+  "dashboard.noPlan": "No plan",
+  "dashboard.trialEnded": "Ended",
+  "dashboard.trialEnds": "Ends",
+  "dashboard.subscriptionStatus": "Subscription status",
+  "dashboard.reviewPurchaseOne": "Review {count} draft purchase order",
+  "dashboard.reviewPurchaseMany": "Review {count} draft purchase orders",
+  "dashboard.stockAlertTotals": "{count} stock alerts · {out} out of stock",
+  "dashboard.stockAlertList": "Products needing stock attention",
+  "dashboard.stockAlertQuantity": "{quantity} remaining · Alert at {level}",
+  "dashboard.recentCashSales": "Recent recorded cash sales",
+  "dashboard.cashReceipt": "Cash receipt #{id}",
+  "dashboard.noCashSales": "No recorded cash sales yet."
 }

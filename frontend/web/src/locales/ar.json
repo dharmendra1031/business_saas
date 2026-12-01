@@ -205,5 +205,22 @@
   "dashboard.stockAlertScope": "تتم مراقبة المنتجات ذات الحد المحدد والمخزون المسجل فقط.",
   "dashboard.configureReorder": "حدد مستويات إعادة الطلب في المنتجات لتفعيل تنبيهات المخزون",
   "dashboard.noLocation": "لم يتم تعيين موقع. اتصل بمسؤول أعمالك.",
-  "dashboard.noLocationReview": "لم يتم تعيين موقع. اطلب من المسؤول مراجعة صلاحيات الوصول."
+  "dashboard.noLocationReview": "لم يتم تعيين موقع. اطلب من المسؤول مراجعة صلاحيات الوصول.",
+  "dashboard.trialActive": "الفترة التجريبية نشطة",
+  "dashboard.trialExpired": "انتهت الفترة التجريبية",
+  "dashboard.suspended": "معلق",
+  "dashboard.planActive": "الخطة نشطة",
+  "dashboard.subscriptionInactive": "الاشتراك غير نشط",
+  "dashboard.noPlan": "لا توجد خطة",
+  "dashboard.trialEnded": "انتهت",
+  "dashboard.trialEnds": "تنتهي",
+  "dashboard.subscriptionStatus": "حالة الاشتراك",
+  "dashboard.reviewPurchaseOne": "مراجعة {count} طلب شراء مسودة",
+  "dashboard.reviewPurchaseMany": "مراجعة {count} طلبات شراء مسودة",
+  "dashboard.stockAlertTotals": "{count} تنبيه مخزون · {out} نفاد المخزون",
+  "dashboard.stockAlertList": "المنتجات التي تحتاج إلى متابعة المخزون",
+  "dashboard.stockAlertQuantity": "المتبقي {quantity} · التنبيه عند {level}",
+  "dashboard.recentCashSales": "أحدث المبيعات النقدية المسجلة",
+  "dashboard.cashReceipt": "إيصال نقدي رقم {id}",
+  "dashboard.noCashSales": "لا توجد مبيعات نقدية مسجلة بعد."
 }
