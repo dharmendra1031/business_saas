@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { ArrowRight, Banknote, CreditCard, Receipt, RotateCcw, TrendingUp, Wallet } from 'lucide-react'
+import { ArrowRight, Banknote, CreditCard, Receipt, RotateCcw, ShoppingCart, TrendingUp, Wallet } from 'lucide-react'
 import { api, SessionExpiredError, type RetailDashboard } from './api'
 import { useLocalization } from './Localization'
 import { businessDate, reportPaths, validateDaily, validateOutstanding, validateInvoices, type DailyReport, type OutstandingReport, type InvoiceReport } from './ownerDashboardData'
@@ -45,7 +45,7 @@ function Card({name,icon,value,id,currency,tone='indigo'}:{name:string;icon:Reac
     <span className="owner-kpi-icon" aria-hidden="true">{icon}</span><small>{name}</small><strong>{value}</strong>
   </div>
 }
-export function OwnerSalesSummary({dashboard,reports,onReport}:{dashboard:RetailDashboard;reports:Reports;onReport:()=>void}) {
+export function OwnerSalesSummary({dashboard,reports,onReport,onStartBilling}:{dashboard:RetailDashboard;reports:Reports;onReport:()=>void;onStartBilling?:()=>void}) {
   const {t,locale}=useLocalization()
   const {sales,date,setDate,location,setLocation}=reports
   const currency=dashboard.business.currencyCode
@@ -53,7 +53,15 @@ export function OwnerSalesSummary({dashboard,reports,onReport}:{dashboard:Retail
   const rows=sales.read.status==='ready' ? sales.read.data.totals : null
   const displayRows=rows && (rows.length ? rows : [{currencyCode:currency,receiptCount:0,salesTotal:0,refundTotal:0,netSales:0,cashSales:0,creditSales:0,creditCollections:0}])
   return <section className="content-section owner-report-panel" aria-label={t('ownerDash.sales')}>
-    <div className="owner-report-heading"><h2>{t('ownerDash.sales')}</h2><button type="button" className="business-setup-alert-link" onClick={onReport}>{t('ownerDash.openReport')} <ArrowRight size={15}/></button></div>
+    <div className="owner-report-heading">
+      <h2>{t('ownerDash.sales')}</h2>
+      <div className="owner-report-heading-actions">
+        <button type="button" className="business-setup-alert-link" onClick={onReport}>{t('ownerDash.openReport')} <ArrowRight size={15}/></button>
+        {onStartBilling && <button type="button" className="btn btn-sm btn-primary" onClick={onStartBilling}>
+          <ShoppingCart size={16} aria-hidden="true" className="me-1" /> {t('dashboard.startBilling')}
+        </button>}
+      </div>
+    </div>
     <div className="owner-report-filters">
       <label>{t('ownerDash.date')}<input aria-label={t('ownerDash.date')} className="form-control" type="date" min="1900-01-01" max="9998-12-31" value={date} onChange={e=>setDate(e.target.value)}/></label>
       <label>{t('ownerDash.branch')}<select aria-label={t('ownerDash.branch')} className="form-select" value={location} onChange={e=>setLocation(Number(e.target.value))}><option value="0">{t('ownerDash.allBranches')}</option>{dashboard.locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>

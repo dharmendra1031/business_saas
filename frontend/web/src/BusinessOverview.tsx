@@ -1,4 +1,4 @@
-import { ArrowRight, Boxes, ClipboardCheck, Package, ShoppingCart, Store, Truck, Users, UserRound } from 'lucide-react'
+import { ArrowRight, Boxes, ClipboardCheck, Package, Truck, Users, UserRound } from 'lucide-react'
 import { useLocalization } from './Localization'
 import type { RetailDashboard } from './api'
 import { useOwnerReports, OwnerSalesSummary, OwnerOutstandingSummary, OwnerRecentInvoices } from './OwnerDashboardReports'
@@ -31,15 +31,8 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
     dashboard.canOperate ? 'Plan active' : 'Subscription inactive'
 
   return <div className="business-overview">
-    {isOwner ? <div className="owner-dashboard-hero">
-      <div className="owner-dashboard-heading"><span className="owner-heading-icon"><Store size={24} aria-hidden="true" /></span>
-        <div><h1>{t('ownerDash.title')}</h1><p>{dashboard.business.name}</p></div></div>
-      {hasProducts && dashboard.cashSaleEnabled && dashboard.canOperate && locations.length > 0 &&
-        <button type="button" className="btn btn-primary owner-start-billing" onClick={() => onNavigate('cash')}>
-          <ShoppingCart size={20} /> {t('dashboard.startBilling')} <ArrowRight size={17} aria-hidden="true" />
-        </button>}
-    </div> : <h1 className="visually-hidden">Business Dashboard</h1>}
-    <div className="business-dashboard-summary" aria-label="Subscription status">
+    <h1 className="visually-hidden">{isOwner ? t('ownerDash.title') : 'Business Dashboard'}</h1>
+    {(!isOwner || !dashboard.canOperate) && <div className="business-dashboard-summary" aria-label="Subscription status">
       <span>{subscription?.planCode ?? 'No plan'} · {status}
         {subscription?.status === 'Trial' && <>
           {' · '}{accessStatus === 'TrialExpired' ? 'Ended' : 'Ends'}{' '}
@@ -48,7 +41,7 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
           })}
         </>}
       </span>
-    </div>
+    </div>}
 
     {(!hasProducts || (isOwner && dashboard.hasInitializedStock === false)) &&
       <section className="content-section business-setup-panel" aria-labelledby="business-setup-title">
@@ -72,8 +65,8 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
       </button>}
     </section>}
     {hasProducts && <>
-      <section className="business-operational-section" aria-labelledby="business-overview-title">
-        <h2 id="business-overview-title">{isOwner ? t('ownerDash.overview') : 'Business Overview'}</h2>
+      {(!isOwner || (cash && (!reports.enabled || reports.sales.read.status === 'error'))) && <section className="business-operational-section" aria-labelledby="business-overview-title">
+        <h2 id="business-overview-title" className={isOwner ? 'visually-hidden' : undefined}>{isOwner ? t('ownerDash.overview') : 'Business Overview'}</h2>
         {cash && (!reports.enabled || reports.sales.read.status === 'error') && <div className="business-kpi-grid" aria-label={t('ownerDash.cashSnapshot')}>
             <div className="business-kpi-card"><small>{t('ownerDash.cashSnapshot')} · {cash.businessDate}</small>
               <strong>{money.format(cash.total)}</strong>
@@ -84,9 +77,10 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
               <span>{t('ownerDash.allBranches')}</span>
             </div>
         </div>}
-      </section>
+      </section>}
       {reports.enabled && <>
-        <OwnerSalesSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports')} />
+        <OwnerSalesSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports')}
+          onStartBilling={dashboard.cashSaleEnabled && dashboard.canOperate ? () => onNavigate('cash') : undefined} />
         <OwnerOutstandingSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports', undefined, 1)} />
       </>}
       {isOwner && <section className="content-section business-owner-actions" aria-label={t('dashboard.quickActions')}>
