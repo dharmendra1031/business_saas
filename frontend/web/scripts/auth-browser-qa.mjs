@@ -951,6 +951,7 @@ try {
     })
     await t.login()
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.locator('.business-kpi-card').first().waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 2,
       'Only verified cash metrics should occupy KPI cards')
     const heights = await t.page.locator('.business-kpi-card').evaluateAll(cards =>
@@ -967,6 +968,85 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS BUS-01 owner summary consumes the cash API contract')
+  }
+
+  {
+    const t = await scenario('owner-financial-dashboard', {role:'Owner',hasProducts:true,stockAlertsFixture:true,pendingApprovals:3,ownerPos:true,locationCount:2})
+    const calls = {dashboard:0,sales:0,invoices:0,outstanding:0}
+    t.page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/businesses/1/dashboard') calls.dashboard++
+    })
+    let failSales=false
+    await t.page.route('**/api/businesses/1/cash-sales/daily-report?*', route=>{
+      calls.sales++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.get('includeCredit'),'true')
+      if (failSales) return response(route,503,{message:'Fixture outage'})
+      const rows=q.get('locationId')==='1' ? [] : [
+        {currencyCode:'INR',receiptCount:4,salesTotal:300,refundTotal:40,netSales:260,cashSales:180,creditSales:120,creditCollections:70},
+        {currencyCode:'USD',receiptCount:1,salesTotal:25,refundTotal:5,netSales:20,cashSales:25,creditSales:0,creditCollections:0}
+      ]
+      return response(route,200,{date:q.get('date'),timeZoneId:'Asia/Kolkata',totals:rows})
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*',route=>{
+      calls.invoices++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.get('payment'),'All'); assert.equal(q.get('page'),'1'); assert.equal(q.get('fromDate'),q.get('toDate'))
+      const items=q.get('locationId')==='1' ? [] : [
+        {id:81,locationId:2,locationName:'Second Location',currencyCode:'INR',total:120,postedAtUtc:q.get('fromDate')+'T06:00:00Z',paymentMethod:'Credit',status:'Posted'},
+        {id:80,locationId:2,locationName:'Second Location',currencyCode:'INR',total:180,postedAtUtc:q.get('fromDate')+'T05:00:00Z',paymentMethod:'Cash',status:'Partial return'}
+      ]
+      return response(route,200,{items,total:items.length,pageSize:10,hasMore:false,totals:[]})
+    })
+    await t.page.route('**/api/businesses/1/customers/outstanding-report?*',route=>{
+      calls.outstanding++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.has('locationId'),false); assert.equal(q.has('date'),false)
+      return response(route,200,{businessDate:'2026-11-22',timeZoneId:'Asia/Kolkata',totals:[{currencyCode:'INR',outstanding:500,overdue:125}],items:[],hasMore:false})
+    })
+    await t.login()
+    const metric=(id,code='INR')=>t.page.locator('[data-metric="'+id+'"][data-currency="'+code+'"] strong')
+    await metric('netSales').waitFor(); await metric('outstanding').waitFor(); await t.page.locator('[data-invoice-id="81"]').waitFor()
+    assert.deepEqual(calls,{dashboard:1,sales:1,invoices:1,outstanding:1},'Exactly four initial data requests')
+    for(const [id,expected] of Object.entries({netSales:'260.00',cashSales:'180.00',creditSales:'120.00',refundTotal:'40.00',creditCollections:'70.00',receiptCount:'4',outstanding:'500.00',overdue:'125.00'}))
+      assert.ok((await metric(id).innerText()).includes(expected),id)
+    assert.ok((await metric('netSales','USD').innerText()).includes('20.00'))
+    assert.equal(await t.page.locator('[data-metric="lowStock"]').innerText(),'1')
+    assert.equal(await t.page.locator('[data-metric="outOfStock"]').innerText(),'1')
+    assert.equal(await t.page.locator('[data-metric="pendingApprovals"]').innerText(),'3')
+    assert.match(await t.page.locator('[data-invoice-id="81"]').innerText(),/Credit/)
+    assert.match(await t.page.locator('[data-invoice-id="80"]').innerText(),/Cash/)
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.waitForFunction(()=>document.querySelector('[data-metric="netSales"] strong')?.textContent?.includes('0.00') && !document.querySelector('[data-currency="USD"]'))
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    assert.equal(calls.outstanding,1,'Branch filter must not refetch all-location receivables')
+    assert.ok((await metric('outstanding').innerText()).includes('500.00'))
+    failSales=true
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('0')
+    await t.page.getByRole('alert').filter({hasText:'Report unavailable.'}).waitFor()
+    assert.equal(await metric('netSales').count(),0,'Failed report is not zero and not stale data')
+    assert.ok((await metric('overdue').innerText()).includes('125.00'))
+    failSales=false
+    await t.page.getByRole('region',{name:'Sales performance'}).getByRole('button',{name:'Retry',exact:true}).click()
+    await metric('netSales').waitFor()
+    assert.ok((await metric('netSales').innerText()).includes('260.00'))
+    for (const [lang,previous,heading,direction] of [['en','Language','Business Dashboard','ltr'],['hi','Language','व्यवसाय डैशबोर्ड','ltr'],['ar','भाषा','لوحة تحكم الأعمال','rtl']]) {
+      await t.page.getByRole('combobox',{name:previous,exact:true}).selectOption(lang)
+      await t.page.getByRole('heading',{name:heading,exact:true}).waitFor()
+      await t.page.waitForFunction(d=>document.documentElement.dir===d,direction)
+      for(const width of [360,390,768,1024,1366,1920]) {
+        await t.page.setViewportSize({width,height:820})
+        assert.ok(await t.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),lang+' at '+width)
+        await t.screenshot('owner-financial-'+lang+'-'+width)
+      }
+    }
+    await t.page.getByRole('combobox',{name:'اللغة',exact:true}).selectOption('en')
+    assert.equal(calls.outstanding,1,'Locale changes must not fetch reports')
+    await t.page.getByRole('region',{name:'Customer financials'}).getByRole('button',{name:'Open report'}).click()
+    await t.page.getByRole('tab',{name:'Outstanding',exact:true}).waitFor()
+    assert.equal(await t.page.getByRole('tab',{name:'Outstanding',exact:true}).getAttribute('aria-selected'),'true')
+    await t.check(); await t.context.close()
+    console.log('PASS Owner dashboard reports, financial scopes, four requests, currency separation, failure recovery and 18 visual cases')
   }
 
   {
@@ -3329,6 +3409,10 @@ try {
       role: 'Manager', hasProducts: true, pendingApprovals: 3,
       cashSalesFixture: true, stockAlertsFixture: true
     })
+    const ownerReportRequests = []
+    t.page.on('request', request => {
+      if (/\/(daily-report|business-receipts|outstanding-report)$/.test(new URL(request.url()).pathname)) ownerReportRequests.push(request.url())
+    })
     // Defense-in-depth: a malformed response must not expose owner receipts.
     await t.page.route('**/api/businesses/1/dashboard', route => {
       const malformed = dashboard('Owner', true, 3, 1, 1, true, true)
@@ -3339,6 +3423,9 @@ try {
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0,
       'Manager must not see owner-only financial and approval KPI cards')
+    assert.equal(await t.page.locator('.owner-finance-card').count(), 0)
+    assert.equal(await t.page.locator('.owner-workspace').count(), 0)
+    assert.deepEqual(ownerReportRequests, [], 'Manager must never request Owner-only report data')
     assert.equal(await t.page.getByRole('heading', { name: 'Recent Activity' }).count(), 0,
       'Manager must not see owner-only receipt totals')
     assert.equal(await t.page.getByRole('heading', { name: 'Attention Needed' }).count(), 0,

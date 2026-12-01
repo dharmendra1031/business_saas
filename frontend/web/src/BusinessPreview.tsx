@@ -49,17 +49,18 @@ const modules = {
   }
 } as const
 
-export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated, settingsTab, onSettingsTabChange }: {
+export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated, settingsTab, onSettingsTabChange, initialReportTab = 0 }: {
   module: BusinessPreviewModule
   dashboard: RetailDashboard
   userId: number
   onBillingUpdated?: () => void
   settingsTab: SettingsTab
   onSettingsTabChange: (tab: SettingsTab) => void
+  initialReportTab?: number
 }) {
   const { t } = useLocalization()
   const item = modules[module]
-  const [reportTab, setReportTab] = useState(0)
+  const [reportTab, setReportTab] = useState(module === 'reports' && initialReportTab === 1 ? 1 : 0)
   const tab = module === 'settings' ? settingsTabs.indexOf(settingsTab) : reportTab
   const selectTab = (index: number) => module === 'settings'
     ? onSettingsTabChange(settingsTabs[index]) : setReportTab(index)

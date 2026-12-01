@@ -1,24 +1,28 @@
-import { ArrowRight, Boxes, ClipboardCheck, Package, ShoppingCart, Truck, Users, UserRound } from 'lucide-react'
+import { ArrowRight, Boxes, ClipboardCheck, Package, ShoppingCart, Store, Truck, Users, UserRound } from 'lucide-react'
 import { useLocalization } from './Localization'
 import type { RetailDashboard } from './api'
+import { useOwnerReports, OwnerSalesSummary, OwnerOutstandingSummary, OwnerRecentInvoices } from './OwnerDashboardReports'
+import { stockCounts } from './ownerDashboardData'
 
-type SetupAction = 'masters' | 'products' | 'stock' | 'cash' | 'purchases' | 'customers' | 'suppliers' | 'team'
+type SetupAction = 'masters' | 'products' | 'stock' | 'cash' | 'purchases' | 'customers' | 'suppliers' | 'team' | 'sales' | 'reports'
 
 export default function BusinessOverview({ dashboard, onNavigate, onReviewApprovals }: {
   dashboard: RetailDashboard
-  onNavigate: (page: SetupAction, alertLocationId?: number) => void
+  onNavigate: (page: SetupAction, alertLocationId?: number, reportTab?: number) => void
   onReviewApprovals: () => void
 }) {
-  const { t } = useLocalization()
+  const { t, locale } = useLocalization()
+  const reports = useOwnerReports(dashboard)
   const { roleCode, locations, subscription, accessStatus, hasProducts, pendingApprovals } = dashboard
   const isOwner = roleCode === 'Owner'
   // Owner-only figures must remain hidden even if a server response is malformed.
   const cash = isOwner ? dashboard.cashSalesToday : null
-  const stockAlerts = dashboard.stockAlerts
-  const money = new Intl.NumberFormat(undefined, {
+  const stockAlerts = isOwner ? dashboard.stockAlerts : null
+  const counts = stockCounts(stockAlerts)
+  const money = new Intl.NumberFormat(locale, {
     style: 'currency', currency: dashboard.business.currencyCode
   })
-  const receiptDate = new Intl.DateTimeFormat(undefined, {
+  const receiptDate = new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium', timeStyle: 'short', timeZone: dashboard.business.timeZoneId
   })
   const status = accessStatus === 'Trial' ? 'Trial active' :
@@ -27,7 +31,14 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
     dashboard.canOperate ? 'Plan active' : 'Subscription inactive'
 
   return <div className="business-overview">
-    <h1 className="visually-hidden">Business Dashboard</h1>
+    {isOwner ? <div className="owner-dashboard-hero">
+      <div className="owner-dashboard-heading"><span className="owner-heading-icon"><Store size={24} aria-hidden="true" /></span>
+        <div><h1>{t('ownerDash.title')}</h1><p>{dashboard.business.name}</p></div></div>
+      {hasProducts && dashboard.cashSaleEnabled && dashboard.canOperate && locations.length > 0 &&
+        <button type="button" className="btn btn-primary owner-start-billing" onClick={() => onNavigate('cash')}>
+          <ShoppingCart size={20} /> {t('dashboard.startBilling')} <ArrowRight size={17} aria-hidden="true" />
+        </button>}
+    </div> : <h1 className="visually-hidden">Business Dashboard</h1>}
     <div className="business-dashboard-summary" aria-label="Subscription status">
       <span>{subscription?.planCode ?? 'No plan'} · {status}
         {subscription?.status === 'Trial' && <>
@@ -62,25 +73,26 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
     </section>}
     {hasProducts && <>
       <section className="business-operational-section" aria-labelledby="business-overview-title">
-        <h2 id="business-overview-title">Business Overview</h2>
-        {cash && <div className="business-kpi-grid">
-            <div className="business-kpi-card"><small>Today's Cash Sales</small>
+        <h2 id="business-overview-title">{isOwner ? t('ownerDash.overview') : 'Business Overview'}</h2>
+        {cash && (!reports.enabled || reports.sales.read.status === 'error') && <div className="business-kpi-grid" aria-label={t('ownerDash.cashSnapshot')}>
+            <div className="business-kpi-card"><small>{t('ownerDash.cashSnapshot')} · {cash.businessDate}</small>
               <strong>{money.format(cash.total)}</strong>
-              <span>Posted cash receipts only</span>
+              <span>{t('ownerDash.allBranches')}</span>
             </div>
-            <div className="business-kpi-card"><small>Cash Bills Today</small>
+            <div className="business-kpi-card"><small>{t('ownerDash.cashBillsSnapshot')} · {cash.businessDate}</small>
               <strong>{cash.billCount.toLocaleString()}</strong>
-              <span>Posted cash bills only</span>
+              <span>{t('ownerDash.allBranches')}</span>
             </div>
         </div>}
       </section>
+      {reports.enabled && <>
+        <OwnerSalesSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports')} />
+        <OwnerOutstandingSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports', undefined, 1)} />
+      </>}
       {isOwner && <section className="content-section business-owner-actions" aria-label={t('dashboard.quickActions')}>
         <div className="business-owner-actions-header">
           <h2>{t('dashboard.quickActions')}</h2>
-          {dashboard.cashSaleEnabled && dashboard.canOperate && locations.length > 0 &&
-            <button type="button" className="btn btn-primary owner-start-billing" onClick={() => onNavigate('cash')}>
-              <ShoppingCart size={20} /> {t('dashboard.startBilling')} <ArrowRight size={17} aria-hidden="true" />
-            </button>}
+
         </div>
         <div className="business-owner-actions-grid">
           {([
@@ -97,8 +109,15 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
         </div>
       </section>}
 
+      <div className="owner-dashboard-detail-grid">
       {(isOwner || locations.length === 0) && <section className="content-section business-dashboard-panel" aria-labelledby="business-attention-title">
-        <h2 id="business-attention-title">Attention Needed</h2>
+        <h2 id="business-attention-title">{isOwner ? t('ownerDash.attention') : 'Attention Needed'}</h2>
+        {isOwner && <p className="owner-report-caption">{t('ownerDash.allBranches')} · {t('ownerDash.alertScope')}</p>}
+        {isOwner && <div className="owner-alert-counts" aria-label={t('ownerDash.allBranches')}>
+          <div><span>{t('ownerDash.approvals')}</span><strong data-metric="pendingApprovals">{Number.isSafeInteger(pendingApprovals) && pendingApprovals >= 0 ? pendingApprovals.toLocaleString(locale) : '—'}</strong></div>
+          <div><span>{t('ownerDash.lowStock')}</span><strong data-metric="lowStock">{counts ? counts.low.toLocaleString(locale) : '—'}</strong></div>
+          <div><span>{t('ownerDash.outOfStock')}</span><strong data-metric="outOfStock">{counts ? counts.out.toLocaleString(locale) : '—'}</strong></div>
+        </div>}
         {isOwner && pendingApprovals > 0
           ? <button type="button" className="business-attention-action" onClick={onReviewApprovals}>
               <ClipboardCheck size={17} aria-hidden="true" />
@@ -131,8 +150,9 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
         {locations.length === 0 && <p role="status">No location assigned. Contact your business administrator.</p>}
       </section>}
 
-      {cash && <section className="content-section business-dashboard-panel" aria-labelledby="business-activity-title">
-        <h2 id="business-activity-title">Recent Activity</h2>
+      {reports.enabled && <OwnerRecentInvoices dashboard={dashboard} reports={reports} onReport={() => onNavigate('sales')} />}
+      {cash && (!reports.enabled || reports.invoices.read.status === 'error') && <section className="content-section business-dashboard-panel" aria-labelledby="business-activity-title">
+        <h2 id="business-activity-title">{t('ownerDash.recentActivity')}</h2><p className="owner-report-caption">{t('ownerDash.cashActivityScope')}</p>
         {cash.recentReceipts.length ? (
           <ul className="business-receipt-activity" aria-label="Recent recorded cash sales">
             {cash.recentReceipts.map(receipt => (
@@ -148,6 +168,7 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
           </ul>
         ) : <p>No recorded cash sales yet.</p>}
       </section>}
+      </div>
     </>}
     {locations.length === 0 && !hasProducts && <p className="business-location-warning" role="status">
       No location assigned. Ask your administrator to review access.

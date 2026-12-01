@@ -396,7 +396,10 @@ try {
     assert.equal(await managerPage.getByText("Today's Cash Sales", { exact: true }).count(), 0)
     assert.equal(await managerPage.getByLabel('Recent recorded cash sales').count(), 0)
     for (const restricted of [prefix + '/stock/locations/' + destination.id, creditPath + '?locationId=' + source.id,
-      prefix + '/customers/' + credit.customerId + '/credit-ledger', ownerRegisterSummaryPath]) {
+      prefix + '/customers/' + credit.customerId + '/credit-ledger', ownerRegisterSummaryPath,
+      prefix + '/cash-sales/daily-report?locationId=0&date=2026-11-22&includeCredit=true',
+      prefix + '/cash-sales/business-receipts?locationId=0&payment=All',
+      prefix + '/customers/outstanding-report?page=1']) {
       assert.equal((await managerContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }
     await captureResponsive(managerPage, 'manager-dashboard', managerPage.getByRole('heading', { name: 'Business Overview' }))
@@ -925,6 +928,50 @@ try {
   await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'INR', exact: true }) }).waitFor()
   await captureResponsive(page, 'daily-sales-cash-credit', page.getByRole('heading', { name: 'Daily Sales Report' }))
   console.log('PASS real consolidated cash and credit report, independent collection totals and responsive scope selection')
+  // Compare the Owner dashboard to the existing SQL-backed reports after real writes.
+  await page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+  await page.getByRole('region',{name:'Sales performance'}).waitFor()
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Business date').fill(reportDate)
+  const realMetric=(id,code)=>page.locator('[data-metric="'+id+'"][data-currency="'+code+'"] strong')
+  for(const row of combinedDaily.totals) {
+    for(const id of ['netSales','cashSales','creditSales','refundTotal','creditCollections','receiptCount']) {
+      const expected=id==='receiptCount' ? row[id].toLocaleString('en') : new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row[id])
+      await realMetric(id,row.currencyCode).waitFor()
+      assert.equal(await realMetric(id,row.currencyCode).innerText(),expected,'dashboard '+row.currencyCode+' '+id)
+    }
+  }
+  const ownerAging=await get(prefix+'/customers/outstanding-report?page=1&overdueOnly=false')
+  for(const row of ownerAging.totals) for(const id of ['outstanding','overdue']) {
+    await realMetric(id,row.currencyCode).waitFor()
+    assert.equal(await realMetric(id,row.currencyCode).innerText(),new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row[id]))
+  }
+  const ownerInvoices=await get(prefix+'/cash-sales/business-receipts?locationId=0&page=1&fromDate='+reportDate+'&toDate='+reportDate+'&payment=All&status=All')
+  for(const invoice of ownerInvoices.items.slice(0,5)) {
+    const item=page.locator('[data-invoice-id="'+invoice.id+'"]')
+    await item.waitFor(); assert.match(await item.innerText(),new RegExp(invoice.paymentMethod))
+  }
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Branch',{exact:true}).selectOption(String(source.id))
+  const branchReport=await get(dailyReportPath+source.id+'&includeCredit=true')
+  for(const row of branchReport.totals) {
+    const value=new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row.netSales)
+    await realMetric('netSales',row.currencyCode).waitFor()
+    assert.equal(await realMetric('netSales',row.currencyCode).innerText(),value)
+  }
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Branch',{exact:true}).selectOption('0')
+  for (const [lang,previous,heading,direction] of [['en','Language','Business Dashboard','ltr'],['hi','Language','व्यवसाय डैशबोर्ड','ltr'],['ar','भाषा','لوحة تحكم الأعمال','rtl']]) {
+    await page.getByRole('combobox',{name:previous,exact:true}).selectOption(lang)
+    await page.getByRole('heading',{name:heading,exact:true}).waitFor()
+    await page.waitForFunction(d=>document.documentElement.dir===d,direction)
+    for(const width of [360,390,768,1024,1366,1920]) {
+      await page.setViewportSize({width,height:820})
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Owner '+lang+' at '+width)
+      await page.screenshot({path:fileURLToPath(new URL('owner-financial-dashboard-'+lang+'-'+width+'.png',output)),fullPage:true})
+    }
+  }
+  await page.getByRole('combobox',{name:'اللغة',exact:true}).selectOption('en')
+  console.log('PASS real Owner Dashboard values match existing SQL-backed sales, aging and invoice reports')
+
 
   // Adopt a global product and verify all three local hierarchy levels, brand and unit.
   await page.locator('.app-sidebar').getByRole('button', { name: 'Products', exact: true }).click()
@@ -1171,7 +1218,8 @@ try {
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
       collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
-      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0', combinedDailyPath
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0', combinedDailyPath,
+      prefix + '/cash-sales/business-receipts?locationId=0&payment=All', prefix + '/customers/outstanding-report?page=1'
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }

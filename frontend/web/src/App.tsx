@@ -45,6 +45,7 @@ export default function App() {
   const [billingBusiness, setBillingBusiness] = useState<{ id: number; name: string } | null>(null)
   const [retailPage, setRetailPage] = useState<RetailPage>('overview')
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
+  const [initialReportTab, setInitialReportTab] = useState(0)
   const [error, setError] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
@@ -265,6 +266,7 @@ export default function App() {
     setApprovalList(false)
     setError('')
     if (section === 'stock') setStockAlertLocationId(null)
+    if (section === 'reports') setInitialReportTab(0)
     if (dashboard?.roleCode === 'Owner' && (section === 'team' || section === 'masters' || section === 'settings')) {
       setSettingsTab(section === 'team' ? 'staff' : section === 'masters' ? 'masters' : 'general')
       section = 'settings'
@@ -303,10 +305,11 @@ export default function App() {
     }} />
 
   const isPosView = page === 'retail' && retailPage === 'cash' && !!dashboard?.cashSaleEnabled
+  const isOwnerWorkspace = page === 'retail' && dashboard?.roleCode === 'Owner' && !isPosView
   const isBusinessOverview = page === 'retail' && retailPage === 'overview' && !!dashboard && dashboard.roleCode !== 'Cashier'
 
   return (
-    <div className={`app-shell${page === 'platform' ? ' platform-shell' : ''}${isPosView ? ' pos-shell' : ''}${page === 'retail' && dashboard?.roleCode !== 'Cashier' ? ' business-shell' : ''}`}>
+    <div className={`app-shell${page === 'platform' ? ' platform-shell' : ''}${isPosView ? ' pos-shell' : ''}${page === 'retail' && dashboard?.roleCode !== 'Cashier' ? ' business-shell' : ''}${isOwnerWorkspace ? ' owner-workspace' : ''}`}>
       {!isPosView && menuOpen && <button type="button" className="sidebar-scrim" aria-label={t('nav.close')}
         onClick={() => { setMenuOpen(false); menuToggle.current?.focus() }} />}
       {!isPosView && <aside id="main-navigation" className={`app-sidebar${menuOpen ? ' is-open' : ''}`}>
@@ -550,10 +553,11 @@ export default function App() {
                     : 'This business has no active subscription. Contact the platform administrator for help.'}
               </div>}
               {retailPage === 'overview' && dashboard.roleCode !== 'Cashier' && <>
-                <BusinessOverview dashboard={dashboard}
-                  onNavigate={(section, alertLocationId) => {
+                <BusinessOverview key={user?.id + ':' + dashboard.business.id + ':' + dashboard.roleCode} dashboard={dashboard}
+                  onNavigate={(section, alertLocationId, reportTab) => {
                     navigateRetail(section)
                     if (section === 'stock') setStockAlertLocationId(alertLocationId ?? null)
+                    if (section === 'reports') setInitialReportTab(reportTab ?? 0)
                   }}
                   onReviewApprovals={() => { setApprovalList(true); setRetailPage('purchases') }} />
               </>}
@@ -573,7 +577,7 @@ export default function App() {
               {(retailPage === 'sales' || retailPage === 'reports' || retailPage === 'settings') &&
                 dashboard.roleCode === 'Owner' && user && <BusinessPreview key={user.id + '-' + dashboard.business.id + '-' + retailPage}
                   module={retailPage} dashboard={dashboard} userId={user.id}
-                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab}
+                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab} initialReportTab={initialReportTab}
                   onBillingUpdated={() => void refreshDashboard(true)} />}
             </>
           )}
