@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, RefreshCw, Search, ShieldCheck, UserRound, Users, XCircle } from 'lucide-react'
 import { api, post, SessionExpiredError } from './api'
 
@@ -58,6 +58,14 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
   const [reason, setReason] = useState('')
   const [resetBusy, setResetBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const detailRequest = useRef<AbortController | null>(null)
+
+  function cancelDetailRequest() {
+    detailRequest.current?.abort()
+    detailRequest.current = null
+    setDetailLoading(false)
+  }
+  useEffect(() => () => detailRequest.current?.abort(), [])
 
   function clearReset() {
     setResetting(false); setPassword(''); setConfirmation(''); setReason('')
@@ -79,44 +87,53 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
   }
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setLoading(true)
     setError('')
     const params = new URLSearchParams({ page: String(page), search: term })
     if (verification) params.set('emailConfirmed', verification)
-    api<CustomerPage>(`/platform/customers?${params}`)
-      .then(result => { if (active) setList(result) })
+    api<CustomerPage>(`/platform/customers?${params}`, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setList(result) })
       .catch(cause => {
-        if (!active || cause instanceof SessionExpiredError) return
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
         setList(null)
         setError('Unable to load customer accounts. Check your access and retry.')
       })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [term, page, reload, verification])
 
   async function openCustomer(id: number) {
+    cancelDetailRequest()
+    const controller = new AbortController()
+    detailRequest.current = controller
     setError('')
     setDetailLoading(true)
     clearReset(); setNotice('')
     try {
-      setDetails(await api<CustomerDetails>(`/platform/customers/${id}`))
+      const result = await api<CustomerDetails>(`/platform/customers/${id}`, { signal: controller.signal })
+      if (!controller.signal.aborted && detailRequest.current === controller) setDetails(result)
     } catch (cause) {
-      if (!(cause instanceof SessionExpiredError))
+      if (!controller.signal.aborted && !(cause instanceof SessionExpiredError))
         setError('Unable to open customer details. Please retry.')
     } finally {
-      setDetailLoading(false)
+      if (detailRequest.current === controller) {
+        detailRequest.current = null
+        setDetailLoading(false)
+      }
     }
   }
 
   function applySearch(event: FormEvent) {
     event.preventDefault()
+    cancelDetailRequest()
     setPage(1)
     setTerm(search.trim())
     setDetails(null)
   }
 
   function closeDetails() {
+    cancelDetailRequest()
     setDetails(null)
     clearReset(); setNotice('')
     setError('')
@@ -201,10 +218,10 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
       <div>
         <span className="platform-kicker">PLATFORM MANAGEMENT</span>
         <h1>Customers</h1>
-        <p>Manage visibility of SaaS customer accounts and their businesses. No shop records are accessible here.</p>
+        <p>Manage business Owner accounts and their businesses. Staff accounts are excluded. No shop records are accessible here.</p>
       </div>
       <button className="btn btn-outline-secondary btn-sm" type="button" disabled={loading}
-        onClick={() => setReload(value => value + 1)}><RefreshCw size={15} /> Refresh</button>
+        onClick={() => { cancelDetailRequest(); setReload(value => value + 1) }}><RefreshCw size={15} /> Refresh</button>
     </div>
     <section className="content-section platform-directory-card" aria-label="Customer account directory">
       <div className="platform-directory-heading">
@@ -221,18 +238,18 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
             onChange={event => setSearch(event.target.value)} />
         </div>
         <select className="form-select platform-directory-filter" aria-label="Filter by account approval"
-          value={verification} onChange={event => { setVerification(event.target.value); setPage(1) }}>
+          value={verification} onChange={event => { cancelDetailRequest(); setVerification(event.target.value); setPage(1) }}>
           <option value="">All approval statuses</option>
           <option value="true">Approved</option>
           <option value="false">Not approved</option>
         </select>
         <button className="btn btn-primary" type="submit">Search</button>
         {(filtered || search) && <button className="btn btn-outline-secondary" type="button"
-          onClick={() => { setSearch(''); setTerm(''); setVerification(''); setPage(1) }}>Clear</button>}
+          onClick={() => { cancelDetailRequest(); setSearch(''); setTerm(''); setVerification(''); setPage(1) }}>Clear</button>}
       </form>
       {error && <div className="alert alert-danger" role="alert">{error}
         <button type="button" className="btn btn-outline-secondary btn-sm ms-2"
-          onClick={() => setReload(value => value + 1)}>Retry</button>
+          onClick={() => { cancelDetailRequest(); setReload(value => value + 1) }}>Retry</button>
       </div>}
       {detailLoading && <p role="status" className="text-secondary small px-3">Opening customer details…</p>}
       {loading ? <div className="platform-directory-loading" role="status">
@@ -266,10 +283,10 @@ export default function PlatformCustomers({ onViewBusiness }: { onViewBusiness: 
             `No customer accounts on page ${page}`}</p>
           {(page > 1 || page * list.pageSize < list.total) && <div className="platform-directory-pages">
             <button type="button" className="btn btn-outline-secondary btn-sm"
-              disabled={page <= 1} onClick={() => setPage(value => value - 1)}>Previous</button>
+              disabled={page <= 1} onClick={() => { cancelDetailRequest(); setPage(value => value - 1) }}>Previous</button>
             <span>Page {page}</span>
             <button type="button" className="btn btn-outline-secondary btn-sm"
-              disabled={page * list.pageSize >= list.total} onClick={() => setPage(value => value + 1)}>Next</button>
+              disabled={page * list.pageSize >= list.total} onClick={() => { cancelDetailRequest(); setPage(value => value + 1) }}>Next</button>
           </div>}
         </div>
       </>}

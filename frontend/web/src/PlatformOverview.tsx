@@ -219,31 +219,31 @@ export default function PlatformOverview({
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setLoading(true)
     setError('')
-    api<Overview>(`/platform/overview?months=${months}`)
-      .then(result => { if (active) setSummary(result) })
+    api<Overview>(`/platform/overview?months=${months}`, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setSummary(result) })
       .catch(cause => {
-        if (!active || cause instanceof SessionExpiredError) return
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
         setSummary(null)
         setError('Unable to load the platform dashboard. Please retry.')
       })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [months, reload])
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setRecentError(false)
-    api<RecentBusinessPage>('/platform/businesses?page=1&pageSize=5')
-      .then(result => { if (active) setRecent(result.items) })
+    api<RecentBusinessPage>('/platform/businesses?page=1&pageSize=5', { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setRecent(result.items) })
       .catch(cause => {
-        if (!active || cause instanceof SessionExpiredError) return
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
         setRecent([])
         setRecentError(true)
       })
-    return () => { active = false }
+    return () => controller.abort()
   }, [reload])
 
   const metrics = summary ? [

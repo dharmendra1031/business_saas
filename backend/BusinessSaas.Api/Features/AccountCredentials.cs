@@ -28,11 +28,15 @@ internal static class AccountCredentials
         return await users.ResetPasswordAsync(account, token, password);
     }
 
+    // The customer directory and credential checks share the existing owner-account policy.
+    internal static IQueryable<AppUser> OwnerAccounts(AppDbContext db) =>
+        db.Users.Where(x =>
+            !db.BusinessUsers.Any(m => m.UserId == x.Id && m.RoleCode != "Owner") &&
+            (db.BusinessUsers.Any(m => m.UserId == x.Id && m.RoleCode == "Owner") ||
+             db.PlatformAuditEvents.Any(e => e.TargetId == x.Id && e.TargetType == "User" && e.Action == "OwnerAccount.CreatedByAdmin")));
+
     internal static Task<bool> IsOwnerAccount(AppDbContext db, long id) =>
-        db.Users.AnyAsync(x => x.Id == id &&
-            !db.BusinessUsers.Any(m => m.UserId == id && m.RoleCode != "Owner") &&
-            (db.BusinessUsers.Any(m => m.UserId == id && m.RoleCode == "Owner") ||
-             db.PlatformAuditEvents.Any(e => e.TargetId == id && e.TargetType == "User" && e.Action == "OwnerAccount.CreatedByAdmin")));
+        OwnerAccounts(db).AnyAsync(x => x.Id == id);
 
     internal static void Audit(AppDbContext db, ClaimsPrincipal actor, long id, string action, string reason) =>
         db.PlatformAuditEvents.Add(new PlatformAuditEvent {

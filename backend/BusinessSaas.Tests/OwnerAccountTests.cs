@@ -59,6 +59,13 @@ public sealed class OwnerAccountTests
             Assert.False(await users.CheckPasswordAsync(account, "DifferentPassword123!"));
             Assert.Single(await db.PlatformAuditEvents.Where(x => x.Action == "OwnerAccount.CreatedByAdmin" && x.TargetId == id).ToListAsync());
         }
+        // A manually approved Owner counts before provisioning; the platform admin does not.
+        var initialOverview = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
+        var initialCustomers = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers");
+        Assert.Equal(1, initialOverview.GetProperty("totalCustomers").GetInt32());
+        Assert.Equal(1, initialCustomers.GetProperty("total").GetInt32());
+        Assert.Equal(id, initialCustomers.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal(0, initialCustomers.GetProperty("items")[0].GetProperty("ownedBusinessCount").GetInt32());
         var lookup = await admin.GetFromJsonAsync<JsonElement>("/api/platform/owner-lookup?email=" + Uri.EscapeDataString(email));
         Assert.Equal(id, lookup.GetProperty("id").GetInt64());
         var request = new { name = "Manual Owner Shop", businessTypeId = 1,
@@ -85,6 +92,19 @@ public sealed class OwnerAccountTests
         Assert.Equal(HttpStatusCode.NoContent, (await Send(manager, "/api/auth/login", new { email = managerEmail, password = staffPassword })).StatusCode);
         var reset = new { password = "ChangedPassword123!", reason = "Owner requested password reset" };
         Assert.Equal(HttpStatusCode.NotFound, (await Send(admin, $"/api/platform/owner-accounts/{staffId}/reset-password", reset)).StatusCode);
+        var cashier = await Send(owner, staffPath, new { email = "manual-cashier@example.test", password = staffPassword, roleCode = "Cashier" });
+        Assert.Equal(HttpStatusCode.OK, cashier.StatusCode);
+        var cashierId = (await cashier.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetInt64();
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/platform/customers/{staffId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/platform/customers/{cashierId}")).StatusCode);
+        var afterStaff = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
+        var ownerDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers");
+        Assert.Equal(1, afterStaff.GetProperty("totalCustomers").GetInt32());
+        Assert.Equal(1, ownerDirectory.GetProperty("total").GetInt32());
+        Assert.Equal(id, ownerDirectory.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal(1, ownerDirectory.GetProperty("items")[0].GetProperty("ownedBusinessCount").GetInt32());
+        var staffSearch = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers?search=manual-manager");
+        Assert.Equal(0, staffSearch.GetProperty("total").GetInt32());
         Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, staffPath + $"/{id}/reset-password", reset)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Send(owner, staffPath + $"/{id}/reset-password", reset)).StatusCode);
         // A real second business owner cannot mutate credentials from the first tenant.
@@ -114,6 +134,18 @@ public sealed class OwnerAccountTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await owner.GetAsync("/api/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Send(owner, "/api/auth/login", new { email, password })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await Send(owner, "/api/auth/login", new { email, reset.password })).StatusCode);
+        // Two businesses owned by one account must not increase the customer count.
+        var secondOwnedBusiness = new { name = "Second Manual Owner Shop", request.businessTypeId,
+            request.countryCode, request.currencyCode, request.timeZoneId, ownerEmail = email,
+            request.locationName, request.planCode, requestKey = "manual-owner-second-shop-20261201" };
+        Assert.Equal(HttpStatusCode.Created, (await Send(admin, "/api/platform/businesses", secondOwnedBusiness)).StatusCode);
+        var finalOverview = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
+        var finalDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers");
+        Assert.Equal(2, finalOverview.GetProperty("totalCustomers").GetInt32());
+        Assert.Equal(3, finalOverview.GetProperty("totalBusinesses").GetInt32());
+        Assert.Equal(2, finalDirectory.GetProperty("total").GetInt32());
+        var ownerRow = finalDirectory.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("id").GetInt64() == id);
+        Assert.Equal(2, ownerRow.GetProperty("ownedBusinessCount").GetInt32());
         foreach (var old in new[] { "/api/platform/owner-invitations", "/api/auth/owner-invitations/inspect", "/api/auth/owner-invitations/accept" })
             Assert.Equal(HttpStatusCode.NotFound, (await Send(admin, old, new { token = "obsolete" })).StatusCode);
     }

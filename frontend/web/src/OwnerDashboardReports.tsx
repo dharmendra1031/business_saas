@@ -55,8 +55,8 @@ export function OwnerSalesSummary({dashboard,reports,onReport}:{dashboard:Retail
   return <section className="content-section owner-report-panel" aria-label={t('ownerDash.sales')}>
     <div className="owner-report-heading"><h2>{t('ownerDash.sales')}</h2><button type="button" className="business-setup-alert-link" onClick={onReport}>{t('ownerDash.openReport')} <ArrowRight size={15}/></button></div>
     <div className="owner-report-filters">
-      <label>{t('ownerDash.date')}<input className="form-control" type="date" min="1900-01-01" max="9998-12-31" value={date} onChange={e=>setDate(e.target.value)}/></label>
-      <label>{t('ownerDash.branch')}<select className="form-select" value={location} onChange={e=>setLocation(Number(e.target.value))}><option value="0">{t('ownerDash.allBranches')}</option>{dashboard.locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
+      <label>{t('ownerDash.date')}<input aria-label={t('ownerDash.date')} className="form-control" type="date" min="1900-01-01" max="9998-12-31" value={date} onChange={e=>setDate(e.target.value)}/></label>
+      <label>{t('ownerDash.branch')}<select aria-label={t('ownerDash.branch')} className="form-select" value={location} onChange={e=>setLocation(Number(e.target.value))}><option value="0">{t('ownerDash.allBranches')}</option>{dashboard.locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label>
     </div>
     {!date ? <p>{t('ownerDash.chooseDate')}</p> : <>
       <ReadState resource={sales} t={t}/>
