@@ -21,7 +21,7 @@ internal static class GlobalMasterEndpoints
     internal static void MapGlobalMasterEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/platform/global-masters/{kind}").RequireAuthorization();
-        group.MapGet("", async (string kind, string? search, long? afterId, int? level, long? parentId, long? id,
+        group.MapGet("", async (string kind, string? search, long? afterId, int? level, long? parentId, long? id, bool? activeOnly,
             ClaimsPrincipal user, IConfiguration config, AppDbContext db, CancellationToken ct) =>
         {
             if (!PlatformOwner.IsOwner(user, config)) return Results.Forbid();
@@ -41,6 +41,7 @@ internal static class GlobalMasterEndpoints
             else if (kind == "brands") rows = db.GlobalBrands.AsNoTracking().Select(x => new MasterRow { Id = x.Id, Name = x.Name, NameKey = x.NameKey, IsActive = x.IsActive, ParentId = null, Code = null });
             else if (kind == "units") rows = db.GlobalUnits.AsNoTracking().Select(x => new MasterRow { Id = x.Id, Name = x.Name, NameKey = x.NameKey, IsActive = x.IsActive, ParentId = null, Code = x.Code });
             else return Results.NotFound();
+            if (activeOnly == true) rows = rows.Where(x => x.IsActive);
             if (id.HasValue) rows = rows.Where(x => x.Id == id);
             if (term.Length > 0) rows = rows.Where(x => x.NameKey.StartsWith(term) || (x.Code != null && x.Code.StartsWith(term)));
             if (afterId.HasValue) rows = rows.Where(x => x.Id > afterId);
@@ -51,11 +52,15 @@ internal static class GlobalMasterEndpoints
             if (kind == "categories")
             {
                 var parentIds = items.Where(x => x.ParentId.HasValue).Select(x => x.ParentId!.Value).Distinct().ToArray();
-                var parents = await db.GlobalCategories.AsNoTracking().Where(x => parentIds.Contains(x.Id)).ToListAsync(ct);
-                foreach (var parent in parents) ancestors[parent.Id] = parent;
-                var grandIds = parents.Where(x => x.ParentId.HasValue).Select(x => x.ParentId!.Value).Distinct().ToArray();
-                foreach (var grand in await db.GlobalCategories.AsNoTracking().Where(x => grandIds.Contains(x.Id)).ToListAsync(ct))
-                    ancestors[grand.Id] = grand;
+                if (parentIds.Length > 0)
+                {
+                    var parents = await db.GlobalCategories.AsNoTracking().Where(x => parentIds.Contains(x.Id)).ToListAsync(ct);
+                    foreach (var parent in parents) ancestors[parent.Id] = parent;
+                    var grandIds = parents.Where(x => x.ParentId.HasValue).Select(x => x.ParentId!.Value).Distinct().ToArray();
+                    if (grandIds.Length > 0)
+                        foreach (var grand in await db.GlobalCategories.AsNoTracking().Where(x => grandIds.Contains(x.Id)).ToListAsync(ct))
+                            ancestors[grand.Id] = grand;
+                }
             }
             string Path(MasterRow item)
             {

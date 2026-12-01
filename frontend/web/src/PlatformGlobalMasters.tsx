@@ -6,7 +6,7 @@ type Kind = 'categories' | 'brands' | 'units'
 interface Master { id: number; name: string; isActive: boolean; parentId: number | null; code: string | null; path: string }
 interface Page { items: Master[]; nextAfterId: number | null }
 const endpoint = (kind: Kind) => '/platform/global-masters/' + kind
-function useMasters(kind: Kind, level: number | undefined, term: string, after: number, reload: number, enabled = true) {
+function useMasters(kind: Kind, level: number | undefined, term: string, after: number, reload: number, enabled = true, activeOnly = false) {
   const [page, setPage] = useState<Page | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -15,12 +15,13 @@ function useMasters(kind: Kind, level: number | undefined, term: string, after: 
     setPage(null); setError('')
     const params = new URLSearchParams({ search: term, afterId: String(after) })
     if (level) params.set('level', String(level))
+    if (activeOnly) params.set('activeOnly', 'true')
     api<Page>(endpoint(kind) + '?' + params, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setPage(data) })
       .catch(cause => { if (!controller.signal.aborted && !(cause instanceof SessionExpiredError))
         setError(cause instanceof Error ? cause.message : 'Unable to load masters.') })
     return () => controller.abort()
-  }, [kind, level, term, after, reload, enabled])
+  }, [kind, level, term, after, reload, enabled, activeOnly])
   return { page, error }
 }
 function description(item: Master) { return item.code ? item.code + ' — ' + item.name : item.path }
@@ -32,7 +33,7 @@ export function GlobalMasterLookup({ kind, label, level, value, display, onChang
   const [search, setSearch] = useState('')
   const [term, setTerm] = useState('')
   const [after, setAfter] = useState(0)
-  const { page, error } = useMasters(kind, level, term, after, 0, open)
+  const { page, error } = useMasters(kind, level, term, after, 0, open && !disabled, true)
   return <div className="position-relative">
     <div className="form-label">{label}{required ? ' *' : ''}</div>
     <div className="d-flex gap-2">

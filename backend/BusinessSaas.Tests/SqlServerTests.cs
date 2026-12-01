@@ -334,6 +334,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal("QA Global Group / QA Global Subgroup / QA Global Leaf",
             globalLeafPage.GetProperty("items")[0].GetProperty("path").GetString());
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(globalMasters + "categories")).StatusCode);
+        // Selection filtering must happen before pagination; the admin register still includes inactive masters.
+        var retiredMaster = await CreateGlobalMaster("brands", new { name = "QA Picker Retired", isActive = false });
+        var activeMaster = await CreateGlobalMaster("brands", new { name = "QA Picker Active" });
+        var masterRegister = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "brands?search=QA%20Picker");
+        Assert.Equal(2, masterRegister.GetProperty("items").GetArrayLength());
+        Assert.Contains(masterRegister.GetProperty("items").EnumerateArray(), x => x.GetProperty("id").GetInt64() == retiredMaster);
+        var selectableMasters = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "brands?search=QA%20Picker&activeOnly=true");
+        Assert.Single(selectableMasters.GetProperty("items").EnumerateArray());
+        Assert.Equal(activeMaster, selectableMasters.GetProperty("items")[0].GetProperty("id").GetInt64());
+        var rootPage = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "categories?level=1&id=" + globalGroupId);
+        Assert.Equal("QA Global Group", rootPage.GetProperty("items")[0].GetProperty("path").GetString());
         var globalBrandId = await CreateGlobalMaster("brands", new { name = "QA Hierarchy Brand" });
         var globalUnitId = await CreateGlobalMaster("units", new { name = "QA Bundle", code = "QABUNDLE" });
         var classified = await Post(admin, catalogue, new { name = "QA Hierarchical product", packSize = "1",
