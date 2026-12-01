@@ -298,17 +298,17 @@ app.Use(async (context, next) =>
                 if (isWrite)
                 {
                     var environment = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
-                    foreach (var module in PlatformModuleReleaseEndpoints.ModulesForWrite(parts))
+                    var blockedModule = await PlatformModuleReleaseEndpoints.FirstUnavailable(
+                        db, environment, app.Configuration,
+                        PlatformModuleReleaseEndpoints.ModulesForWrite(parts), context.RequestAborted);
+                    if (blockedModule is not null)
                     {
-                        if (!await PlatformModuleReleaseEndpoints.Available(db, environment, app.Configuration, module))
-                        {
-                            context.Response.StatusCode = StatusCodes.Status409Conflict;
-                            await context.Response.WriteAsJsonAsync(new {
-                                code = "MODULE_NOT_AVAILABLE",
-                                message = $"Module {module} is currently unavailable for new changes."
-                            });
-                            return;
-                        }
+                        context.Response.StatusCode = StatusCodes.Status409Conflict;
+                        await context.Response.WriteAsJsonAsync(new {
+                            code = "MODULE_NOT_AVAILABLE",
+                            message = $"Module {blockedModule} is currently unavailable for new changes."
+                        });
+                        return;
                     }
                 }
             }

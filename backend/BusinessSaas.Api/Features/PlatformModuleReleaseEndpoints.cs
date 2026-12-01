@@ -22,12 +22,22 @@ public static class PlatformModuleReleaseEndpoints
             _ => false
         };
 
-    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment, IConfiguration config, string code)
+    // Read all required installed policies in one statement; keep the original
+    // first-blocked precedence and do not cache mutable release decisions.
+    internal static async Task<string?> FirstUnavailable(AppDbContext db,
+        IWebHostEnvironment environment, IConfiguration config, IEnumerable<string> requiredModules,
+        CancellationToken cancellationToken = default)
     {
-        if (!Installed(code, environment, config)) return false;
-        var state = await db.PlatformModulePolicies.AsNoTracking()
-            .Where(x => x.Code == code).Select(x => x.ReleaseState).FirstOrDefaultAsync();
-        return state is null or "Available";
+        var codes = requiredModules.ToArray();
+        var installed = codes.TakeWhile(code => Installed(code, environment, config)).ToArray();
+        if (installed.Length == 0) return codes.FirstOrDefault();
+
+        var blocked = await db.PlatformModulePolicies.AsNoTracking()
+            .Where(x => installed.Contains(x.Code) && x.ReleaseState != "Available")
+            .Select(x => x.Code).ToListAsync(cancellationToken);
+
+        return installed.FirstOrDefault(code => blocked.Contains(code))
+            ?? codes.Skip(installed.Length).FirstOrDefault();
     }
 
     // All module gates apply to operations, not historical reads.

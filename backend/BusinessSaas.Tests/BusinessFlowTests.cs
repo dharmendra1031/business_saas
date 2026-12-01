@@ -2440,6 +2440,17 @@ public sealed class BusinessFlowTests
             state = "Paused", expectedRevision = 0, reason = "Pause all point of sale financial posting"
         })).StatusCode);
         await AssertBlocked("credit-sales");
+        // With both dependencies paused the existing POS-first denial stays stable.
+        Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
+            state = "Paused", expectedRevision = 2, reason = "Verify combined module denial precedence"
+        })).StatusCode);
+        var bothBlocked = await Post(owner, $"/api/businesses/{businessId}/credit-sales", new { });
+        Assert.Equal(HttpStatusCode.Conflict, bothBlocked.StatusCode);
+        Assert.Contains("Module POS ", (await bothBlocked.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("message").GetString()!);
+        Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
+            state = "Available", expectedRevision = 3, reason = "Restore inventory after combined policy test"
+        })).StatusCode);
         await AssertBlocked("CASH-REGISTER/open/");
         await AssertBlocked("held-bills");
         await AssertBlocked("HELD-BILLS/1/RESUME/");

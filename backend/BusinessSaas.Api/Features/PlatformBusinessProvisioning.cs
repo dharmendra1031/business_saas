@@ -268,10 +268,11 @@ public static class PlatformBusinessProvisioning
             return new("PLATFORM_MAINTENANCE",
                 "New business creation is temporarily paused for maintenance.");
 
-        foreach (var module in RequiredModules)
-            if (!await PlatformModuleReleaseEndpoints.Available(db, environment, config, module))
-                return new("MODULE_NOT_AVAILABLE",
-                    $"Required module {module} is not available for new businesses.");
+        var blockedModule = await PlatformModuleReleaseEndpoints.FirstUnavailable(
+            db, environment, config, RequiredModules);
+        if (blockedModule is not null)
+            return new("MODULE_NOT_AVAILABLE",
+                $"Required module {blockedModule} is not available for new businesses.");
 
         return null;
     }
