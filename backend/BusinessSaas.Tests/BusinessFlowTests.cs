@@ -2509,9 +2509,12 @@ public sealed class BusinessFlowTests
                 "WHEN NEW.Action = 'PlatformOwner.MfaEnabled' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;");
         }
 
-        // Development TestServer propagates unhandled database exceptions.
-        await Assert.ThrowsAnyAsync<DbUpdateException>(async () =>
-            await Post(admin, "/api/auth/mfa/enable", new { password, code = AuthenticatorCode(secret) }));
+        // The development exception middleware converts the database failure
+        // into an HTTP 500. Assert the response and independently inspect the
+        // rolled-back Identity and audit records below.
+        var failedEnrollment = await Post(admin, "/api/auth/mfa/enable",
+            new { password, code = AuthenticatorCode(secret) });
+        Assert.Equal(HttpStatusCode.InternalServerError, failedEnrollment.StatusCode);
 
         using (var scope = factory.Services.CreateScope())
         {
