@@ -140,11 +140,11 @@ public sealed class RetailMasterTests
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var salon = new BusinessType
-            {
-                Code = "SALON", Name = "Salon (test only)", IsSupported = true
-            };
-            db.BusinessTypes.Add(salon);
+            // Reuse the seeded catalogue row; simulate an installed non-Retail
+            // workflow only in this isolated test database.
+            var salon = await db.BusinessTypes.SingleAsync(x => x.Code == "SALON");
+            salon.IsSupported = true;
+            salon.ReleaseState = "Available";
             await db.SaveChangesAsync();
             salonTypeId = salon.Id;
         }
