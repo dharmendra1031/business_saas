@@ -229,7 +229,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
     {!editing && !publishing && <section className="content-section platform-plans-section">
       <div className="platform-plans-intro">
         <div><h2>Subscription Plans</h2>
-          <p>Published prices, actual assigned-business counts and version history.</p></div>
+          <p>Published prices, assigned-business counts and catalog versions. Usage limits are recorded but are not currently enforced.</p></div>
         {data && !loading && <span className="platform-data-tag">{data.items.length} plan types</span>}
       </div>
       {loading ? <div className="platform-directory-loading" role="status">
@@ -238,7 +238,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
         <div className="table-responsive">
           <table className="table platform-table align-middle">
             <thead><tr><th>Plan</th><th>Visibility</th><th>Businesses</th>
-              <th>Monthly price</th><th>Limits (locations / users)</th>
+              <th>Monthly price</th><th>Configured limits (locations / users / products)</th>
               <th>Draft</th><th>Published Catalog</th><th className="text-end">Actions</th></tr></thead>
             <tbody>{data.items.map(plan => <tr key={plan.code}>
               <td><strong>{plan.name}</strong>
@@ -246,7 +246,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
               <td>{plan.isPublic ? 'Public plan' : 'Custom / Contact Sales'}</td>
               <td>{plan.assignedBusinesses.toLocaleString()}</td>
               <td className="text-nowrap">{planMoney(plan.published?.monthlyPrice ?? null, plan.published?.currencyCode ?? null)}</td>
-              <td>{plan.published?.maxLocations ?? '—'} / {plan.published?.maxUsers ?? '—'}</td>
+              <td>{plan.published?.maxLocations ?? '—'} / {plan.published?.maxUsers ?? '—'} / {plan.published?.maxProducts ?? '—'}</td>
               <td>{plan.draft ? `Draft v${plan.draft.revision}` : 'Not created'}</td>
               <td>{plan.published ? `Version ${plan.published.version}` : 'Not published'}</td>
               <td className="text-end">
@@ -273,7 +273,8 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
       <h2>Publish {publishing.name} — Version {(publishing.published?.version ?? 0) + 1}</h2>
       <p className="small text-secondary">
         Review draft v{publishing.draft.revision}. Publication freezes these terms as a new
-        catalog version. Existing customers, entitlement rules and subscription charges are not changed.
+        catalog version. Existing paid validity and prepared billing drafts remain unchanged.
+        New billing drafts use the latest matching published catalog version.
       </p>
       <dl className="detail-list">
         <div><dt>Currency</dt><dd>{publishing.draft.currencyCode}</dd></div>
@@ -294,7 +295,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           placeholder="Confirm the commercial approval for these published terms" />
         <p className="small text-secondary mt-2">
           Publishing is recorded in Security &amp; Audit. No checkout, payment capture,
-          paid activation or module entitlement is enabled by this action.
+          paid activation, module entitlement or usage-limit enforcement is enabled by this action.
         </p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={busy}
@@ -353,8 +354,8 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           </div>
         </div>
         <p className="small text-secondary mt-3">
-          Blank limits are not enforced. Saving creates a new draft revision and audit record,
-          not a live plan change.
+          Usage limits are recorded for future enforcement; neither blank nor configured limits are currently enforced.
+          Saving creates a new draft revision and audit record, not a live plan change.
         </p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
