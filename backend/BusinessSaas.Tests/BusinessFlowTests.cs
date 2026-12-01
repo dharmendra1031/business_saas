@@ -1996,6 +1996,53 @@ public sealed class BusinessFlowTests
     }
 
     [Fact]
+    public async Task All_five_plan_drafts_can_be_created_and_edited_by_platform_owner()
+    {
+        using var database = new SqliteConnection("Data Source=:memory:");
+        await database.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+            });
+        });
+        using var admin = factory.CreateClient();
+        await SignInProvisioningAdmin(factory.Services, admin, "all-plans-admin@example.test");
+        foreach (var code in new[] { "STARTER", "GROWTH", "PROFESSIONAL", "BUSINESS", "ENTERPRISE" })
+        {
+            for (var revision = 0; revision < 2; revision++)
+            {
+                var draft = await Post(admin, $"/api/platform/plans/{code}/draft", new
+                {
+                    expectedRevision = revision, currencyCode = "INR", monthlyPrice = 123m + revision,
+                    quarterlyPrice = 350m, yearlyPrice = 1200m,
+                    maxLocations = 2, maxUsers = 5, maxProducts = 1000,
+                    reason = "Verify editable existing subscription plan"
+                });
+                Assert.True(draft.StatusCode == HttpStatusCode.OK, await draft.Content.ReadAsStringAsync());
+                Assert.Equal(revision + 1, (await draft.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("revision").GetInt32());
+                var catalog = await admin.GetFromJsonAsync<JsonElement>("/api/platform/plans");
+                var saved = catalog.GetProperty("items").EnumerateArray()
+                    .Single(x => x.GetProperty("code").GetString() == code);
+                Assert.Equal(123m + revision, saved.GetProperty("draft").GetProperty("monthlyPrice").GetDecimal());
+                Assert.Equal(revision + 1, saved.GetProperty("draft").GetProperty("revision").GetInt32());
+                Assert.False(saved.GetProperty("pricingConfigured").GetBoolean());
+            }
+        }
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(admin, "/api/platform/plans/ENTERPRISE/publish", new
+            {
+                expectedDraftRevision = 2, expectedPublishedVersion = 0,
+                reason = "Custom publication must remain restricted"
+            })).StatusCode);
+    }
+
+    [Fact]
     public async Task Platform_license_access_requires_configured_owner()
     {
         using var database = new SqliteConnection("Data Source=:memory:");
