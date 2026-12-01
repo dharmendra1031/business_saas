@@ -1789,6 +1789,67 @@ public sealed class BusinessFlowTests
                 new { email = "directory-outsider@example.test", roleCode = "Cashier" }))
             .StatusCode);
 
+        // A verified late payment for a contiguous but fully expired period must
+        // be recorded for review without extending paid validity.
+        var lateStart = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-3);
+        var lateEnd = lateStart.AddMonths(1);
+        DateTime latePreviousEnd;
+        string lateOrderId;
+        long lateRequestId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == firstId);
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
+            latePreviousEnd = TimeZoneInfo.ConvertTimeToUtc(lateStart.ToDateTime(TimeOnly.MinValue), zone);
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            sub.PaidStartsAtUtc = latePreviousEnd.AddMonths(-1);
+            sub.PaidEndsAtUtc = latePreviousEnd;
+            var lateDraft = new SubscriptionBillingDraft
+            {
+                BusinessId = firstId, PublishedPlanVersionId = planVersionId,
+                PlanCode = sub.PlanCode, BillingCycle = "Monthly", CurrencyCode = "INR",
+                Amount = 1099m, RequestKey = "late-renewal-fixture-draft",
+                PeriodStartDate = lateStart, PeriodEndDate = lateEnd, CreatedByUserId = platformOwnerId
+            };
+            db.SubscriptionBillingDrafts.Add(lateDraft);
+            await db.SaveChangesAsync();
+            var lateRequest = new SubscriptionPaymentRequest
+            {
+                BusinessId = firstId, BillingDraftId = lateDraft.Id, CurrencyCode = "INR",
+                Amount = 1099m, RequestKey = "late-renewal-fixture-payment",
+                CreatedByUserId = platformOwnerId, Status = "OrderCreated"
+            };
+            db.SubscriptionPaymentRequests.Add(lateRequest);
+            await db.SaveChangesAsync();
+            lateRequestId = lateRequest.Id;
+            lateOrderId = (await gateway.CreateOrder(lateRequestId, 109900, CancellationToken.None)).Id;
+            lateRequest.ProviderOrderId = lateOrderId;
+            lateRequest.OrderCreatedAtUtc = DateTime.UtcNow.AddMonths(-2);
+            await db.SaveChangesAsync();
+        }
+        var lateBody = webhookBody.Replace(orderId, lateOrderId)
+            .Replace(providerPaymentId, "pay_test_expired_renewal_01");
+        var lateCapture = await Webhook("evt_expired_renewal_001", lateBody);
+        Assert.Equal(HttpStatusCode.OK, lateCapture.StatusCode);
+        Assert.False((await lateCapture.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("activated").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK,
+            (await Webhook("evt_expired_renewal_001", lateBody)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            Assert.Equal(latePreviousEnd, sub.PaidEndsAtUtc);
+            Assert.Equal(planVersionId, sub.PaidPlanVersionId);
+            Assert.Equal("CapturedReview", (await db.SubscriptionPaymentRequests
+                .SingleAsync(x => x.Id == lateRequestId)).Status);
+            Assert.Equal("NeedsReview", (await db.SubscriptionPayments
+                .SingleAsync(x => x.PaymentRequestId == lateRequestId)).ActivationStatus);
+        }
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{firstId}/dashboard")).GetProperty("canOperate").GetBoolean());
+
         // An active paid subscription must never accept a trial extension.
         using (var scope = factory.Services.CreateScope())
         {

@@ -264,7 +264,8 @@ public static class RazorpayPaymentEndpoints
                 var now = DateTime.UtcNow;
                 var startNow = fromUtc <= now && now < untilUtc &&
                     (subscription.PaidEndsAtUtc is null || subscription.PaidEndsAtUtc <= fromUtc);
-                var renewal = subscription.PaidEndsAtUtc == fromUtc &&
+                // A late capture must not activate a renewal whose entire service period has ended.
+                var renewal = now < untilUtc && subscription.PaidEndsAtUtc == fromUtc &&
                     subscription.PaidStartsAtUtc.HasValue &&
                     subscription.PaidPlanVersionId == draft.PublishedPlanVersionId &&
                     subscription.Status is "Active" or "Suspended";
