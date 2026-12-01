@@ -229,9 +229,10 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
     {!editing && !publishing && <section className="content-section platform-plans-section">
       <div className="platform-plans-intro">
         <div><h2>Subscription Plans</h2>
-          <p>Published prices, assigned-business counts and catalog versions. Usage limits are recorded but are not currently enforced.</p></div>
+          <p>Published prices, assigned-business counts and catalog versions.</p></div>
         {data && !loading && <span className="platform-data-tag">{data.items.length} plan types</span>}
       </div>
+      <p className="small text-secondary mb-3">User and product limits apply to the assigned paid plan version. Branch limits are recorded only; additional branch creation is not currently available. Trial limits are unchanged.</p>
       {loading ? <div className="platform-directory-loading" role="status">
         <span className="spinner-border spinner-border-sm" aria-hidden="true" /> Loading subscription plans…
       </div> : data && <>
@@ -274,7 +275,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
       <p className="small text-secondary">
         Review draft v{publishing.draft.revision}. Publication freezes these terms as a new
         catalog version. Existing paid validity and prepared billing drafts remain unchanged.
-        New billing drafts use the latest matching published catalog version.
+        New billing drafts use the latest published version for the business's plan code, provided its currency matches.
       </p>
       <dl className="detail-list">
         <div><dt>Currency</dt><dd>{publishing.draft.currencyCode}</dd></div>
@@ -295,7 +296,7 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           placeholder="Confirm the commercial approval for these published terms" />
         <p className="small text-secondary mt-2">
           Publishing is recorded in Security &amp; Audit. No checkout, payment capture,
-          paid activation, module entitlement or usage-limit enforcement is enabled by this action.
+          paid activation or module entitlement is enabled by this action. Existing paid plan limits remain tied to their assigned version.
         </p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={busy}
@@ -354,8 +355,8 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           </div>
         </div>
         <p className="small text-secondary mt-3">
-          Usage limits are recorded for future enforcement; neither blank nor configured limits are currently enforced.
           Saving creates a new draft revision and audit record, not a live plan change.
+          User and product limits are enforced using assigned paid versions, not drafts. Branch limits are configuration only.
         </p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
