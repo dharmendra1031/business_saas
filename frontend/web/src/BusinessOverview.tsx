@@ -45,20 +45,20 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
 
     {(!hasProducts || (isOwner && dashboard.hasInitializedStock === false)) &&
       <section className="content-section business-setup-panel" aria-labelledby="business-setup-title">
-      <h2 id="business-setup-title">Complete store setup</h2>
-      <p>{hasProducts ? 'Your catalog is ready for opening stock.' : 'Prepare your product catalog before recording stock.'}</p>
-      <p>{locations.length ? 'Store location assigned' : 'A store location must be assigned before posting stock.'}</p>
+      <h2 id="business-setup-title">{t('dashboard.setupTitle')}</h2>
+      <p>{hasProducts ? t('dashboard.setupCatalogReady') : t('dashboard.setupPrepareCatalog')}</p>
+      <p>{locations.length ? t('dashboard.setupLocationAssigned') : t('dashboard.setupLocationRequired')}</p>
       <ol className="business-setup-list">
         {!isOwner && <li><span>1</span><button type="button" onClick={() => onNavigate('masters')}>
-          Review categories &amp; units <ArrowRight size={15} /></button></li>}
-        <li><span>{isOwner ? 1 : 2}</span>{hasProducts ? <span>First product added</span> :
+          {t('dashboard.setupMasters')} <ArrowRight size={15} /></button></li>}
+        <li><span>{isOwner ? 1 : 2}</span>{hasProducts ? <span>{t('dashboard.setupFirstAdded')}</span> :
           <button type="button" onClick={() => onNavigate('products')}>
-            Add your first product <ArrowRight size={15} /></button>}</li>
+            {t('dashboard.setupAddFirst')} <ArrowRight size={15} /></button>}</li>
         <li><span>{isOwner ? 2 : 3}</span>{hasProducts && locations.length > 0 && dashboard.canOperate
           ? <button type="button" onClick={() => onNavigate('stock')}>
-            Record opening stock <ArrowRight size={15} /></button>
-          : <span>Record opening stock <small>{!hasProducts ? 'After adding products' :
-            locations.length === 0 ? 'Requires a location' : 'Requires an active subscription'}</small></span>}</li>
+            {t('dashboard.setupOpening')} <ArrowRight size={15} /></button>
+          : <span>{t('dashboard.setupOpening')} <small>{!hasProducts ? t('dashboard.setupAfterProducts') :
+            locations.length === 0 ? t('dashboard.setupNeedsLocation') : t('dashboard.setupNeedsSubscription')}</small></span>}</li>
       </ol>
       {isOwner && <button type="button" className="business-setup-alert-link" onClick={() => onNavigate('masters')}>
         {t('dashboard.optionalMasters')} <ArrowRight size={15} aria-hidden="true" />
@@ -118,12 +118,12 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
               <span>Review {pendingApprovals} draft purchase {pendingApprovals === 1 ? 'order' : 'orders'}</span>
               <ArrowRight size={16} aria-hidden="true" />
             </button>
-          : isOwner && stockAlerts && stockAlerts.count === 0 ? <p>No pending approvals or stock alerts.</p> : null}
+          : isOwner && stockAlerts && stockAlerts.count === 0 ? <p>{t('dashboard.noAlerts')}</p> : null}
         {isOwner && stockAlerts && stockAlerts.count > 0 && <div className="business-stock-alerts">
           <p>{stockAlerts.count.toLocaleString()} stock alerts · {stockAlerts.outOfStockCount.toLocaleString()} out of stock</p>
           <button type="button" className="business-setup-alert-link"
             onClick={() => onNavigate('stock', stockAlerts.items[0]?.locationId)}>
-            View stock alerts in Inventory
+            {t('dashboard.viewStockAlerts')}
             <ArrowRight size={15} aria-hidden="true" />
           </button>
           <ul aria-label="Products needing stock attention">
@@ -134,14 +134,14 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
                 <small>{item.quantity} remaining · Alert at {item.reorderLevel}</small></span>
             </li>)}
           </ul>
-          <small>Only configured products with recorded stock are monitored.</small>
+          <small>{t('dashboard.stockAlertScope')}</small>
         </div>}
         {isOwner && !stockAlerts && <button type="button" className="business-setup-alert-link"
           onClick={() => onNavigate('products')}>
-          Configure reorder levels in Products to enable stock alerts
+          {t('dashboard.configureReorder')}
           <ArrowRight size={15} aria-hidden="true" />
         </button>}
-        {locations.length === 0 && <p role="status">No location assigned. Contact your business administrator.</p>}
+        {locations.length === 0 && <p role="status">{t('dashboard.noLocation')}</p>}
       </section>}
 
       {reports.enabled && <OwnerRecentInvoices dashboard={dashboard} reports={reports} onReport={() => onNavigate('sales')} />}
@@ -165,7 +165,7 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
       </div>
     </>}
     {locations.length === 0 && !hasProducts && <p className="business-location-warning" role="status">
-      No location assigned. Ask your administrator to review access.
+      {t('dashboard.noLocationReview')}
     </p>}
   </div>
 }

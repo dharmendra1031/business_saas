@@ -421,6 +421,19 @@ try {
     assert.ok(setupPanel && setupPanel.y < 210, 'Mobile setup must be visible without a large hero')
     assert.equal(await t.page.locator('.business-action-card').count(), 0, 'No duplicate menu cards')
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0, 'Mobile new-store view must not show KPI tiles')
+    for (const [language, previous, heading, addProduct, direction] of [
+      ['hi', 'Language', 'स्टोर सेटअप पूरा करें', 'पहला उत्पाद जोड़ें', 'ltr'],
+      ['ar', 'भाषा', 'أكمل إعداد المتجر', 'أضف منتجك الأول', 'rtl']
+    ]) {
+      await t.page.getByRole('combobox', { name: previous, exact: true }).selectOption(language)
+      await t.page.getByRole('heading', { name: heading, exact: true }).waitFor()
+      await t.page.getByRole('button', { name: addProduct, exact: true }).waitFor()
+      await t.page.waitForFunction(d => document.documentElement.dir === d, direction)
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= 361))
+      await t.screenshot('BUS-01-owner-setup-' + language + '-360')
+    }
+    await t.page.getByRole('combobox', { name: 'اللغة', exact: true }).selectOption('en')
+    await t.page.getByRole('heading', { name: 'Complete store setup', exact: true }).waitFor()
     await t.screenshot('BUS-01-owner-dashboard-mobile-360')
     await t.check()
     await t.context.close()
