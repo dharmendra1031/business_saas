@@ -628,8 +628,9 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     try {
       // The catalogue may contain stale or partial search results. Verify the exact code
       // at the current location, and never silently choose between two matching products.
-      const matching = (await api<Product[]>(`${base}/products?locationId=${locationId}&search=${encodeURIComponent(code)}&exact=true`))
-        .filter(x => x.barcode?.toUpperCase() === code || x.sku.toUpperCase() === code)
+      // The exact endpoint also resolves equivalent GTIN representations.
+      // Preserve all returned matches so an alias/SKU collision cannot be hidden.
+      const matching = await api<Product[]>(`${base}/products?locationId=${locationId}&search=${encodeURIComponent(code)}&exact=true`)
       if (matching.length === 1) addProduct(matching[0], true)
       else if (matching.length > 1) setError('This code matches multiple products. Select the correct product card.')
       else setError('No exact barcode or SKU match. Select a product card from the results.')

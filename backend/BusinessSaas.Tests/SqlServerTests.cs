@@ -2790,7 +2790,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(5000)]
+    [InlineData(10000)]
     [InlineData(50000)]
     [Trait("Database", "SqlServer")]
     public async Task Large_catalog_reads_preserve_order_pagination_and_tenant_isolation(int count)
@@ -2875,6 +2875,35 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var foreign = await other.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherId}/products?code=SCALE-{count:D5}");
         Assert.Equal(1, foreign.GetProperty("total").GetInt32());
         Assert.Equal(20m, foreign.GetProperty("items")[0].GetProperty("salePrice").GetDecimal());
+
+        // Exercise the actual POS endpoint, not just the administrative catalogue.
+        long locationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == id).Select(x => x.Id).SingleAsync();
+        }
+        var posPath = $"/api/businesses/{id}/cash-sales/products?locationId={locationId}";
+        async Task<JsonElement> PosRead(string label, string filter)
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var result = await owner.GetFromJsonAsync<JsonElement>(posPath + filter);
+            output.WriteLine($"{count} products | POS {label}: {started.Elapsed.TotalMilliseconds:F1} ms");
+            return result;
+        }
+        var posFirst = await PosRead("first page", "");
+        Assert.Equal(30, posFirst.GetArrayLength());
+        Assert.Equal("SCALE-00001", posFirst[0].GetProperty("sku").GetString());
+        var posLast = await PosRead("last page", $"&page={(count + 29) / 30}");
+        Assert.Equal($"SCALE-{count:D5}", posLast[posLast.GetArrayLength() - 1].GetProperty("sku").GetString());
+        var posExact = await PosRead("exact barcode", $"&exact=true&search=CAT-{count:D5}");
+        Assert.Equal(1, posExact.GetArrayLength());
+        Assert.Equal(10m, posExact[0].GetProperty("salePrice").GetDecimal());
+        Assert.Equal($"SCALE-{count:D5}", posExact[0].GetProperty("sku").GetString());
+        var posName = await PosRead("substring", $"&search=item%20{count:D5}");
+        Assert.Equal(1, posName.GetArrayLength());
+        Assert.Equal(posExact[0].GetProperty("id").GetInt64(), posName[0].GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(posPath)).StatusCode);
     }
 
     [Theory]

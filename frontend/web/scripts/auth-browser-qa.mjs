@@ -1571,6 +1571,11 @@ try {
       salePrice: 25, available: 3, unitCode: 'PCS' }
     const other = { id: 402, name: 'Other Item', sku: '900001', barcode: null,
       salePrice: 50, available: 5, unitCode: 'PCS' }
+    const canonical = { id: 403, name: 'Canonical Item', sku: 'SCAN-403', barcode: '08901234567890',
+      salePrice: 20, available: 5, unitCode: 'PCS' }
+    const aliasCollision = { id: 404, name: 'Alias Collision', sku: '8901234567890', barcode: null,
+      salePrice: 30, available: 5, unitCode: 'PCS' }
+    let aliasAmbiguous = false
     let releaseLookup
     const lookupGate = new Promise(resolve => { releaseLookup = resolve })
     let releaseAmbiguous
@@ -1585,6 +1590,8 @@ try {
           await lookupGate
           return response(route, 200, [first])
         }
+        if (term === '8901234567890')
+          return response(route, 200, aliasAmbiguous ? [canonical, aliasCollision] : [canonical])
         if (term === '900001') await ambiguousGate
       }
       return response(route, 200, [first, other])
@@ -1614,7 +1621,18 @@ try {
     await t.page.getByRole('alert').getByText('This code matches multiple products. Select the correct product card.').waitFor()
     assert.equal(await qty.inputValue(), '1')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Other Item' }).count(), 0)
-    assert.deepEqual(exactRequests, ['SCAN-401', '900001'])
+    await search.fill('8901234567890')
+    await search.press('Enter')
+    const canonicalQty = t.page.getByRole('spinbutton', { name: 'Quantity of Canonical Item' })
+    await canonicalQty.waitFor()
+    assert.equal(await canonicalQty.inputValue(), '1')
+    aliasAmbiguous = true
+    await search.fill('8901234567890')
+    await search.press('Enter')
+    await t.page.getByRole('alert').getByText('This code matches multiple products. Select the correct product card.').waitFor()
+    assert.equal(await canonicalQty.inputValue(), '1')
+    assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Alias Collision' }).count(), 0)
+    assert.deepEqual(exactRequests, ['SCAN-401', '900001', '8901234567890', '8901234567890'])
     await t.check()
     await t.context.close()
     console.log('PASS POS barcode verifies current location and refuses ambiguous product codes')
