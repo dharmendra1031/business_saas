@@ -26,7 +26,7 @@ When Razorpay creates an order but the application does not receive or persist t
 2. Opens **Verify Order** in Payment Reconciliation and enters that existing `order_...` reference and a reason.
 3. The server calls the Razorpay Fetch Order API and independently matches its ID, receipt, exact INR amount, currency and eligible order state.
 4. If all fields match, the existing payment request is bound to the verified order in a transaction, and `Billing.OrderReconciled` is audited.
-5. Normal `payment.captured` webhooks can then safely resolve the existing order. No new order, payment or subscription activation is performed by reconciliation itself.
+5. Normal `payment.captured` webhooks can then safely resolve the existing order. No new order, payment or subscription activation is performed by reconciliation itself. A repeated request using the same verified order ID remains idempotent after capture (including captures requiring review); it returns the current request status without calling the gateway again. A different order ID cannot replace an established mapping.
 
 API: `POST /api/platform/billing/payment-requests/{numericId}/reconcile-order`.
 

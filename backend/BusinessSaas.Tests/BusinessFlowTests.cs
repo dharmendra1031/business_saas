@@ -1538,6 +1538,23 @@ public sealed class BusinessFlowTests
             Assert.True(sub.PaidStartsAtUtc < DateTime.UtcNow);
             Assert.True(sub.PaidEndsAtUtc > DateTime.UtcNow);
         }
+        var replayAfterCapture = await Post(admin,
+            $"/api/platform/billing/payment-requests/{paymentRequestId}/reconcile-order",
+            new { orderId, reason = "Recover lost reconciliation response after capture" });
+        Assert.Equal(HttpStatusCode.OK, replayAfterCapture.StatusCode);
+        var reconciledCapture = await replayAfterCapture.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(reconciledCapture.GetProperty("alreadyReconciled").GetBoolean());
+        Assert.Equal("Captured", reconciledCapture.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+            $"/api/platform/billing/payment-requests/{paymentRequestId}/reconcile-order",
+            new { orderId = "order_wrong_mapping_001", reason = "Reject changing a captured order mapping" })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.PlatformAuditEvents.CountAsync(x =>
+                x.Action == "Billing.OrderReconciled" && x.TargetId == paymentRequestId));
+            Assert.Equal(1, await db.SubscriptionPayments.CountAsync());
+        }
         var paidHistory = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/billing/drafts");
         Assert.Equal("Captured", paidHistory.GetProperty("items")[0]
