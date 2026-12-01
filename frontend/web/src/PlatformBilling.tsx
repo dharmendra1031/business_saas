@@ -143,6 +143,8 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [reason, setReason] = useState('')
   const [preview, setPreview] = useState<BillingPreview | null>(null)
   const [requestKey, setRequestKey] = useState('')
+  const [collectionMode, setCollectionMode] = useState<'online' | 'cash' | 'draft'>('online')
+  const [collectionStarted, setCollectionStarted] = useState(false)
   const [page, setPage] = useState(1)
   const [paymentPage, setPaymentPage] = useState(1)
   const [reconciliationPage, setReconciliationPage] = useState(1)
@@ -184,6 +186,8 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     previewGeneration.current++
     setPreview(null)
     setRequestKey('')
+    setCollectionMode('online')
+    setCollectionStarted(false)
     setReason('')
     setSelectedDraftId(null)
     setCashRequest(null)
@@ -213,6 +217,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     previewGeneration.current++
     setPreview(null)
     setRequestKey('')
+    setCollectionStarted(false)
     setNotice('')
   }
 
@@ -251,6 +256,10 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
           businessIdRef.current !== expectedBusinessId) return
       setPreview(result)
       setRequestKey(operationKey())
+      setCollectionMode('online')
+      setCollectionStarted(false)
+      setCashReference('')
+      setReason('')
     } catch (cause) {
       if (generation === previewGeneration.current &&
           businessIdRef.current === expectedBusinessId && !(cause instanceof SessionExpiredError))
@@ -263,9 +272,12 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
 
   async function createDraft(event: FormEvent) {
     event.preventDefault()
-    if (!preview || !requestKey || busy) return
+    if (!preview || !requestKey || busy || reason.trim().length < 10 ||
+      (collectionMode === 'cash' && cashReference.trim().length < 3)) return
     setBusy(true)
+    setCollectionStarted(true)
     setError('')
+    let completedStep = ''
     try {
       const result = await post<{ id: number; alreadyExists: boolean }>('/platform/billing/drafts', {
         businessId: preview.businessId,
@@ -275,15 +287,39 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
         requestKey,
         reason: reason.trim()
       })
-      setNotice(`Billing draft #${result.id} ${result.alreadyExists ? 'already exists' : 'created'}; no payment or invoice posted.`)
+      completedStep = `Billing draft #${result.id} saved.`
+      if (collectionMode === 'draft') {
+        setNotice(`${completedStep} No payment or invoice posted.`)
+      } else {
+        // Both existing write endpoints are idempotent with this stable key.
+        // A retry after a lost response resumes the same draft and request.
+        const prepared = await post<{ id: number; alreadyExists: boolean; status: string }>(
+          `/platform/billing/drafts/${result.id}/payment-requests`, {
+            requestKey, reason: reason.trim()
+          })
+        completedStep = `Payment request #${prepared.id} saved.`
+        if (collectionMode === 'cash') {
+          const receipt = await post<{ id: number; status: string; alreadyExists: boolean }>(
+            `/platform/billing/payment-requests/${prepared.id}/record-cash`, {
+              amount: preview.amount, receiptReference: cashReference.trim(), reason: reason.trim()
+            })
+          setNotice(`Cash receipt #${receipt.id} recorded. ${paymentStatusLabel(receipt.status)}.`)
+        } else {
+          setNotice(`Payment request #${prepared.id} — ${paymentStatusLabel(prepared.status)}. No new money collected by preparation.`)
+        }
+      }
       setPreview(null)
       setRequestKey('')
+      setCollectionStarted(false)
       setReason('')
       setReload(value => value + 1)
       setPage(1)
     } catch (cause) {
-      if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to create billing draft.')
+      if (!(cause instanceof SessionExpiredError)) {
+        const message = cause instanceof Error ? cause.message : 'Unable to finish subscription payment.'
+        setError([completedStep, message, 'Retry here with the same details, or close and refresh the existing billing records.'].filter(Boolean).join(' '))
+        setReload(value => value + 1)
+      }
     } finally {
       setBusy(false)
     }
@@ -375,10 +411,9 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
 
   return <>
     <section className="content-section">
-      <h2>Create Billing Draft</h2>
+      <h2>Subscription Payment</h2>
       <p className="text-secondary small">
-        Prepare an internal price snapshot from a published plan. This is not a tax invoice,
-        payable demand, or verified payment. It does not activate subscriptions.
+        Select a business and billing period, then review the published price and choose cash or online payment.
       </p>
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
       {!actionOpen && error && <div className="alert alert-danger" role="alert">{error}</div>}
@@ -449,7 +484,14 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
                   </td>
                   <td>
                     {item.paymentRequestId !== null
-                      ? <span className="text-secondary small">Already prepared</span>
+                      ? item.paymentStatus === 'AwaitingGateway'
+                        ? <button className="btn btn-outline-primary btn-sm" type="button" disabled={busy}
+                            onClick={() => openCash({ id: item.paymentRequestId!, billingDraftId: item.id,
+                              businessId: item.businessId, businessName: item.businessName,
+                              amount: item.amount, currencyCode: item.currencyCode, status: item.paymentStatus! })}>
+                            Record Cash
+                          </button>
+                        : <span className="text-secondary small">Already prepared</span>
                       : <button className="btn btn-outline-primary btn-sm" type="button"
                           disabled={busy || !item.periodStartDate || !item.periodEndDate}
                           onClick={() => selectDraft(item.id)}>Prepare Payment</button>}
@@ -570,21 +612,37 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
           <div><dt>Plan</dt><dd>{preview.planCode}, published v{preview.version}</dd></div>
           <div><dt>Cycle</dt><dd>{preview.billingCycle}</dd></div>
           <div><dt>Period</dt><dd>{preview.periodStartDate} – {preview.periodEndDate} (end exclusive)</dd></div>
-          <div><dt>Price snapshot</dt><dd>{money(preview.amount, preview.currencyCode)}</dd></div>
-          <div><dt>Payment</dt><dd>Not collected</dd></div>
+          <div><dt>Amount payable</dt><dd><strong>{money(preview.amount, preview.currencyCode)}</strong></dd></div>
         </dl>
         <form onSubmit={event => void createDraft(event)}>
+          <label htmlFor="collection-mode" className="form-label">Payment method</label>
+          <select id="collection-mode" className="form-select mb-2" disabled={busy || collectionStarted}
+            value={collectionMode} onChange={event => setCollectionMode(event.target.value as typeof collectionMode)}>
+            <option value="online">Online payment (Razorpay)</option>
+            <option value="cash">Cash received</option>
+            <option value="draft">Save draft only</option>
+          </select>
+          {collectionMode === 'cash' && <>
+            <p className="small text-secondary">Confirm the full amount has physically been received. No online payment will be initiated.</p>
+            <label htmlFor="collection-reference" className="form-label">Cash receipt reference</label>
+            <input id="collection-reference" className="form-control mb-2" required minLength={3}
+              maxLength={80} disabled={busy || collectionStarted} value={cashReference}
+              onChange={event => setCashReference(event.target.value)} />
+          </>}
+          {collectionMode === 'online' && <p className="small text-secondary">Prepare the request for the business owner to pay online. This does not charge or activate the subscription.</p>}
           <label htmlFor="billing-reason" className="form-label">Reason</label>
           <textarea id="billing-reason" className="form-control" rows={2}
-            minLength={10} maxLength={200} required disabled={busy} value={reason}
+            minLength={10} maxLength={200} required disabled={busy || collectionStarted} value={reason}
             onChange={event => setReason(event.target.value)}
-            placeholder="Why is this internal billing draft being prepared?" />
+            placeholder="Collection or billing details" />
           <div className="form-footer">
             <button className="btn btn-outline-secondary" type="button" disabled={busy}
               onClick={cancelAction}>Cancel</button>
             <button className="btn btn-primary" type="submit"
-              disabled={busy || reason.trim().length < 10}>
-              {busy ? 'Saving…' : 'Confirm Draft'}
+              disabled={busy || reason.trim().length < 10 ||
+                (collectionMode === 'cash' && cashReference.trim().length < 3)}>
+              {busy ? 'Saving…' : collectionMode === 'cash' ? 'Confirm Cash Received'
+                : collectionMode === 'online' ? 'Prepare Online Payment' : 'Confirm Draft'}
             </button>
           </div>
         </form>
