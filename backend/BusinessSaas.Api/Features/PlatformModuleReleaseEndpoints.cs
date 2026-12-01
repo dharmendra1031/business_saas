@@ -78,9 +78,10 @@ public static class PlatformModuleReleaseEndpoints
                 var installed = Installed(module.Code, environment, config);
                 return new {
                     module.Code, module.Name, installed,
-                    releaseState = installed ? policy?.ReleaseState ?? "Available" : "Under Construction",
+                    releaseState = !installed && (policy is null || policy.ReleaseState == "Available")
+                        ? "Under Construction" : policy?.ReleaseState ?? "Available",
                     revision = policy?.Revision ?? 0,
-                    canOperate = installed && policy?.ReleaseState is null or "Available"
+                    canOperate = installed && (policy?.ReleaseState is null or "Available")
                 };
             });
             return Results.Ok(items);

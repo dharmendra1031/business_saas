@@ -2188,6 +2188,11 @@ public sealed class BusinessFlowTests
             state = "Paused", expectedRevision = 0, reason = "Scheduled pause for setup tests"
         });
         Assert.Equal(HttpStatusCode.OK, pause.StatusCode);
+        var pausedTypeReadback = (await admin.GetFromJsonAsync<JsonElement>(controlsPath)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "RETAIL");
+        Assert.Equal("Paused", pausedTypeReadback.GetProperty("releaseState").GetString());
+        Assert.Equal(1, pausedTypeReadback.GetProperty("releaseRevision").GetInt32());
+        Assert.False(pausedTypeReadback.GetProperty("canProvision").GetBoolean());
         Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, controlsPath + "/RETAIL/release", new {
             state = "Coming Soon", expectedRevision = 0, reason = "Stale update must be rejected"
         })).StatusCode);
@@ -2219,6 +2224,11 @@ public sealed class BusinessFlowTests
             reason = "Pause catalog during planned test maintenance"
         });
         Assert.Equal(HttpStatusCode.OK, pauseCatalog.StatusCode);
+        var pausedModuleReadback = (await admin.GetFromJsonAsync<JsonElement>(modulePath)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "CATALOG");
+        Assert.Equal("Paused", pausedModuleReadback.GetProperty("releaseState").GetString());
+        Assert.Equal(1, pausedModuleReadback.GetProperty("revision").GetInt32());
+        Assert.False(pausedModuleReadback.GetProperty("canOperate").GetBoolean());
         var blockedModule = await admin.GetFromJsonAsync<JsonElement>(eligibilityPath);
         Assert.Empty(blockedModule.GetProperty("types").EnumerateArray());
         Assert.Equal("MODULE_NOT_AVAILABLE", blockedModule.GetProperty("block").GetProperty("code").GetString());
