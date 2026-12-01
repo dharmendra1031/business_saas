@@ -29,7 +29,22 @@
 5. Re-enter the password, copy the private setup key into a TOTP authenticator app, enter the current six-digit code, and securely store all **eight one-time recovery codes**. Enabling MFA signs the account out.
 6. Sign in again using password plus authenticator code (or one unused recovery code). Confirm `GET /api/platform/access` reports `mfaVerified: true`; the read-only Dashboard and Security & Audit will now open.
 
-**Never share passwords, TOTP setup keys or recovery codes in chat, logs, screenshots or git.** Recovery codes appear only once. If the authenticator and all recovery codes are lost, there is **no self-service reset** yet; an authenticated trusted-operator recovery procedure must be established before production.
+**Never share passwords, TOTP setup keys or recovery codes in chat, logs, screenshots or git.** Recovery codes appear only once. If the authenticator and all recovery codes are lost, there is no public or self-service reset. Use the offline recovery runbook below.
+
+## Emergency offline recovery (authorized host operator only)
+
+1. Verify the operator and account owner through an independent organizational process. Open an incident record with the actual operator identity and approval. Verify the configured numeric owner ID, expected email and intended database. Stop all API instances and take a verified protected database backup before recovery.
+2. Use the existing published API binary on the trusted Windows host (same protected environment, database and key-ring configuration as the service). Supply the verified email and non-secret incident reference and prompt privately for a new, unique 16–128 character password using the script below. Never add secrets to command-line arguments or Git.
+3. Run the recovery command via `scripts/recover-platform-owner.ps1` only. It refuses a different account, inactive or unconfirmed account, tenant memberships, missing configuration or pending migrations. It rotates the password, authenticator secret, recovery codes and security stamp in one transaction. The audit actor FK references the affected platform account; the actual operator is recorded separately in the approved incident record.
+4. Keep public ingress closed while the operator signs in with the new password and completes existing MFA enrollment; save the eight new codes securely. Restart all API instances and verify the new MFA login, old credentials/recovery codes and old sessions rejected, and ordinary tenant credentials unchanged. Do not reopen traffic until verified.
+5. On error, do not edit Identity tables manually or bypass MFA. Keep ingress closed, investigate the error and use the approved database recovery procedure only if necessary.
+
+## Deployment acceptance (operator sign-off)
+
+- Verify production HTTPS, secure cookie, protected owner ID and credentials, persistent encrypted Data Protection key directory and certificate permissions; check `/api/ready` and perform restart with a fresh MFA session.
+- Confirm a missing/unwritable key ring fails readiness; preserve the ring and certificate across deployments. Never copy a production key ring to CI.
+- Rehearse emergency recovery on an isolated restored database and record actual operator, incident, commit, timestamp and result. CI is not a production recovery drill.
+- Sign-off remains pending until real staging/production evidence is recorded.
 
 ## Security behavior
 
@@ -44,4 +59,4 @@
 
 ## Current limitations
 
-The Super Admin UI includes **Overview, Customers, Businesses, and Security & Audit** (read-only). Subscription plan editing, trial extension, suspension/reactivation, payments, license operations, login-failure monitoring, audited recovery procedures, verified-email self-service registration, production restore drills and load/security hardening remain pending. The platform is **not yet production-ready**.
+The Super Admin UI includes **Overview, Customers, Businesses, and Security & Audit** (read-only). Subscription plan editing, trial extension, suspension/reactivation, payments, license operations, login-failure monitoring, verified-email self-service registration, production recovery drills and load/security hardening require separate acceptance. The platform is **not yet production-ready**.

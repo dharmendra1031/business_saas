@@ -88,6 +88,61 @@ public sealed class PlatformOwnerBootstrapTests
         Assert.Equal(1, await CountUsers(factory.Services));
     }
 
+    [Fact]
+    public async Task Offline_recovery_rotates_credentials_and_requires_new_mfa()
+    {
+        using var database = new SqliteConnection("Data Source=:memory:");
+        await database.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+            });
+        });
+        using var client = factory.CreateClient();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        const string email = "recovery-owner@example.test";
+        const string oldPassword = "Secure-Owner-Password-2026!";
+        const string newPassword = "New-Recovery-Password-2026!";
+        var id = await PlatformOwnerBootstrap.CreateAsync(factory.Services, configuration, email, oldPassword);
+        configuration["Platform:OwnerUserId"] = id.ToString();
+        string oldKey, oldStamp, oldCode;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+            var account = (await users.FindByIdAsync(id.ToString()))!;
+            Assert.True((await users.ResetAuthenticatorKeyAsync(account)).Succeeded);
+            Assert.True((await users.SetTwoFactorEnabledAsync(account, true)).Succeeded);
+            oldCode = (await users.GenerateNewTwoFactorRecoveryCodesAsync(account, 8))!.First();
+            oldKey = (await users.GetAuthenticatorKeyAsync(account))!;
+            oldStamp = await users.GetSecurityStampAsync(account);
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PlatformOwnerBootstrap.RecoverAsync(
+            factory.Services, configuration, "wrong@example.test", newPassword, "Incident TEST-001"));
+        Assert.Equal(id, await PlatformOwnerBootstrap.RecoverAsync(
+            factory.Services, configuration, email, newPassword, "Incident TEST-001"));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = (await users.FindByIdAsync(id.ToString()))!;
+            Assert.False(await users.CheckPasswordAsync(account, oldPassword));
+            Assert.True(await users.CheckPasswordAsync(account, newPassword));
+            Assert.False(await users.GetTwoFactorEnabledAsync(account));
+            Assert.NotEqual(oldKey, await users.GetAuthenticatorKeyAsync(account));
+            Assert.NotEqual(oldStamp, await users.GetSecurityStampAsync(account));
+            Assert.Equal(0, await users.CountRecoveryCodesAsync(account));
+            Assert.False((await users.RedeemTwoFactorRecoveryCodeAsync(account, oldCode)).Succeeded);
+            Assert.True(await db.PlatformAuditEvents.AnyAsync(x =>
+                x.Action == "PlatformOwner.OfflineRecovery" && x.TargetId == id));
+        }
+        Assert.Equal(1, await CountUsers(factory.Services));
+    }
+
     private static async Task<int> CountUsers(IServiceProvider services)
     {
         using var scope = services.CreateScope();

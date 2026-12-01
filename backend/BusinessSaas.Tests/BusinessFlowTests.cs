@@ -2473,6 +2473,62 @@ public sealed class BusinessFlowTests
         await EnableOwnerMfaAndSignIn(admin, adminEmail);
     }
 
+    [Fact]
+    public async Task Platform_mfa_enrollment_rolls_back_when_audit_write_fails()
+    {
+        using var database = new SqliteConnection("Data Source=:memory:");
+        await database.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+            });
+        });
+        using var admin = factory.CreateClient();
+        const string email = "mfa-rollback@example.test";
+        const string password = "SecurePassword123!";
+        await RegisterAndLogin(admin, email);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == email);
+            scope.ServiceProvider.GetRequiredService<IConfiguration>()["Platform:OwnerUserId"] = account.Id.ToString();
+        }
+        var setup = await Post(admin, "/api/auth/mfa/setup", new { password });
+        Assert.Equal(HttpStatusCode.OK, setup.StatusCode);
+        var secret = (await setup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("secret").GetString()!;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER reject_mfa_audit BEFORE INSERT ON PlatformAuditEvents " +
+                "WHEN NEW.Action = 'PlatformOwner.MfaEnabled' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;");
+        }
+
+        // Development TestServer propagates unhandled database exceptions.
+        await Assert.ThrowsAnyAsync<DbUpdateException>(async () =>
+            await Post(admin, "/api/auth/mfa/enable", new { password, code = AuthenticatorCode(secret) }));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<AppUser>>();
+            var account = await db.Users.SingleAsync(x => x.Email == email);
+            Assert.False(await users.GetTwoFactorEnabledAsync(account));
+            Assert.Equal(0, await users.CountRecoveryCodesAsync(account));
+            Assert.False(await db.PlatformAuditEvents.AnyAsync(x => x.Action == "PlatformOwner.MfaEnabled"));
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_mfa_audit;");
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/platform/overview")).StatusCode);
+        var retry = await Post(admin, "/api/auth/mfa/enable", new { password, code = AuthenticatorCode(secret) });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(8, (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recoveryCodes").GetArrayLength());
+    }
+
     private static async Task<(string secret, string[] recoveryCodes)> EnableOwnerMfaAndSignIn(
         HttpClient client, string email)
     {

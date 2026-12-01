@@ -168,11 +168,25 @@ var app = builder.Build();
 
 if (args.Contains("--bootstrap-platform-owner", StringComparer.Ordinal))
 {
+    if (args.Contains("--recover-platform-owner", StringComparer.Ordinal))
+        throw new InvalidOperationException("Use exactly one platform account operation.");
     var userId = await PlatformOwnerBootstrap.CreateAsync(app.Services, app.Configuration,
         Environment.GetEnvironmentVariable("PLATFORM_BOOTSTRAP_EMAIL"),
         Environment.GetEnvironmentVariable("PLATFORM_BOOTSTRAP_PASSWORD"));
     Console.WriteLine($"Platform owner created with numeric User ID {userId}.");
     Console.WriteLine("Set Platform__OwnerUserId to this ID in the API host configuration and restart.");
+    return;
+}
+
+if (args.Contains("--recover-platform-owner", StringComparer.Ordinal))
+{
+    if (args.Contains("--bootstrap-platform-owner", StringComparer.Ordinal))
+        throw new InvalidOperationException("Use exactly one platform account operation.");
+    var userId = await PlatformOwnerBootstrap.RecoverAsync(app.Services, app.Configuration,
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_EMAIL"),
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_PASSWORD"),
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_REASON"));
+    Console.WriteLine($"Platform owner {userId} recovered. New MFA enrollment is required.");
     return;
 }
 
