@@ -695,9 +695,20 @@ public sealed class BusinessFlowTests
             .GetProperty("businessId").GetInt64());
         Assert.Equal("directory-owner@example.test", overview.GetProperty("expiringTrials")[0]
             .GetProperty("ownerEmail").GetString());
+        Assert.EndsWith("Z", overview.GetProperty("expiringTrials")[0].GetProperty("trialEndsAtUtc").GetString()!);
+        Assert.All(overview.GetProperty("recentActivity").EnumerateArray(), item =>
+            Assert.EndsWith("Z", item.GetProperty("createdAtUtc").GetString()!));
         Assert.Equal(2, overview.GetProperty("recentActivity").GetArrayLength());
         Assert.Equal("PlatformOwner.SignIn", overview.GetProperty("recentActivity")[0]
             .GetProperty("action").GetString());
+
+        // Dashboard drill-down counts must match the directory filters.
+        foreach (var (metric, status) in new[] {
+            ("activeSubscriptions", "Active"), ("activeTrials", "Trial"), ("expiredTrials", "TrialExpired") })
+        {
+            var dashboardDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=" + status);
+            Assert.Equal(overview.GetProperty(metric).GetInt32(), dashboardDirectory.GetProperty("total").GetInt32());
+        }
 
         var customers = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/customers?page=1&pageSize=1");

@@ -3730,9 +3730,23 @@ try {
 
   {
     const t = await scenario('platform', { role: 'Platform' })
+    await t.page.route('**/api/platform/overview?*', route => {
+      const months = Number(new URL(route.request().url()).searchParams.get('months'))
+      return response(route, 200, { ...overview, totalBusinesses: 1, totalCustomers: 1,
+        activeTrials: 1, businessesByPlan: [{ planCode: 'STARTER', businessCount: 1 }],
+        businessGrowth: Array.from({ length: months }, (_, i) => ({
+          year: 2026, month: i + 1, businessesCreated: i === months - 1 ? 1 : 0
+        })) })
+    })
     await t.login()
     await t.page.locator('.platform-shell').waitFor()
     await t.page.getByText('SUPER ADMIN MODULES').waitFor()
+    await t.page.getByRole('img', { name: 'Monthly businesses created' }).waitFor()
+    const growthAxis = t.page.locator('.platform-growth-chart > g > text[text-anchor="end"]')
+    assert.deepEqual(await growthAxis.allTextContents(), ['0', '1', '2'])
+    await t.page.getByLabel('Business growth period').selectOption('12')
+    await t.page.getByText('Verified new businesses · Last 12 months').waitFor()
+    assert.equal(await t.page.locator('.platform-growth-chart circle').count(), 12)
     assert.equal(await t.page.getByRole('button', { name: 'Licenses', exact: true }).count(), 0)
     assert.equal(await t.page.getByRole('heading', { name: 'Quick Stats', exact: true }).count(), 0)
     assert.equal(await t.page.locator('.platform-shell .app-sidebar .nav-entry').first()

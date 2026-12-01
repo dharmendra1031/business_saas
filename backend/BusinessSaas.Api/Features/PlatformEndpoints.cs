@@ -132,7 +132,7 @@ public static class PlatformEndpoints
                                            businessName = business.Name,
                                            ownerEmail = owner.Email,
                                            businessType = type.Name,
-                                           trialEndsAtUtc = trial.TrialEndsAtUtc
+                                           trialEndsAtUtc = DateTime.SpecifyKind(trial.TrialEndsAtUtc, DateTimeKind.Utc)
                                        }).Take(8).ToListAsync();
 
             // Paid expiry is derived from the recorded period, not a background status update.
@@ -162,7 +162,7 @@ public static class PlatformEndpoints
                 .Select(x => new
                 {
                     x.Id, x.ActorUserId, x.Action, x.TargetType,
-                    x.TargetId, x.CreatedAtUtc
+                    x.TargetId, CreatedAtUtc = DateTime.SpecifyKind(x.CreatedAtUtc, DateTimeKind.Utc)
                 }).ToListAsync();
 
             return Results.Ok(new
