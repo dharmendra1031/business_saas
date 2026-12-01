@@ -4111,8 +4111,16 @@ try {
     await t.page.getByRole('button', { name: 'Retry', exact: true }).click()
     await t.page.getByRole('button', { name: 'View active trials', exact: true }).waitFor()
     assert.equal(await t.page.locator('.platform-metric-grid > .platform-metric').count(), 5)
-    assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
-      'Super Admin dashboard should not overflow viewport at ' + width + 'px')
+    const overflow = await t.page.evaluate(() => ({
+      viewport: window.innerWidth, document: document.documentElement.scrollWidth,
+      elements: Array.from(document.querySelectorAll('.platform-dashboard *')).filter(el => {
+        const box = el.getBoundingClientRect()
+        return box.width && box.right > window.innerWidth + 1
+      }).slice(0, 12).map(el => ({ tag: el.tagName, className: el.getAttribute('class'),
+        right: Math.round(el.getBoundingClientRect().right) }))
+    }))
+    assert.ok(overflow.document <= overflow.viewport + 1,
+      'Super Admin dashboard should not overflow viewport at ' + width + 'px: ' + JSON.stringify(overflow))
     await t.screenshot('platform-overview-responsive-' + width)
     await t.page.getByRole('button', { name: 'View active trials', exact: true }).click()
     const filter = t.page.getByLabel('Filter by subscription status')
