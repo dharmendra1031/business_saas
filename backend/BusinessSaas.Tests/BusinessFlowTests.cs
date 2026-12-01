@@ -1717,6 +1717,52 @@ public sealed class BusinessFlowTests
             (await Post(admin, $"/api/platform/businesses/{activeBusinessId}/extend-trial",
                 request)).StatusCode);
 
+        // Deactivation between password and MFA must reject the pending challenge.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await Post(admin, "/api/auth/logout", new { })).StatusCode);
+        var pendingMfa = await Post(admin, "/api/auth/login", new
+        {
+            email = "directory-admin@example.test", password = "SecurePassword123!"
+        });
+        Assert.True((await pendingMfa.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("requiresTwoFactor").GetBoolean());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == "directory-admin@example.test");
+            account.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                code = AuthenticatorCode(ownerMfa.secret)
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                recoveryCode = ownerMfa.recoveryCodes[0]
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await admin.GetAsync("/api/platform/overview")).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == "directory-admin@example.test");
+            account.IsActive = true;
+            await db.SaveChangesAsync();
+        }
+        // Start a new password challenge; the rejected recovery code must remain unused.
+        await Post(admin, "/api/auth/login", new
+        {
+            email = "directory-admin@example.test", password = "SecurePassword123!"
+        });
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                code = AuthenticatorCode(ownerMfa.secret)
+            })).StatusCode);
+
         // A recovery code signs in once, but cannot be reused.
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);

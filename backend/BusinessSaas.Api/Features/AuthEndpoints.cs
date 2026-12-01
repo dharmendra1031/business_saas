@@ -3,6 +3,7 @@ using System.Security.Claims;
 using BusinessSaas.Api.Data;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace BusinessSaas.Api.Features;
 
@@ -146,6 +147,9 @@ public static class AuthEndpoints
                 !await users.VerifyTwoFactorTokenAsync(account, TokenOptions.DefaultAuthenticatorProvider, code))
                 return Results.BadRequest(new { message = "Invalid authenticator code." });
 
+            // Keep enrollment, recovery codes and its audit event atomic.
+            // Password failure counters are written before this transaction.
+            await using var transaction = await db.Database.BeginTransactionAsync();
             var enabled = await users.SetTwoFactorEnabledAsync(account, true);
             if (!enabled.Succeeded)
                 return Results.Problem("Unable to enable authenticator.", statusCode: 503);
@@ -162,6 +166,7 @@ public static class AuthEndpoints
                 TargetId = account.Id
             });
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             await signIn.SignOutAsync();
             return Results.Ok(new { recoveryCodes });
         }).RequireAuthorization().RequireRateLimiting("mfa");
@@ -171,7 +176,7 @@ public static class AuthEndpoints
             SignInManager<AppUser> signIn, AppDbContext db, ILogger<Program> logger) =>
         {
             var account = await signIn.GetTwoFactorAuthenticationUserAsync();
-            if (account is null || !PlatformOwner.IsOwnerId(account.Id, configuration) ||
+            if (account is null || !account.IsActive || !PlatformOwner.IsOwnerId(account.Id, configuration) ||
                 !await users.GetTwoFactorEnabledAsync(account))
                 return Results.Unauthorized();
 
