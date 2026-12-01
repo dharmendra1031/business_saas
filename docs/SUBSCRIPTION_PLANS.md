@@ -216,3 +216,7 @@ The payment reconciliation batch provides an MFA-only report of captured payment
 Signed `refund.processed` webhooks are verified against an independent Razorpay Refund API fetch. Numeric-ID `SubscriptionRefunds` records, unique provider refund references and existing event deduplication prevent duplicates and over-refunds. Refunds flag `RefundReview`; there is no automatic account suspension, provider-side refund creation, credit note or tax invoice.
 
 The financial/release boundaries, review workflow and test checklist are in [PAYMENT_RECONCILIATION.md](PAYMENT_RECONCILIATION.md). Migration `20261118170000_AddVerifiedSubscriptionRefunds` must be reviewed and backed up before production application. Tax issue details and refund/credit-note policy remain unapproved.
+
+## Paid active-user quota enforcement (1 December 2026)
+
+Staff creation and account reactivation enforce a configured MaxUsers from the business's assigned immutable paid plan version. Active business members include the Owner; inactive staff do not consume an active-user slot. The existing serializable staff transactions contain the quota check, and no extra checks run on POS, reads or billing. Trial and legacy null quotas retain their previous behaviour. Existing over-limit members are not disabled or removed. No plan rates, module entitlements or trial limits change. Integration and SQL concurrency acceptance must pass before release; product and branch quota enforcement are separate work.

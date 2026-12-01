@@ -71,6 +71,7 @@ public static class BusinessStaffEndpoints
                     return Results.BadRequest(new { message = "Use a password of 12–128 characters." });
                 if (account is not null)
                     return Results.Conflict(new { message = "Login ID already exists. Use a different login ID." });
+                if (await ActiveUserLimitReached(db, businessId)) return UserLimitConflict();
                 account = new AppUser { UserName = email, Email = email, EmailConfirmed = true };
                 var created = await users.CreateAsync(account, request.Password);
                 if (!created.Succeeded) return AccountCredentials.Failed(created);
@@ -87,6 +88,7 @@ public static class BusinessStaffEndpoints
                     return Results.BadRequest(new { message = "Platform owner cannot join a customer business." });
                 if (await db.BusinessUsers.AnyAsync(x => x.BusinessId == businessId && x.UserId == account.Id))
                     return Results.Conflict(new { message = "This user already has business access." });
+                if (account.IsActive && await ActiveUserLimitReached(db, businessId)) return UserLimitConflict();
             }
             var member = new BusinessUser { BusinessId = businessId, UserId = account.Id, RoleCode = role };
             db.BusinessUsers.Add(member);
@@ -141,6 +143,8 @@ public static class BusinessStaffEndpoints
             if (account.IsActive == request.IsActive.Value) return Results.NoContent();
             if (account.IsActive != request.ExpectedIsActive.Value)
                 return Results.Conflict(new { message = "Account status changed. Reload before saving." });
+            if (request.IsActive.Value && await ActiveUserLimitReached(db, businessId))
+                return UserLimitConflict();
             account.IsActive = request.IsActive.Value;
             var result = await users.UpdateSecurityStampAsync(account);
             if (!result.Succeeded) return AccountCredentials.Failed(result);
@@ -204,6 +208,27 @@ public static class BusinessStaffEndpoints
             return Results.NoContent();
         });
     }
+
+    // Called only inside the existing serializable staff creation/activation
+    // transactions. Count active business members, including the owner, against
+    // the paid version already assigned to this business (never the latest draft).
+    // Trial and legacy unconfigured quotas retain their existing behaviour.
+    private static Task<bool> ActiveUserLimitReached(AppDbContext db, long businessId) =>
+        (from subscription in db.BusinessSubscriptions.AsNoTracking()
+         join plan in db.PublishedPlanVersions.AsNoTracking()
+             on subscription.PaidPlanVersionId equals (long?)plan.Id
+         where subscription.BusinessId == businessId && subscription.Status == "Active" &&
+             plan.MaxUsers.HasValue &&
+             (from member in db.BusinessUsers
+              join account in db.Users on member.UserId equals account.Id
+              where member.BusinessId == businessId && account.IsActive
+              select member.Id).Count() >= plan.MaxUsers.Value
+         select subscription.Id).AnyAsync();
+
+    private static IResult UserLimitConflict() => Results.Conflict(new {
+        code = "PLAN_USER_LIMIT_REACHED",
+        message = "The active user limit of this business's paid plan has been reached."
+    });
 
     private static Task<bool> CanEditSubscription(AppDbContext db, long businessId) =>
         db.BusinessSubscriptions.AsNoTracking().AnyAsync(x =>

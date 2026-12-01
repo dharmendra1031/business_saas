@@ -384,6 +384,55 @@ public sealed class BusinessFlowTests
             (await owner.SendAsync(revokeCashier)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
             (await cashier.GetAsync($"/api/businesses/{businessId}/dashboard")).StatusCode);
+
+        // Bind the paid subscription to an immutable two-user plan. A newer
+        // published version must not silently raise the assigned quota.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var assigned = new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = 1, SourceDraftRevision = 1,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300,
+                YearlyPrice = 1200, MaxLocations = 1, MaxUsers = 2, MaxProducts = 100,
+                PublishedByUserId = ownerId
+            };
+            db.PublishedPlanVersions.Add(assigned);
+            db.PublishedPlanVersions.Add(new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = 2, SourceDraftRevision = 2,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300,
+                YearlyPrice = 1200, MaxLocations = 1, MaxUsers = 10, MaxProducts = 100,
+                PublishedByUserId = ownerId
+            });
+            await db.SaveChangesAsync();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.Status = "Active";
+            subscription.PaidPlanVersionId = assigned.Id;
+            subscription.PaidStartsAtUtc = DateTime.UtcNow.AddDays(-1);
+            subscription.PaidEndsAtUtc = DateTime.UtcNow.AddDays(20);
+            await db.SaveChangesAsync();
+        }
+        var overLimit = await Post(owner, staffPath,
+            new { email = "team-outsider@example.test", roleCode = "Cashier" });
+        Assert.Equal(HttpStatusCode.Conflict, overLimit.StatusCode);
+        Assert.Equal("PLAN_USER_LIMIT_REACHED", (await overLimit.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        var managerId = (await managerAdded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetInt64();
+        async Task<HttpResponseMessage> ChangeManagerStatus(bool active, bool expected)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Put, staffPath + "/" + managerId + "/status");
+            req.Headers.Add("X-CSRF-TOKEN", csrf.GetProperty("token").GetString());
+            req.Content = JsonContent.Create(new { isActive = active, expectedIsActive = expected });
+            return await owner.SendAsync(req);
+        }
+        Assert.Equal(HttpStatusCode.NoContent, (await ChangeManagerStatus(false, true)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, staffPath,
+            new { email = "team-outsider@example.test", roleCode = "Cashier" })).StatusCode);
+        var reactivate = await ChangeManagerStatus(true, false);
+        Assert.Equal(HttpStatusCode.Conflict, reactivate.StatusCode);
+        Assert.Equal("PLAN_USER_LIMIT_REACHED", (await reactivate.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
     }
 
     [Fact]
