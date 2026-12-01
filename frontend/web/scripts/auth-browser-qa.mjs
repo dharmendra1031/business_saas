@@ -1973,7 +1973,7 @@ try {
     await search.press('Enter')
     await t.page.getByRole('alert').getByText('Product or price changed. Remove the affected item and select it again.').waitFor()
     assert.equal(await t.page.getByRole('button', { name: 'Pay / Checkout', exact: true }).isDisabled(), true)
-    assert.equal(await t.page.getByLabel('Quantity of Rescan Item', { exact: true }).inputValue(), '2')
+    assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Rescan Item', exact: true }).inputValue(), '2')
     await t.check()
     await t.context.close()
     console.log('PASS POS rescan preserves edited price and blocks changed catalog price')
