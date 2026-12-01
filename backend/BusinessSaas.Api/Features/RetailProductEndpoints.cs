@@ -9,6 +9,24 @@ public static class RetailProductEndpoints
 {
     private const int PageSize = 20;
 
+    // Only used inside serializable product-creation transactions.
+    // All retained product records count, including inactive products.
+    // Null means the existing trial/legacy unconfigured quota is unchanged.
+    internal static Task<int?> RemainingProductSlots(AppDbContext db, long businessId,
+        CancellationToken ct = default) =>
+        (from subscription in db.BusinessSubscriptions.AsNoTracking()
+         join plan in db.PublishedPlanVersions.AsNoTracking()
+             on subscription.PaidPlanVersionId equals (long?)plan.Id
+         where subscription.BusinessId == businessId && subscription.Status == "Active" &&
+             plan.MaxProducts.HasValue
+         select plan.MaxProducts - db.RetailProducts.Count(x => x.BusinessId == businessId))
+        .SingleOrDefaultAsync(ct);
+
+    private static IResult ProductLimitConflict() => Results.Conflict(new {
+        code = "PLAN_PRODUCT_LIMIT_REACHED",
+        message = "The product limit of this business's paid plan has been reached."
+    });
+
     public static void MapRetailProductEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/businesses/{businessId:long}/products")
@@ -158,10 +176,12 @@ public static class RetailProductEndpoints
             };
 
             ApplyConversions(product, request.Conversions);
-            await using var transaction = await db.Database.BeginTransactionAsync();
-            db.RetailProducts.Add(product);
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
+                if (await RemainingProductSlots(db, businessId) is <= 0)
+                    return ProductLimitConflict();
+                db.RetailProducts.Add(product);
                 await db.SaveChangesAsync();
                 if (autoSku)
                 {
@@ -170,9 +190,10 @@ public static class RetailProductEndpoints
                 }
                 await transaction.CommitAsync();
             }
-            catch (DbUpdateException exception) when (RetailModule.IsDuplicateKey(exception))
+            catch (Exception exception) when (StockPosting.IsSqlConflict(exception) ||
+                exception is DbUpdateException update && RetailModule.IsDuplicateKey(update))
             {
-                return Results.Conflict(new { message = "SKU or barcode is already used in this business." });
+                return Results.Conflict(new { message = "Product creation conflicted with another update. Review SKU/barcode and retry." });
             }
 
             return Results.Created($"/api/businesses/{businessId}/products/{product.Id}",

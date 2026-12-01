@@ -393,10 +393,45 @@ public sealed class RetailProductTests
                 path + "/" + activeProductWithRetiredCategory))
             .GetProperty("salePrice").GetDecimal());
 
+        // Bind this business to a paid plan with exactly one remaining product slot.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var plan = new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = 1, SourceDraftRevision = 1,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300, YearlyPrice = 1200,
+                MaxLocations = 1, MaxUsers = 5,
+                MaxProducts = 1 + await db.RetailProducts.CountAsync(x => x.BusinessId == businessId),
+                PublishedByUserId = await db.Users.Where(x => x.Email == "product-owner@example.test")
+                    .Select(x => x.Id).SingleAsync()
+            };
+            db.PublishedPlanVersions.Add(plan);
+            await db.SaveChangesAsync();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.Status = "Active";
+            subscription.PaidPlanVersionId = plan.Id;
+            subscription.PaidStartsAtUtc = DateTime.UtcNow.AddDays(-1);
+            subscription.PaidEndsAtUtc = DateTime.UtcNow.AddDays(20);
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Created,
+            (await Post(owner, path, Product(sku: "QUOTA-LAST", barcode: null, category: generalId, unit: itemId))).StatusCode);
+        var exceeded = await Post(owner, path, Product(sku: "QUOTA-OVER", barcode: null, category: generalId, unit: itemId));
+        Assert.Equal(HttpStatusCode.Conflict, exceeded.StatusCode);
+        Assert.Equal("PLAN_PRODUCT_LIMIT_REACHED", (await exceeded.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, path + "/" + activeProductWithRetiredCategory,
+            Product(sku: "PEN-202", barcode: null, price: 18m, isActive: true))).StatusCode);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.Status = "Trial";
+            subscription.PaidPlanVersionId = null;
+            subscription.PaidStartsAtUtc = null;
+            subscription.PaidEndsAtUtc = null;
             subscription.TrialEndsAtUtc = DateTime.UtcNow.AddMinutes(-1);
             await db.SaveChangesAsync();
         }

@@ -220,3 +220,7 @@ The financial/release boundaries, review workflow and test checklist are in [PAY
 ## Paid active-user quota enforcement (1 December 2026)
 
 Staff creation and account reactivation enforce a configured MaxUsers from the business's assigned immutable paid plan version. Active business members include the Owner; inactive staff do not consume an active-user slot. The existing serializable staff transactions contain the quota check, and no extra checks run on POS, reads or billing. Trial and legacy null quotas retain their previous behaviour. Existing over-limit members are not disabled or removed. No plan rates, module entitlements or trial limits change. Integration and SQL concurrency acceptance must pass before release; product and branch quota enforcement are separate work.
+
+## Paid product quota enforcement (1 December 2026)
+
+Manual product creation, single global adoption and bulk adoption share a single remaining-slot query against the assigned paid plan version. All retained tenant product records (active and inactive) count. Existing product updates, adoption replay and linking existing rows do not consume another slot. A serializable transaction protects the count and writes; bulk adoption reads the quota once and decrements only for created rows, rolling back the batch on failure. No quota checks on search, billing or reporting. Trial and null quotas retain existing behaviour. Actual SQL Server quota concurrency and latency acceptance remain required.

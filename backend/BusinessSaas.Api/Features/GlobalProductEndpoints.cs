@@ -92,7 +92,8 @@ public static class GlobalProductEndpoints
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct);
             if (denied is not null) return denied;
-            var result = await AdoptCore(businessId, globalId, request, db, ct);
+            var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
+            var result = await AdoptCore(businessId, globalId, request, db, remaining, ct);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -120,20 +121,22 @@ public static class GlobalProductEndpoints
                 rows.Select(x => x!.GlobalProductId).Distinct().Count() != rows.Length)
                 return Results.BadRequest(new { message = "Select 1–50 distinct products with valid positive selling prices." });
 
+            var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
             var items = new List<BulkResult>(rows.Length);
             // Deterministic order reduces lock inversion when different batches overlap.
             foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
             {
                 var result = await AdoptCore(businessId, row.GlobalProductId,
-                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, ct);
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, ct);
                 if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
                 {
                     var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
                         ?? "Product is unavailable or inactive.";
                     return Results.Conflict(new { productId = row.GlobalProductId, message = message + " No products in this batch were added." });
                 }
-                items.Add(new BulkResult(row.GlobalProductId, saved.Id, saved.SalePrice,
-                    (result as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status201Created));
+                var created = (result as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status201Created;
+                if (created && remaining.HasValue) remaining--;
+                items.Add(new BulkResult(row.GlobalProductId, saved.Id, saved.SalePrice, created));
             }
             await transaction.CommitAsync(ct);
             return Results.Ok(new { items, created = items.Count(x => x.Created), retained = items.Count(x => !x.Created) });
@@ -146,7 +149,7 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, CancellationToken ct)
+        AppDbContext db, int? remaining, CancellationToken ct)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
@@ -181,6 +184,8 @@ public static class GlobalProductEndpoints
         if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
             x.Name.ToUpper() == global.NameKey, ct))
             return Results.Conflict(new AdoptionError("A local product has the same name. Review the identity first."));
+        if (remaining is <= 0)
+            return Results.Conflict(new AdoptionError("The product limit of this business's paid plan has been reached."));
         var globalUnit = global.GlobalUnitId.HasValue
             ? await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == global.GlobalUnitId && x.IsActive, ct) : null;
         if (globalUnit is null) return Results.Conflict(new AdoptionError("Catalogue stock unit needs master review."));
