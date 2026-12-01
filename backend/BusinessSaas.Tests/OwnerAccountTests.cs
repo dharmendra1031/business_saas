@@ -97,6 +97,10 @@ public sealed class OwnerAccountTests
         var cashierId = (await cashier.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetInt64();
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/platform/customers/{staffId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync($"/api/platform/customers/{cashierId}")).StatusCode);
+        var staffLookup = await admin.GetAsync("/api/platform/owner-lookup?email=" + Uri.EscapeDataString(managerEmail));
+        Assert.Equal(HttpStatusCode.Conflict, staffLookup.StatusCode);
+        Assert.Equal("OWNER_ACCOUNT_UNAVAILABLE", (await staffLookup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync("/api/platform/owner-lookup?email=missing-owner%40example.test")).StatusCode);
         var afterStaff = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
         var ownerDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers");
         Assert.Equal(1, afterStaff.GetProperty("totalCustomers").GetInt32());

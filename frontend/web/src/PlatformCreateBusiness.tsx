@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { MasterLookup } from './LookupDialog'
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, ShieldCheck, Store, UserRound } from 'lucide-react'
 import { api, ApiResponseError, operationKey, post, SessionExpiredError, type BusinessMarket, type BusinessType } from './api'
@@ -11,6 +11,11 @@ type ProvisioningEligibility = {
 }
 type ProvisioningResult = { id: number; alreadyExists: boolean; trialEndsAtUtc: string }
 const steps = ['Business Details', 'Owner & Access', 'Plan & Location', 'Review']
+
+function validOwner(value: VerifiedOwner, email: string) {
+  return value?.verified === true && Number.isSafeInteger(value.id) && value.id > 0 &&
+    typeof value.email === 'string' && value.email.trim().toLowerCase() === email.trim().toLowerCase()
+}
 
 export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   onCancel: () => void
@@ -40,32 +45,36 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   const [location, setLocation] = useState('Main Shop')
   const [key] = useState(operationKey)
   const [busy, setBusy] = useState(false)
+  const actionLock = useRef(false)
   const [error, setError] = useState('')
   const [submissionUncertain, setSubmissionUncertain] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
   const [result, setResult] = useState<ProvisioningResult | null>(null)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setLoading(true)
     Promise.all([
-      api<ProvisioningEligibility>('/platform/provisioning-eligibility'),
-      api<BusinessMarket[]>('/business-markets')
+      api<ProvisioningEligibility>('/platform/provisioning-eligibility', { signal: controller.signal }),
+      api<BusinessMarket[]>('/business-markets', { signal: controller.signal })
     ]).then(([eligibility, availableMarkets]) => {
-      if (!active) return
+      if (controller.signal.aborted) return
       setTypes(eligibility.types)
       setMarkets(availableMarkets)
       setTrialDays(eligibility.trialDays)
       setLoadError(eligibility.block?.message ?? '')
     }).catch(cause => {
-      if (!active || cause instanceof SessionExpiredError) return
+      if (controller.signal.aborted || cause instanceof SessionExpiredError) return
       setLoadError('Unable to load available business setup options.')
-    }).finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+    }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [refresh])
 
   async function verifyOwner(event: FormEvent) {
     event.preventDefault()
+    if (actionLock.current || busy) return
+    actionLock.current = true
+    setConfirmed(false)
     setError('')
     setBusy(true)
     setOwner(null)
@@ -73,7 +82,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
     try {
       const result = await api<VerifiedOwner>('/platform/owner-lookup?email=' +
         encodeURIComponent(ownerEmail.trim()))
-      if (!result.verified) throw new Error('The selected owner account is not approved.')
+      if (!validOwner(result, ownerEmail)) throw new Error('Owner verification did not match the requested account. Retry verification.')
       setOwner(result)
       setOwnerPassword('')
       setOwnerPasswordConfirm('')
@@ -83,21 +92,22 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
         setMissingOwner(cause instanceof ApiResponseError && cause.status === 404)
         setError(cause instanceof Error ? cause.message : 'Unable to verify owner account.')
       }
-    } finally { setBusy(false) }
+    } finally { actionLock.current = false; setBusy(false) }
   }
 
   async function createOwnerAccount() {
-    if (busy || !missingOwner || !accountConfirmed || ownerPassword.length < 12 ||
+    if (actionLock.current || busy || !missingOwner || !accountConfirmed || ownerPassword.length < 12 ||
         ownerPassword.length > 128 || ownerPassword !== ownerPasswordConfirm ||
-        accountReason.trim().length < 10) return
+        accountReason.trim().length < 10 || accountReason.trim().length > 200) return
+    actionLock.current = true
+    setConfirmed(false)
     setBusy(true)
     setError('')
     try {
       const created = await post<VerifiedOwner>('/platform/owner-accounts', {
         email: ownerEmail.trim(), password: ownerPassword, reason: accountReason.trim(), confirmed: true
       })
-      if (!created?.verified || !Number.isSafeInteger(created.id) || created.id <= 0 ||
-          created.email.toLowerCase() !== ownerEmail.trim().toLowerCase())
+      if (!validOwner(created, ownerEmail))
         throw new Error('Account creation status is uncertain.')
       setOwner(created)
       setMissingOwner(false)
@@ -113,13 +123,15 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
     } finally {
       setOwnerPassword('')
       setOwnerPasswordConfirm('')
+      actionLock.current = false
       setBusy(false)
     }
   }
 
   async function create(event: FormEvent) {
     event.preventDefault()
-    if (busy || !owner || !market || !canSubmit) return
+    if (actionLock.current || busy || !owner || !market || !canSubmit) return
+    actionLock.current = true
     setBusy(true)
     setError('')
     try {
@@ -146,7 +158,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
         setSubmissionUncertain(uncertain)
         setError(cause instanceof Error ? cause.message : 'Unable to create business. Check status before retry.')
       }
-    } finally { setBusy(false) }
+    } finally { actionLock.current = false; setBusy(false) }
   }
 
   const currentType = types.find(x => x.id === typeId)
@@ -174,7 +186,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   return <div className="platform-provision">
     <div className="page-header provision-heading">
       <div>
-        <button type="button" className="back-link" onClick={onCancel} disabled={busy}>
+        <button type="button" className="back-link" onClick={onCancel} disabled={busy || submissionUncertain}>
           <ArrowLeft size={16} /> Businesses
         </button>
         <h1>Create Business</h1>
@@ -267,6 +279,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
               maxLength={254} value={ownerEmail} disabled={busy}
               placeholder="owner@company.com"
               onChange={event => {
+                setConfirmed(false)
                 setOwnerEmail(event.target.value)
                 setOwner(null)
                 setMissingOwner(false)
@@ -318,7 +331,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
             <div><strong>Starter · Trial</strong><small>{trialDays} days from business creation</small></div>
             <span className="provision-plan-selected"><CheckCircle2 size={16} /> Selected</span>
           </div>
-          <form onSubmit={event => { event.preventDefault(); if (validLocation) { setError(''); setStep(3) } }}>
+          <form onSubmit={event => { event.preventDefault(); if (validLocation) { setConfirmed(false); setError(''); setStep(3) } }}>
             <label className="form-label" htmlFor="provision-location">First Location Name *</label>
             <input id="provision-location" className="form-control" value={location}
               minLength={2} maxLength={100} required
@@ -360,7 +373,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
             </div>}
             <div className="form-footer">
               <button type="button" className="btn btn-outline-secondary" disabled={busy || submissionUncertain}
-                onClick={() => { setError(''); setStep(2) }}>Back</button>
+                onClick={() => { setConfirmed(false); setError(''); setStep(2) }}>Back</button>
               <button type="submit" className="btn btn-primary" disabled={busy || !owner || !canSubmit}>
                 {busy ? 'Creating business…' : submissionUncertain ? 'Retry Creation' : 'Confirm & Create Business'} <ArrowRight size={16} />
               </button>

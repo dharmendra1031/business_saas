@@ -40,9 +40,14 @@ public static class PlatformBusinessProvisioning
                 return Results.BadRequest(new { message = "Enter a valid owner email address." });
 
             var owner = await users.FindByEmailAsync(requestedEmail);
-            if (owner is null || PlatformOwner.IsOwnerId(owner.Id, config) ||
+            if (owner is null) return Results.NotFound();
+            if (PlatformOwner.IsOwnerId(owner.Id, config) ||
                 !owner.IsActive || await db.BusinessUsers.AnyAsync(x => x.UserId == owner.Id && x.RoleCode != "Owner"))
-                return Results.NotFound();
+                return Results.Conflict(new
+                {
+                    code = "OWNER_ACCOUNT_UNAVAILABLE",
+                    message = "This existing account cannot be assigned as Owner. Do not create duplicate credentials."
+                });
             if (!owner.EmailConfirmed)
                 return Results.Conflict(new
                 {
