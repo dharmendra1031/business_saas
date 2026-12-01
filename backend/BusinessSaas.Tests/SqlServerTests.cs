@@ -2802,6 +2802,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -2904,6 +2906,74 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(1, posName.GetArrayLength());
         Assert.Equal(posExact[0].GetProperty("id").GetInt64(), posName[0].GetProperty("id").GetInt64());
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(posPath)).StatusCode);
+
+        // A bounded posting smoke on the 10k catalogue. Opening stock goes
+        // through the real API; independent actors use separate cash registers.
+        if (count == 10000)
+        {
+            using var cashier = factory.CreateClient();
+            var cashierEmail = $"sql-catalog-scale-{count}-cashier@example.test";
+            await RegisterAndLogin(cashier, cashierEmail);
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var cashierId = await db.Users.Where(x => x.Email == cashierEmail).Select(x => x.Id).SingleAsync();
+                db.BusinessUsers.Add(new BusinessUser { BusinessId = id, UserId = cashierId, RoleCode = "Cashier" });
+                await db.SaveChangesAsync();
+                await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
+            }
+            var productId = posExact[0].GetProperty("id").GetInt64();
+            var prefix = $"/api/businesses/{id}";
+            using var opening = await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+                new { productId, quantity = 11m });
+            Assert.Equal(HttpStatusCode.Created, opening.StatusCode);
+            foreach (var (client, key) in new[] { (owner, "scale-pos-owner-register"), (cashier, "scale-pos-cashier-register") })
+            {
+                using var shift = await Post(client, prefix + "/cash-register/open",
+                    new { locationId, requestKey = key, openingCash = 100m });
+                Assert.Equal(HttpStatusCode.OK, shift.StatusCode);
+            }
+            object Sale(string key) => new { locationId, requestKey = key, tendered = 10m,
+                lines = new[] { new { productId, quantity = 1m, expectedUnitPrice = 10m } } };
+
+            var samples = new List<double>();
+            for (var n = 0; n < 10; n++)
+            {
+                var request = Sale($"scale-pos-sequential-{n:D2}");
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                using var posted = await Post(cashier, prefix + "/cash-sales", request);
+                samples.Add(watch.Elapsed.TotalMilliseconds);
+                Assert.Equal(HttpStatusCode.OK, posted.StatusCode);
+                var receipt = await posted.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(10m, receipt.GetProperty("total").GetDecimal());
+                using var replay = await Post(cashier, prefix + "/cash-sales", request);
+                Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+                Assert.Equal(receipt.GetProperty("id").GetInt64(),
+                    (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+            }
+            // Two separately authenticated operators contend for the last unit.
+            var requests = new[] { Sale("scale-pos-final-owner"), Sale("scale-pos-final-cashier") };
+            var results = await Task.WhenAll(Post(owner, prefix + "/cash-sales", requests[0]),
+                Post(cashier, prefix + "/cash-sales", requests[1]));
+            using var a = results[0];
+            using var b = results[1];
+            Assert.Single(results.Where(x => x.StatusCode == HttpStatusCode.OK));
+            Assert.All(results, x => Assert.True(x.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict or HttpStatusCode.BadRequest));
+            var winner = a.StatusCode == HttpStatusCode.OK ? 0 : 1;
+            using var winningReplay = await Post(winner == 0 ? owner : cashier, prefix + "/cash-sales", requests[winner]);
+            Assert.Equal(HttpStatusCode.OK, winningReplay.StatusCode);
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.BusinessId == id &&
+                    x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+                Assert.Equal(11, await db.RetailCashSales.CountAsync(x => x.BusinessId == id &&
+                    x.Lines.Any(line => line.ProductId == productId)));
+                Assert.Equal(11, await db.RetailStockMovements.CountAsync(x => x.BusinessId == id &&
+                    x.ProductId == productId && x.SourceType == "CashSaleLine"));
+            }
+            output.WriteLine($"10k POS sequential checkout (including CSRF): {samples.Count} samples; min {samples.Min():F1} ms; max {samples.Max():F1} ms");
+        }
     }
 
     [Theory]
