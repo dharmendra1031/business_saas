@@ -1,4 +1,5 @@
 // Read-only contracts for existing report endpoints.
+export interface DashboardReportScope { date: string; locationId: number }
 export interface SalesRow {
   currencyCode: string; receiptCount: number; salesTotal: number; refundTotal: number;
   netSales: number; cashSales: number; creditSales: number; creditCollections: number

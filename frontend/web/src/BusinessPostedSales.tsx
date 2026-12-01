@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { DashboardReportScope } from './ownerDashboardData'
 import { MasterLookup } from './LookupDialog'
 import { api, SessionExpiredError, type RetailDashboard } from './api'
 import CashReceipt, { type Receipt } from './CashReceipt'
@@ -14,10 +15,12 @@ interface PostedSalesPage {
 }
 const defaults = { locationId: 0, search: '', fromDate: '', toDate: '', payment: 'All', status: 'All' }
 
-export default function BusinessPostedSales({ dashboard, userId }: { dashboard: RetailDashboard; userId: number }) {
+export default function BusinessPostedSales({ dashboard, userId, initialScope }: { dashboard: RetailDashboard; userId: number; initialScope?: DashboardReportScope }) {
   const { business, locations } = dashboard
-  const [filters, setFilters] = useState(defaults)
-  const [applied, setApplied] = useState(defaults)
+  const [filters, setFilters] = useState(() => initialScope ? { ...defaults,
+    locationId: locations.some(x => x.id === initialScope.locationId) ? initialScope.locationId : 0,
+    fromDate: initialScope.date, toDate: initialScope.date } : defaults)
+  const [applied, setApplied] = useState(filters)
   const [page, setPage] = useState(1)
   const [reload, setReload] = useState(0)
   const [result, setResult] = useState<PostedSalesPage | null>(null)

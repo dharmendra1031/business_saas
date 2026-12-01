@@ -2,13 +2,13 @@ import { ArrowRight, Boxes, ClipboardCheck, Package, Truck, Users, UserRound } f
 import { useLocalization } from './Localization'
 import type { RetailDashboard } from './api'
 import { useOwnerReports, OwnerSalesSummary, OwnerOutstandingSummary, OwnerRecentInvoices } from './OwnerDashboardReports'
-import { stockCounts } from './ownerDashboardData'
+import { stockCounts, type DashboardReportScope } from './ownerDashboardData'
 
 type SetupAction = 'masters' | 'products' | 'stock' | 'cash' | 'purchases' | 'customers' | 'suppliers' | 'team' | 'sales' | 'reports'
 
 export default function BusinessOverview({ dashboard, onNavigate, onReviewApprovals }: {
   dashboard: RetailDashboard
-  onNavigate: (page: SetupAction, alertLocationId?: number, reportTab?: number) => void
+  onNavigate: (page: SetupAction, alertLocationId?: number, reportTab?: number, reportScope?: DashboardReportScope) => void
   onReviewApprovals: () => void
 }) {
   const { t, locale } = useLocalization()
@@ -79,7 +79,7 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
         </div>}
       </section>}
       {reports.enabled && <>
-        <OwnerSalesSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports')}
+        <OwnerSalesSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports', undefined, 0, reports.date ? { date: reports.date, locationId: reports.location } : undefined)}
           onStartBilling={dashboard.cashSaleEnabled && dashboard.canOperate ? () => onNavigate('cash') : undefined} />
         <OwnerOutstandingSummary dashboard={dashboard} reports={reports} onReport={() => onNavigate('reports', undefined, 1)} />
       </>}
@@ -144,7 +144,7 @@ export default function BusinessOverview({ dashboard, onNavigate, onReviewApprov
         {locations.length === 0 && <p role="status">{t('dashboard.noLocation')}</p>}
       </section>}
 
-      {reports.enabled && <OwnerRecentInvoices dashboard={dashboard} reports={reports} onReport={() => onNavigate('sales')} />}
+      {reports.enabled && <OwnerRecentInvoices dashboard={dashboard} reports={reports} onReport={() => onNavigate('sales', undefined, undefined, reports.date ? { date: reports.date, locationId: reports.location } : undefined)} />}
       {cash && (!reports.enabled || reports.invoices.read.status === 'error') && <section className="content-section business-dashboard-panel" aria-labelledby="business-activity-title">
         <h2 id="business-activity-title">{t('ownerDash.recentActivity')}</h2><p className="owner-report-caption">{t('ownerDash.cashActivityScope')}</p>
         {cash.recentReceipts.length ? (

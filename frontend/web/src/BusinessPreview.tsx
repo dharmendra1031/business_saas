@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { DashboardReportScope } from './ownerDashboardData'
 import { LanguageSelect, useLocalization } from './Localization'
 import {
   CreditCard, FileText, ReceiptText, RotateCcw, Store, Tags, Users
@@ -49,7 +50,7 @@ const modules = {
   }
 } as const
 
-export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated, settingsTab, onSettingsTabChange, initialReportTab = 0 }: {
+export default function BusinessPreview({ module, dashboard, userId, onBillingUpdated, settingsTab, onSettingsTabChange, initialReportTab = 0, dashboardReportScope }: {
   module: BusinessPreviewModule
   dashboard: RetailDashboard
   userId: number
@@ -57,6 +58,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
   settingsTab: SettingsTab
   onSettingsTabChange: (tab: SettingsTab) => void
   initialReportTab?: number
+  dashboardReportScope?: DashboardReportScope
 }) {
   const { t } = useLocalization()
   const item = modules[module]
@@ -99,9 +101,9 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
       {!subscriptionSettings && <h3>{selected.title}</h3>}
       {!subscriptionSettings && !postedSales && !postedReturns && <p className="business-preview-description">{dailySales ? 'Daily sales, returns and cash receipts by payment scope.' : selected.description}</p>}
       {subscriptionSettings ? <SubscriptionCheckout key={dashboard.business.id} businessId={dashboard.business.id} /> :
-        postedSales ? <BusinessPostedSales dashboard={dashboard} userId={userId} /> :
+        postedSales ? <BusinessPostedSales dashboard={dashboard} userId={userId} initialScope={dashboardReportScope} /> :
         postedReturns ? <BusinessReturns dashboard={dashboard} /> :
-        dailySales ? <BusinessDailySales dashboard={dashboard} /> :
+        dailySales ? <BusinessDailySales dashboard={dashboard} initialScope={dashboardReportScope} /> :
         module === 'reports' && tab === 2 && dashboard.roleCode === 'Owner' ? <BusinessRegisterClosing key={dashboard.business.id + ':' + userId} dashboard={dashboard} /> :
         outstanding ? <BusinessOutstanding businessId={dashboard.business.id} /> : receiptSettings ?
           <BusinessReceiptSettings businessId={dashboard.business.id} canOperate={dashboard.canOperate}

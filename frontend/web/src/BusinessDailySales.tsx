@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { DashboardReportScope } from './ownerDashboardData'
 import { MasterLookup } from './LookupDialog'
 import { api, SessionExpiredError, type RetailDashboard } from './api'
 
@@ -10,16 +11,17 @@ interface Report {
     creditSales?: number; creditReturns?: number; creditCollections?: number }[]
 }
 
-export default function BusinessDailySales({ dashboard }: { dashboard: RetailDashboard }) {
+export default function BusinessDailySales({ dashboard, initialScope }: { dashboard: RetailDashboard; initialScope?: DashboardReportScope }) {
   const { business, locations } = dashboard
-  const [locationId, setLocationId] = useState(locations[0]?.id ?? 0)
+  const [locationId, setLocationId] = useState(() => initialScope && (initialScope.locationId === 0 || locations.some(x => x.id === initialScope.locationId)) ? initialScope.locationId : locations[0]?.id ?? 0)
   const [date, setDate] = useState(() => {
+    if (initialScope) return initialScope.date
     const parts = new Intl.DateTimeFormat('en', {
       timeZone: business.timeZoneId, year: 'numeric', month: '2-digit', day: '2-digit'
     }).formatToParts(new Date())
     return ['year', 'month', 'day'].map(part => parts.find(x => x.type === part)?.value).join('-')
   })
-  const [includeCredit, setIncludeCredit] = useState(false)
+  const [includeCredit, setIncludeCredit] = useState(!!initialScope)
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)

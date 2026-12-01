@@ -4,6 +4,7 @@ import { api, ApiResponseError, resetCsrf, SessionExpiredError, setSessionExpire
 import CashCheckout from './CashCheckout'
 import RetailCatalog, { type RetailSection } from './RetailCatalog'
 import BusinessOverview from './BusinessOverview'
+import type { DashboardReportScope } from './ownerDashboardData'
 import BusinessPreview, { type BusinessPreviewModule, type SettingsTab } from './BusinessPreview'
 import PlatformAdmin, { type PlatformSection } from './PlatformAdmin'
 import PlatformMfaSetup from './PlatformMfaSetup'
@@ -46,6 +47,7 @@ export default function App() {
   const [retailPage, setRetailPage] = useState<RetailPage>('overview')
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
   const [initialReportTab, setInitialReportTab] = useState(0)
+  const [dashboardReportScope, setDashboardReportScope] = useState<DashboardReportScope>()
   const [error, setError] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
@@ -267,6 +269,7 @@ export default function App() {
     setError('')
     if (section === 'stock') setStockAlertLocationId(null)
     if (section === 'reports') setInitialReportTab(0)
+    setDashboardReportScope(undefined)
     if (dashboard?.roleCode === 'Owner' && (section === 'team' || section === 'masters' || section === 'settings')) {
       setSettingsTab(section === 'team' ? 'staff' : section === 'masters' ? 'masters' : 'general')
       section = 'settings'
@@ -554,10 +557,11 @@ export default function App() {
               </div>}
               {retailPage === 'overview' && dashboard.roleCode !== 'Cashier' && <>
                 <BusinessOverview key={user?.id + ':' + dashboard.business.id + ':' + dashboard.roleCode} dashboard={dashboard}
-                  onNavigate={(section, alertLocationId, reportTab) => {
+                  onNavigate={(section, alertLocationId, reportTab, reportScope) => {
                     navigateRetail(section)
                     if (section === 'stock') setStockAlertLocationId(alertLocationId ?? null)
                     if (section === 'reports') setInitialReportTab(reportTab ?? 0)
+                    if (section === 'reports' || section === 'sales') setDashboardReportScope(reportScope)
                   }}
                   onReviewApprovals={() => { setApprovalList(true); setRetailPage('purchases') }} />
               </>}
@@ -577,7 +581,7 @@ export default function App() {
               {(retailPage === 'sales' || retailPage === 'reports' || retailPage === 'settings') &&
                 dashboard.roleCode === 'Owner' && user && <BusinessPreview key={user.id + '-' + dashboard.business.id + '-' + retailPage}
                   module={retailPage} dashboard={dashboard} userId={user.id}
-                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab} initialReportTab={initialReportTab}
+                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab} initialReportTab={initialReportTab} dashboardReportScope={dashboardReportScope}
                   onBillingUpdated={() => void refreshDashboard(true)} />}
             </>
           )}

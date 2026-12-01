@@ -1060,6 +1060,32 @@ try {
     await t.page.getByRole('region',{name:'Customer financials'}).getByRole('button',{name:'Open report'}).click()
     await t.page.getByRole('tab',{name:'Outstanding',exact:true}).waitFor()
     assert.equal(await t.page.getByRole('tab',{name:'Outstanding',exact:true}).getAttribute('aria-selected'),'true')
+    await t.page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+    await t.page.getByRole('region',{name:'Sales performance'}).waitFor()
+    await t.page.getByLabel('Business date',{exact:true}).fill('2026-11-20')
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    const reportRequest = t.page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname.endsWith('/cash-sales/daily-report') && url.searchParams.get('date') === '2026-11-20' && url.searchParams.get('locationId') === '1' && url.searchParams.get('includeCredit') === 'true'
+    })
+    await t.page.getByRole('region',{name:'Sales performance'}).getByRole('button',{name:'Open report'}).click()
+    await reportRequest
+    assert.equal(await t.page.getByLabel('Business date',{exact:true}).inputValue(),'2026-11-20')
+    assert.equal(await t.page.getByLabel('Sales scope',{exact:true}).inputValue(),'all')
+    await t.page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+    await t.page.getByRole('region',{name:'Sales performance'}).waitFor()
+    await t.page.getByLabel('Business date',{exact:true}).fill('2026-11-21')
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    const invoiceRequest = t.page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname.endsWith('/cash-sales/business-receipts') && url.searchParams.get('fromDate') === '2026-11-21' && url.searchParams.get('toDate') === '2026-11-21' && url.searchParams.get('locationId') === '1'
+    })
+    await t.page.getByRole('button',{name:'View invoices',exact:true}).click()
+    await invoiceRequest
+    assert.equal(await t.page.getByLabel('From date',{exact:true}).inputValue(),'2026-11-21')
+    assert.equal(await t.page.getByLabel('To date',{exact:true}).inputValue(),'2026-11-21')
     await t.check(); await t.context.close()
     console.log('PASS Owner dashboard reports, financial scopes, four requests, currency separation, failure recovery and 18 visual cases')
   }
