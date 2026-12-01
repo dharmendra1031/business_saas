@@ -10,6 +10,40 @@ type ProvisioningEligibility = {
   trialDays: number | null
 }
 type ProvisioningResult = { id: number; alreadyExists: boolean; trialEndsAtUtc: string }
+type PendingProvision = {
+  name: string; businessTypeId: number; countryCode: string; currencyCode: string;
+  timeZoneId: string; ownerEmail: string; locationName: string; planCode: 'STARTER';
+  requestKey: string; expectedTrialDays: number
+}
+type Recovery = { payload: PendingProvision | null; blocked: boolean }
+function readPending(storageKey: string): Recovery {
+  try {
+    const raw = sessionStorage.getItem(storageKey)
+    if (!raw) return { payload: null, blocked: false }
+    const p = JSON.parse(raw) as PendingProvision
+    if (!p || !Number.isSafeInteger(p.businessTypeId) || p.businessTypeId <= 0 ||
+        p.planCode !== 'STARTER' || !Number.isInteger(p.expectedTrialDays) ||
+        p.expectedTrialDays < 1 || p.expectedTrialDays > 90 ||
+        ![p.name,p.countryCode,p.currencyCode,p.timeZoneId,p.ownerEmail,p.locationName,p.requestKey].every(x => typeof x === 'string' && x.trim().length > 0) ||
+        p.requestKey.length < 12 || p.requestKey.length > 80) return { payload: null, blocked: true }
+    return { payload: p, blocked: false }
+  } catch { return { payload: null, blocked: true } }
+}
+function samePending(a: PendingProvision, b: PendingProvision) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+function savePending(storageKey: string, payload: PendingProvision) {
+  const current = readPending(storageKey)
+  if (current.blocked || (current.payload && !samePending(current.payload,payload)))
+    throw new Error('An earlier business creation must be recovered before starting another.')
+  sessionStorage.setItem(storageKey, JSON.stringify(payload))
+  const saved = readPending(storageKey)
+  if (!saved.payload || !samePending(saved.payload,payload)) throw new Error('Unable to preserve the request safely.')
+}
+function clearPending(storageKey: string, payload: PendingProvision) {
+  const current = readPending(storageKey)
+  if (current.payload && samePending(current.payload,payload)) sessionStorage.removeItem(storageKey)
+}
 const steps = ['Business Details', 'Owner & Access', 'Plan & Location', 'Review']
 
 function validOwner(value: VerifiedOwner, email: string) {
@@ -17,10 +51,14 @@ function validOwner(value: VerifiedOwner, email: string) {
     typeof value.email === 'string' && value.email.trim().toLowerCase() === email.trim().toLowerCase()
 }
 
-export default function PlatformCreateBusiness({ onCancel, onCreated }: {
+export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: {
+  userId: number
   onCancel: () => void
   onCreated: (id: number) => void
 }) {
+  const storageKey = 'business-saas.platform-provision.v1.' + userId
+  const [recovery] = useState(() => readPending(storageKey))
+  const [completedPayload, setCompletedPayload] = useState<PendingProvision | null>(null)
   const [step, setStep] = useState(0)
   const [types, setTypes] = useState<BusinessType[]>([])
   const [markets, setMarkets] = useState<BusinessMarket[]>([])
@@ -52,6 +90,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   const [result, setResult] = useState<ProvisioningResult | null>(null)
 
   useEffect(() => {
+    if (recovery.payload || recovery.blocked) return
     const controller = new AbortController()
     setLoading(true)
     Promise.all([
@@ -68,7 +107,7 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
       setLoadError('Unable to load available business setup options.')
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [refresh])
+  }, [refresh, recovery])
 
   async function verifyOwner(event: FormEvent) {
     event.preventDefault()
@@ -128,37 +167,56 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
     }
   }
 
-  async function create(event: FormEvent) {
-    event.preventDefault()
-    if (actionLock.current || busy || !owner || !market || !canSubmit) return
+  async function submitProvision(payload: PendingProvision, recovering: boolean) {
+    if (actionLock.current || busy) return
     actionLock.current = true
     setBusy(true)
     setError('')
     try {
-      const created = await post<ProvisioningResult>('/platform/businesses', {
-        name: name.trim(), businessTypeId: typeId, countryCode,
-        currencyCode: currency, timeZoneId: timeZone,
-        ownerEmail: owner.email, locationName: location.trim(),
-        planCode: 'STARTER', requestKey: key, expectedTrialDays: trialDays
-      })
+      // Persist before sending any write. No account passwords are included.
+      savePending(storageKey, payload)
+    } catch {
+      setError('Unable to preserve this creation request safely. Check browser storage or recover the existing request.')
+      actionLock.current = false
+      setBusy(false)
+      return
+    }
+    try {
+      const created = await post<ProvisioningResult>('/platform/businesses', payload)
       if (!created || !Number.isSafeInteger(created.id) || created.id <= 0 ||
           typeof created.alreadyExists !== 'boolean' || !Number.isFinite(Date.parse(created.trialEndsAtUtc)))
         throw new Error('The server returned an incomplete business creation result.')
+      clearPending(storageKey, payload)
+      setCompletedPayload(payload)
       setResult(created)
     } catch (cause) {
       if (!(cause instanceof SessionExpiredError)) {
-        if (cause instanceof ApiResponseError && cause.code === 'TRIAL_DURATION_CHANGED') {
-          setConfirmed(false)
-          setLoading(true)
-          setRefresh(value => value + 1)
+        // A conflict on a replay does not prove the original write failed.
+        const uncertain = recovering || submissionUncertain || !(cause instanceof ApiResponseError) ||
+          cause.status >= 500 || cause.status === 408
+        if (!uncertain) {
+          try { clearPending(storageKey,payload) } catch { /* Retain the original request if storage is unavailable. */ }
+          if (cause instanceof ApiResponseError && cause.code === 'TRIAL_DURATION_CHANGED') {
+            setConfirmed(false)
+            setLoading(true)
+            setRefresh(value => value + 1)
+          }
         }
-        const uncertain = cause instanceof ApiResponseError
-          ? cause.status >= 500 || cause.status === 408 || (submissionUncertain && cause.status === 429)
-          : true
         setSubmissionUncertain(uncertain)
         setError(cause instanceof Error ? cause.message : 'Unable to create business. Check status before retry.')
       }
     } finally { actionLock.current = false; setBusy(false) }
+  }
+
+  async function create(event: FormEvent) {
+    event.preventDefault()
+    if (actionLock.current || busy || !owner || !market || !canSubmit || trialDays === null) return
+    await submitProvision({
+      name: name.trim(), businessTypeId: typeId, countryCode,
+      currencyCode: currency, timeZoneId: timeZone,
+      ownerEmail: owner.email, locationName: location.trim(),
+      planCode: 'STARTER', requestKey: key, expectedTrialDays: trialDays
+    }, submissionUncertain)
   }
 
   const currentType = types.find(x => x.id === typeId)
@@ -172,15 +230,40 @@ export default function PlatformCreateBusiness({ onCancel, onCreated }: {
   if (result) return <section className="content-section provision-form" aria-labelledby="provision-result">
     <div role="status">
       <h1 id="provision-result">{result.alreadyExists ? 'Business creation confirmed' : 'Business created'}</h1>
-      <p>{name.trim()} · Business ID {result.id}</p>
-      <p>{owner?.email} was assigned as Owner.</p>
+      <p>{completedPayload?.name ?? name.trim()} · Business ID {result.id}</p>
+      <p>{completedPayload?.ownerEmail ?? owner?.email} was assigned as Owner.</p>
       <p>Trial ends <time dateTime={result.trialEndsAtUtc}>{new Date(result.trialEndsAtUtc).toLocaleString(undefined, {
-        timeZone, dateStyle: 'medium', timeStyle: 'short'
-      })}</time> ({timeZone}).</p>
+        timeZone: completedPayload?.timeZoneId ?? timeZone, dateStyle: 'medium', timeStyle: 'short'
+      })}</time> ({completedPayload?.timeZoneId ?? timeZone}).</p>
     </div>
     <button type="button" className="btn btn-primary" autoFocus onClick={() => onCreated(result.id)}>
       View Business <ArrowRight size={16} />
     </button>
+  </section>
+
+  if (recovery.blocked) return <section className="content-section provision-form">
+    <h1>Business creation recovery unavailable</h1>
+    <p role="alert">Browser storage cannot be read safely. Verify any earlier creation in the Business Directory before starting another request.</p>
+    <button type="button" className="btn btn-outline-secondary" onClick={onCancel}>Businesses</button>
+  </section>
+
+  if (recovery.payload) return <section className="content-section provision-form">
+    <h1>Recover business creation</h1>
+    <p role="status">An earlier creation request may have completed. Retry uses exactly the same details and request key.</p>
+    <dl className="provision-review">
+      <div><dt>Business</dt><dd>{recovery.payload.name}</dd></div>
+      <div><dt>Owner</dt><dd>{recovery.payload.ownerEmail}</dd></div>
+      <div><dt>Market</dt><dd>{recovery.payload.countryCode} · {recovery.payload.currencyCode}</dd></div>
+      <div><dt>Timezone</dt><dd>{recovery.payload.timeZoneId}</dd></div>
+      <div><dt>First Location</dt><dd>{recovery.payload.locationName}</dd></div>
+      <div><dt>Trial</dt><dd>{recovery.payload.expectedTrialDays} days</dd></div>
+    </dl>
+    {error && <p role="alert">{error}</p>}
+    <div className="form-footer">
+      <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={onCancel}>Businesses</button>
+      <button type="button" className="btn btn-primary" disabled={busy}
+        onClick={() => { if (recovery.payload) void submitProvision(recovery.payload,true) }}>{busy ? 'Recovering…' : 'Retry Creation'}</button>
+    </div>
   </section>
 
   return <div className="platform-provision">

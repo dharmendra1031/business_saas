@@ -474,7 +474,7 @@ export default function App() {
           aria-busy={isBusinessOverview && dashboardRefreshing}>
           {error && <div className="alert alert-danger" role="alert">{error}</div>}
 
-          {page === 'platform' && canViewPlatform && <PlatformAdmin section={platformSection}
+          {page === 'platform' && canViewPlatform && user && <PlatformAdmin key={user.id} userId={user.id} section={platformSection}
             selectedBusinessId={platformBusinessId} billingBusiness={billingBusiness}
             startCreate={platformStartCreate} businessSearch={platformBusinessSearch} businessStatus={platformBusinessStatus}
             auditEventId={platformAuditEventId}
