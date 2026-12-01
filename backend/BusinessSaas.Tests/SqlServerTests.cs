@@ -430,6 +430,73 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.False(await db.RetailProducts.AnyAsync(x => x.BusinessId == ids[0] &&
                 (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)));
         }
+        // Paid quota: one slot, two new rows. The whole batch must roll back.
+        // A manual create and a global adoption then compete for that last slot.
+        long quotaPlanId;
+        int productsBeforeQuota;
+        long quotaCategoryId, quotaUnitId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            productsBeforeQuota = await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]);
+            var existing = await db.RetailProducts.SingleAsync(x => x.Id == localId);
+            quotaCategoryId = existing.CategoryId;
+            quotaUnitId = existing.UnitId;
+            var nextVersion = (await db.PublishedPlanVersions.Where(x => x.PlanCode == "STARTER")
+                .MaxAsync(x => (int?)x.Version) ?? 0) + 1;
+            var plan = new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = nextVersion, SourceDraftRevision = nextVersion,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300, YearlyPrice = 1200,
+                MaxLocations = 1, MaxUsers = 10, MaxProducts = productsBeforeQuota + 1,
+                PublishedByUserId = await db.Users.Where(x => x.Email == "sql-platform-admin@example.test")
+                    .Select(x => x.Id).SingleAsync()
+            };
+            db.PublishedPlanVersions.Add(plan);
+            await db.SaveChangesAsync();
+            quotaPlanId = plan.Id;
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == ids[0]);
+            sub.Status = "Active";
+            sub.PaidPlanVersionId = quotaPlanId;
+            sub.PaidStartsAtUtc = DateTime.UtcNow.AddDays(-1);
+            sub.PaidEndsAtUtc = DateTime.UtcNow.AddDays(20);
+            await db.SaveChangesAsync();
+        }
+        var quotaBatch = await Post(owner, bulkUrl, BulkPayload(1));
+        Assert.Equal(HttpStatusCode.Conflict, quotaBatch.StatusCode);
+        Assert.Contains("product limit", await quotaBatch.Content.ReadAsStringAsync());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(productsBeforeQuota, await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]));
+            Assert.False(await db.RetailProducts.AnyAsync(x => x.BusinessId == ids[0] &&
+                (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)));
+        }
+        var quotaGlobalId = (await barcodeFixture.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var quotaRace = await Task.WhenAll(
+            Post(owner, $"/api/businesses/{ids[0]}/products", new {
+                name = "QA manual quota candidate", sku = "QA-QUOTA-MANUAL",
+                categoryId = quotaCategoryId, unitId = quotaUnitId, salePrice = 12m, taxClassification = "NONE"
+            }),
+            Post(owner, $"/api/businesses/{ids[0]}/global-products/{quotaGlobalId}/adopt", adoption));
+        Assert.Single(quotaRace.Where(x => x.StatusCode == HttpStatusCode.Created));
+        Assert.Single(quotaRace.Where(x => x.StatusCode == HttpStatusCode.Conflict));
+        // At quota, adopting an already-linked product remains idempotent.
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adoptUrl, adoption)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(productsBeforeQuota + 1, await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]));
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == ids[0]);
+            sub.Status = "Trial";
+            sub.PaidPlanVersionId = null;
+            sub.PaidStartsAtUtc = null;
+            sub.PaidEndsAtUtc = null;
+            await db.SaveChangesAsync();
+            // Remove only the disposable test plan; no payment or billing records use it.
+            db.PublishedPlanVersions.Remove(await db.PublishedPlanVersions.SingleAsync(x => x.Id == quotaPlanId));
+            await db.SaveChangesAsync();
+        }
         var batch = await Post(owner, bulkUrl, BulkPayload(1));
         Assert.Equal(HttpStatusCode.OK, batch.StatusCode);
         var batchBody = await batch.Content.ReadFromJsonAsync<JsonElement>();
