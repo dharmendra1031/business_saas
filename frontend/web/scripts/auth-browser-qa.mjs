@@ -3763,6 +3763,35 @@ try {
     console.log('PASS Super Admin destination')
   }
 
+  for (const width of [360, 768, 1366]) {
+    const t = await scenario('platform-overview-responsive-' + width, { role: 'Platform', width, height: 900 })
+    let failOverview = true
+    await t.page.route('**/api/platform/overview?*', route => {
+      if (failOverview) return response(route, 503, { message: 'Temporary dashboard outage' })
+      return response(route, 200, { ...overview, totalBusinesses: 1, totalCustomers: 1,
+        activeTrials: 1, businessesByPlan: [{ planCode: 'STARTER', businessCount: 1 }] })
+    })
+    await t.page.route('**/api/platform/businesses?*', route => response(route, 200, {
+      items: [], total: 0, page: 1, pageSize: 20
+    }))
+    await t.login()
+    await t.page.getByText('Unable to load the platform dashboard. Please retry.').waitFor()
+    failOverview = false
+    await t.page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await t.page.getByRole('button', { name: 'View active trials', exact: true }).waitFor()
+    assert.equal(await t.page.locator('.platform-metric-grid > .platform-metric').count(), 5)
+    assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      'Super Admin dashboard should not overflow viewport at ' + width + 'px')
+    await t.screenshot('platform-overview-responsive-' + width)
+    await t.page.getByRole('button', { name: 'View active trials', exact: true }).click()
+    const filter = t.page.getByLabel('Filter by subscription status')
+    await filter.waitFor()
+    assert.equal(await filter.inputValue(), 'Trial')
+    await t.check()
+    await t.context.close()
+    console.log('PASS Super Admin dashboard retry, viewport and trial drill-down at ' + width + 'px')
+  }
+
   {
     const t = await scenario('global-master-admin', { role: 'Platform', globalCatalogueEnabled: true })
     const records = []

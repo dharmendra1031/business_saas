@@ -702,6 +702,40 @@ public sealed class BusinessFlowTests
         Assert.Equal("PlatformOwner.SignIn", overview.GetProperty("recentActivity")[0]
             .GetProperty("action").GetString());
 
+        // A suspended trial must not appear in active or expiring totals.
+        // An expired trial still belongs to its assigned plan.
+        DateTime dashboardOriginalTrialEnd;
+        long dashboardSecondBusinessId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var first = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            var second = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId != firstId);
+            dashboardOriginalTrialEnd = second.TrialEndsAtUtc;
+            dashboardSecondBusinessId = second.BusinessId;
+            first.Status = "Suspended";
+            second.TrialEndsAtUtc = DateTime.UtcNow.AddDays(-1);
+            await db.SaveChangesAsync();
+        }
+        var mixedDashboard = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
+        Assert.Equal(2, mixedDashboard.GetProperty("totalBusinesses").GetInt32());
+        Assert.Equal(0, mixedDashboard.GetProperty("activeTrials").GetInt32());
+        Assert.Equal(1, mixedDashboard.GetProperty("expiredTrials").GetInt32());
+        Assert.Equal(0, mixedDashboard.GetProperty("expiringTrialCount").GetInt32());
+        Assert.Equal(2, mixedDashboard.GetProperty("businessesByPlan")[0].GetProperty("businessCount").GetInt32());
+        var dashboardSuspended = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=Suspended");
+        var dashboardExpired = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=TrialExpired");
+        Assert.Equal(1, dashboardSuspended.GetProperty("total").GetInt32());
+        Assert.Equal(1, dashboardExpired.GetProperty("total").GetInt32());
+        Assert.Equal(dashboardSecondBusinessId, dashboardExpired.GetProperty("items")[0].GetProperty("id").GetInt64());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId)).Status = "Trial";
+            (await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == dashboardSecondBusinessId)).TrialEndsAtUtc = dashboardOriginalTrialEnd;
+            await db.SaveChangesAsync();
+        }
+
         // Dashboard drill-down counts must match the directory filters.
         foreach (var (metric, status) in new[] {
             ("activeSubscriptions", "Active"), ("activeTrials", "Trial"), ("expiredTrials", "TrialExpired") })
@@ -1488,6 +1522,9 @@ public sealed class BusinessFlowTests
         Assert.Equal(HttpStatusCode.OK, resumePaid.StatusCode);
         var paidOverview = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
         Assert.Equal(1, paidOverview.GetProperty("activeSubscriptions").GetInt32());
+        var dashboardPaidDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=Active");
+        Assert.Equal(1, dashboardPaidDirectory.GetProperty("total").GetInt32());
+        Assert.Equal(firstId, dashboardPaidDirectory.GetProperty("items")[0].GetProperty("id").GetInt64());
 
         var paidDashboard = await owner.GetFromJsonAsync<JsonElement>(
             $"/api/businesses/{firstId}/dashboard");
