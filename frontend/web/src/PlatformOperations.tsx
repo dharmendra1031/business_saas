@@ -10,20 +10,20 @@ export default function PlatformOperations({ onViewAudit }: { onViewAudit: () =>
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setStatus('checking')
-    api<{ status: string }>('/ready')
+    api<{ status: string }>('/ready', { signal: controller.signal })
       .then(result => {
-        if (!active) return
+        if (controller.signal.aborted) return
         setStatus(result.status === 'ready' ? 'ready' : 'unavailable')
         setLastChecked(new Date())
       })
       .catch(error => {
-        if (!active || error instanceof SessionExpiredError) return
+        if (controller.signal.aborted || error instanceof SessionExpiredError) return
         setStatus('unavailable')
         setLastChecked(new Date())
       })
-    return () => { active = false }
+    return () => controller.abort()
   }, [reload])
 
   return <div className="platform-operations-page">
@@ -44,7 +44,7 @@ export default function PlatformOperations({ onViewAudit }: { onViewAudit: () =>
       <div>
         <span className="platform-kicker">LIVE API & SQL CHECK</span>
         <h2>Platform Readiness</h2>
-        <p className="mb-2">This indicator uses the existing API readiness endpoint and database/migration check only.</p>
+        <p className="mb-2">Checks API readiness, database connectivity, migration compatibility and production key availability.</p>
         {lastChecked && <small>Last checked: <time dateTime={lastChecked.toISOString()}>{lastChecked.toLocaleString()}</time></small>}
       </div>
       <span role="status" className={`platform-operations-status ${status === 'ready' ? 'is-ready' :

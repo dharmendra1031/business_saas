@@ -677,6 +677,8 @@ public sealed class BusinessFlowTests
         var audit = await admin.GetFromJsonAsync<JsonElement>("/api/platform/audit");
         Assert.Equal(2, audit.GetProperty("total").GetInt32());
         Assert.Equal(2, audit.GetProperty("items").GetArrayLength());
+        foreach (var item in audit.GetProperty("items").EnumerateArray())
+            Assert.Equal(DateTimeKind.Utc, item.GetProperty("createdAtUtc").GetDateTime().Kind);
         Assert.Equal("PlatformOwner.MfaEnabled", audit.GetProperty("items")[1]
             .GetProperty("action").GetString());
         Assert.Equal(8, ownerMfa.recoveryCodes.Length);
