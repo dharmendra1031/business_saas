@@ -1795,15 +1795,15 @@ public sealed class BusinessFlowTests
         Assert.Equal(TimeSpan.FromHours(1),
             ticket.Properties.ExpiresUtc!.Value - ticket.Properties.IssuedUtc!.Value);
 
-        using var replay = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
-        replay.DefaultRequestHeaders.Add("Cookie", cookie);
+        using var platformSessionReplay = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        platformSessionReplay.DefaultRequestHeaders.Add("Cookie", cookie);
         Assert.Equal(HttpStatusCode.OK,
-            (await replay.GetAsync("/api/platform/overview")).StatusCode);
+            (await platformSessionReplay.GetAsync("/api/platform/overview")).StatusCode);
 
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized,
-            (await replay.GetAsync("/api/platform/overview")).StatusCode);
+            (await platformSessionReplay.GetAsync("/api/platform/overview")).StatusCode);
         await Post(admin, "/api/auth/login", new
         {
             email = "directory-admin@example.test", password = "SecurePassword123!"
