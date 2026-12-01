@@ -196,8 +196,10 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           }))
       setEditing(null)
       setReload(value => value + 1)
-    } catch {
-      // Shared popup reports the server result; retain the unsaved draft.
+    } catch (cause) {
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Unable to save plan. Review the fields and retry.')
+      // Retain the unsaved draft.
     } finally {
       setBusy(false)
     }
@@ -238,22 +240,16 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
       </div> : data && <>
         <div className="table-responsive">
           <table className="table platform-table align-middle">
-            <thead><tr><th>Plan</th><th>Visibility</th><th>Businesses</th>
+            <thead><tr><th>Plan</th><th>Actions</th><th>Visibility</th><th>Businesses</th>
               <th>Monthly price</th><th>Configured limits (locations / users / products)</th>
-              <th>Draft</th><th>Published Catalog</th><th className="text-end">Actions</th></tr></thead>
+              <th>Draft</th><th>Published Catalog</th></tr></thead>
             <tbody>{data.items.map(plan => <tr key={plan.code}>
               <td><strong>{plan.name}</strong>
                 <small className="d-block text-secondary">{plan.code}</small></td>
-              <td>{plan.isPublic ? 'Public plan' : 'Custom / Contact Sales'}</td>
-              <td>{plan.assignedBusinesses.toLocaleString()}</td>
-              <td className="text-nowrap">{planMoney(plan.published?.monthlyPrice ?? null, plan.published?.currencyCode ?? null)}</td>
-              <td>{plan.published?.maxLocations ?? '—'} / {plan.published?.maxUsers ?? '—'} / {plan.published?.maxProducts ?? '—'}</td>
-              <td>{plan.draft ? `Draft v${plan.draft.revision}` : 'Not created'}</td>
-              <td>{plan.published ? `Version ${plan.published.version}` : 'Not published'}</td>
-              <td className="text-end">
-                <div className="d-flex justify-content-end gap-2 flex-wrap">
+              <td className="text-nowrap">
+                <div className="d-flex justify-content-start gap-2 flex-wrap">
                   <button className="btn btn-outline-primary btn-sm" type="button"
-                    disabled={busy} onClick={() => openDraft(plan)}>Edit Draft</button>
+                    disabled={busy} onClick={() => openDraft(plan)} aria-label={`Edit ${plan.name} plan`}>Edit Plan</button>
                   {plan.isPublic && <button className="btn btn-primary btn-sm" type="button"
                     disabled={busy || !isPublishable(plan)}
                     title={isPublishable(plan) ? 'Review publication terms'
@@ -261,6 +257,13 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
                     onClick={() => openPublish(plan)}>Publish</button>}
                 </div>
               </td>
+              <td>{plan.isPublic ? 'Public plan' : 'Custom / Contact Sales'}</td>
+              <td>{plan.assignedBusinesses.toLocaleString()}</td>
+              <td className="text-nowrap">{planMoney(plan.published?.monthlyPrice ?? null, plan.published?.currencyCode ?? null)}</td>
+              <td>{plan.published?.maxLocations ?? '—'} / {plan.published?.maxUsers ?? '—'} / {plan.published?.maxProducts ?? '—'}</td>
+              <td>{plan.draft ? `Draft v${plan.draft.revision}` : 'Not created'}</td>
+              <td>{plan.published ? `Version ${plan.published.version}` : 'Not published'}</td>
+
             </tr>)}</tbody>
           </table>
         </div>
@@ -314,7 +317,8 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
       <h2>{editing.name} — Draft Configuration</h2>
       <p className="small text-secondary">
         {editing.draft ? `Editing draft v${editing.draft.revision}.` : 'New draft.'}
-        {' '}All values are internal drafts only; they do not publish prices or enforce limits.
+        {' '}Edit the prices and limits below, then save the draft.
+        {!editing.isPublic && ' Enterprise supports draft editing; public catalog publication is not available for this custom plan.'}
       </p>
       <form onSubmit={event => void saveDraft(event)}>
         <div className="form-grid">
@@ -322,7 +326,8 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
             <input id="draft-currency" className="form-control" maxLength={3} disabled={busy}
               value={form.currencyCode} onChange={event =>
                 update('currencyCode', event.target.value.toUpperCase())}
-              placeholder="INR" /></div>
+              placeholder="INR" />
+            <small className="text-secondary">Required when entering any price (e.g. INR).</small></div>
           {([
             ['monthlyPrice', 'Monthly price'],
             ['quarterlyPrice', 'Quarterly price'],
@@ -347,11 +352,12 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
               placeholder="Not set" />
           </div>)}
           <div className="form-wide">
-            <label className="form-label" htmlFor="draft-reason">Reason for change</label>
+            <label className="form-label" htmlFor="draft-reason">Reason for change *</label>
             <textarea id="draft-reason" className="form-control" rows={3} disabled={busy}
               minLength={10} maxLength={200} required value={form.reason}
               onChange={event => update('reason', event.target.value)}
               placeholder="Explain the reason for this draft revision" />
+            <small className="text-secondary">Required for audit: 10–200 characters. {Math.min(form.reason.trim().length, 200)}/200</small>
           </div>
         </div>
         <p className="small text-secondary mt-3">
@@ -361,7 +367,9 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
             disabled={busy} onClick={() => { setEditing(null); setError('') }}>Cancel</button>
-          <ActionButton busy={busy} disabled={form.reason.trim().length < 10}>
+          <ActionButton busy={busy} disabled={form.reason.trim().length < 10 || form.reason.trim().length > 200 ||
+            ([form.monthlyPrice, form.quarterlyPrice, form.yearlyPrice].some(value => value.trim() !== '') &&
+              !/^[A-Z]{3}$/.test(form.currencyCode.trim()))}>
             Save Draft
           </ActionButton>
         </div>

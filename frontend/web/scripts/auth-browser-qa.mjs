@@ -3853,6 +3853,53 @@ try {
   }
 
   {
+    const t = await scenario('super-admin-edit-all-five-plans', { role: 'Platform' })
+    const plans = ['Starter', 'Growth', 'Professional', 'Business', 'Enterprise'].map(name => ({
+      code: name.toUpperCase(), name, isPublic: name !== 'Enterprise', assignedBusinesses: 0,
+      pricingConfigured: false, draft: null, published: null
+    }))
+    const writes = []
+    await t.page.route('**/api/platform/plans', route =>
+      response(route, 200, { items: plans, unknownPlanAssignments: 0 }))
+    await t.page.route('**/api/platform/plans/*/draft', route => {
+      const code = new URL(route.request().url()).pathname.split('/').at(-2)
+      const plan = plans.find(item => item.code === code)
+      const input = route.request().postDataJSON()
+      assert.equal(input.expectedRevision, plan.draft?.revision ?? 0)
+      plan.draft = { id: plans.indexOf(plan) + 1, revision: input.expectedRevision + 1,
+        ...input, updatedAtUtc: new Date().toISOString() }
+      writes.push(code)
+      return response(route, 200, { code, revision: plan.draft.revision, auditId: writes.length })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
+      .filter({ hasText: 'Plans & Billing' }).click()
+    for (const plan of plans) {
+      await t.page.getByRole('button', { name: `Edit ${plan.name} plan`, exact: true }).click()
+      await t.page.getByRole('heading', { name: `${plan.name} — Draft Configuration` }).waitFor()
+      const save = t.page.getByRole('button', { name: 'Save Draft', exact: true })
+      assert.ok(await save.isDisabled(), 'Audit reason required')
+      await t.page.locator('#draft-currency').fill('INR')
+      await t.page.locator('#monthlyPrice').fill('123')
+      await t.page.locator('#quarterlyPrice').fill('350')
+      await t.page.locator('#yearlyPrice').fill('1200')
+      await t.page.locator('#maxLocations').fill('2')
+      await t.page.locator('#maxUsers').fill('5')
+      await t.page.locator('#maxProducts').fill('1000')
+      await t.page.locator('#draft-reason').fill('Verify existing draft edit workflow')
+      await save.click()
+      await t.page.getByRole('row').filter({ hasText: plan.code }).getByText('Draft v1', { exact: true }).waitFor()
+      await t.page.getByRole('button', { name: `Edit ${plan.name} plan`, exact: true }).click()
+      assert.equal(await t.page.locator('#monthlyPrice').inputValue(), '123')
+      await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    }
+    assert.deepEqual(writes, plans.map(plan => plan.code))
+    await t.check()
+    await t.context.close()
+    console.log('PASS existing draft editing for all five plans, including Enterprise')
+  }
+
+  {
     // Draft payment badges must come from the joined server record, not
     // only from the first page of the independent payment-request register.
     const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })
