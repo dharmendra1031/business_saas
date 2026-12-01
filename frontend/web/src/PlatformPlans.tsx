@@ -158,16 +158,44 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
     }
   }
 
-  function isPublishable(plan: Plan) {
-    const draft = plan.draft
-    return plan.isPublic && !!draft && !!draft.currencyCode &&
-      draft.monthlyPrice !== null && draft.monthlyPrice > 0 &&
-      draft.quarterlyPrice !== null && draft.quarterlyPrice > 0 &&
-      draft.yearlyPrice !== null && draft.yearlyPrice > 0 &&
-      draft.maxLocations !== null && draft.maxUsers !== null &&
-      draft.maxProducts !== null &&
-      draft.revision !== plan.published?.sourceDraftRevision
+  function missingPublicationFields(draft: Pick<PlanDraft, 'currencyCode' | 'monthlyPrice' |
+    'quarterlyPrice' | 'yearlyPrice' | 'maxLocations' | 'maxUsers' | 'maxProducts'>) {
+    const missing: string[] = []
+    if (!draft.currencyCode || !/^[A-Z]{3}$/.test(draft.currencyCode)) missing.push('Currency')
+    for (const [label, value] of [['Monthly price', draft.monthlyPrice],
+      ['Quarterly price', draft.quarterlyPrice], ['Yearly price', draft.yearlyPrice]] as const)
+      if (value === null || !Number.isFinite(value) || value <= 0 || value > 99999999)
+        missing.push(label)
+    for (const [label, value, max] of [['Max locations', draft.maxLocations, 1000],
+      ['Max users', draft.maxUsers, 10000], ['Max products', draft.maxProducts, 1000000]] as const)
+      if (value === null || !Number.isInteger(value) || value < 1 || value > max)
+        missing.push(label)
+    return missing
   }
+
+  function publicationBlock(plan: Plan): string {
+    if (!plan.isPublic) return 'Custom plan — public publication restricted.'
+    if (!plan.draft) return 'Save a draft first.'
+    const missing = missingPublicationFields(plan.draft)
+    if (missing.length) return 'Complete: ' + missing.join(', ')
+    if (plan.draft.revision === plan.published?.sourceDraftRevision)
+      return 'Already published. Save a new revision to publish again.'
+    return ''
+  }
+
+  function isPublishable(plan: Plan) { return publicationBlock(plan) === '' }
+
+  const formTerms = {
+    currencyCode: form.currencyCode.trim().toUpperCase() || null,
+    monthlyPrice: numberOrNull(form.monthlyPrice),
+    quarterlyPrice: numberOrNull(form.quarterlyPrice),
+    yearlyPrice: numberOrNull(form.yearlyPrice),
+    maxLocations: numberOrNull(form.maxLocations),
+    maxUsers: numberOrNull(form.maxUsers),
+    maxProducts: numberOrNull(form.maxProducts)
+  }
+  const formMissing = missingPublicationFields(formTerms)
+  const validDraftReason = form.reason.trim().length >= 10 && form.reason.trim().length <= 200
 
   function update(field: keyof DraftForm, value: string) {
     setForm(current => ({ ...current, [field]: value }))
@@ -176,26 +204,39 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
   async function saveDraft(event: FormEvent) {
     event.preventDefault()
     if (!editing || busy) return
+    const reviewPublish = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'review-publish'
+    if (reviewPublish && (!editing.isPublic || formMissing.length || !validDraftReason)) return
     setBusy(true)
     setError('')
     try {
-      await run(`Saving ${editing.name} draft…`,
+      const result = await run(`Saving ${editing.name} draft…`,
         (result: { revision: number; auditId: number }) =>
           `${editing.name} draft v${result.revision} saved. Audit #${result.auditId} recorded.`,
         () => post<{ revision: number; auditId: number }>(
           `/platform/plans/${editing.code}/draft`, {
             expectedRevision: editing.draft?.revision ?? 0,
-            currencyCode: form.currencyCode.trim().toUpperCase() || null,
-            monthlyPrice: numberOrNull(form.monthlyPrice),
-            quarterlyPrice: numberOrNull(form.quarterlyPrice),
-            yearlyPrice: numberOrNull(form.yearlyPrice),
-            maxLocations: numberOrNull(form.maxLocations),
-            maxUsers: numberOrNull(form.maxUsers),
-            maxProducts: numberOrNull(form.maxProducts),
+            ...formTerms,
             reason: form.reason.trim()
           }))
       setEditing(null)
-      setReload(value => value + 1)
+      if (reviewPublish) {
+        try {
+          const latest = await api<PlanResponse>('/platform/plans')
+          setData(latest)
+          const saved = latest.items.find(plan => plan.code === editing.code)
+          if (saved?.draft?.revision === result.revision && isPublishable(saved)) {
+            openPublish(saved)
+          } else {
+            setError('Draft saved. Review the latest plan before publishing.')
+          }
+        } catch (cause) {
+          setData(null)
+          if (!(cause instanceof SessionExpiredError))
+            setError('Draft saved, but publication readiness could not be verified. Refresh the catalog.')
+        }
+      } else {
+        setReload(value => value + 1)
+      }
     } catch (cause) {
       if (!(cause instanceof SessionExpiredError))
         setError(cause instanceof Error ? cause.message : 'Unable to save plan. Review the fields and retry.')
@@ -256,6 +297,9 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
                       : 'Complete draft prices/limits or create a new revision first'}
                     onClick={() => openPublish(plan)}>Publish</button>}
                 </div>
+                {publicationBlock(plan) && <small className="d-block text-secondary text-wrap mt-1">
+                  {publicationBlock(plan)}
+                </small>}
               </td>
               <td>{plan.isPublic ? 'Public plan' : 'Custom / Contact Sales'}</td>
               <td>{plan.assignedBusinesses.toLocaleString()}</td>
@@ -364,14 +408,19 @@ export default function PlatformPlans({ business, onChooseBusiness }: { business
           Saving creates a new draft revision and audit record, not a live plan change.
           User and product limits are enforced using assigned paid versions, not drafts. Branch limits are configuration only.
         </p>
+        {editing.isPublic && formMissing.length > 0 && <p className="small text-secondary">
+          Before publishing, complete: {formMissing.join(', ')}. Prices must be positive.
+        </p>}
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
             disabled={busy} onClick={() => { setEditing(null); setError('') }}>Cancel</button>
-          <ActionButton busy={busy} disabled={form.reason.trim().length < 10 || form.reason.trim().length > 200 ||
+          <ActionButton busy={busy} disabled={!validDraftReason ||
             ([form.monthlyPrice, form.quarterlyPrice, form.yearlyPrice].some(value => value.trim() !== '') &&
               !/^[A-Z]{3}$/.test(form.currencyCode.trim()))}>
             Save Draft
           </ActionButton>
+          {editing.isPublic && <ActionButton busy={busy} value="review-publish"
+            disabled={!validDraftReason || formMissing.length > 0}>Save &amp; Review Publish</ActionButton>}
         </div>
       </form>
     </section>}

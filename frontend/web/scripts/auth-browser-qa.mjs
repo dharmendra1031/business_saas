@@ -1662,6 +1662,29 @@ try {
       await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
     }
     assert.deepEqual(writes, plans.map(plan => plan.code))
+    const publishWrites = []
+    await t.page.route('**/api/platform/plans/STARTER/publish', route => {
+      const input = route.request().postDataJSON()
+      assert.equal(input.expectedDraftRevision, 2)
+      assert.equal(input.expectedPublishedVersion, 0)
+      publishWrites.push(input)
+      plans[0].published = { ...plans[0].draft, version: 1, sourceDraftRevision: 2 }
+      plans[0].pricingConfigured = true
+      return response(route, 200, { version: 1, auditId: 100 })
+    })
+    await t.page.getByRole('button', { name: 'Edit Starter plan', exact: true }).click()
+    const review = t.page.getByRole('button', { name: 'Save & Review Publish', exact: true })
+    await t.page.locator('#monthlyPrice').fill('0')
+    await t.page.locator('#draft-reason').fill('Verify publication review workflow')
+    assert.ok(await review.isDisabled(), 'Zero price cannot be published')
+    await t.page.locator('#monthlyPrice').fill('125')
+    await review.click()
+    await t.page.getByRole('heading', { name: 'Publish Starter — Version 1' }).waitFor()
+    assert.equal(publishWrites.length, 0, 'Review must not publish automatically')
+    await t.page.locator('#publish-reason').fill('Approve verified subscription terms')
+    await t.page.getByRole('button', { name: 'Confirm Catalog Publication' }).click()
+    await t.page.getByRole('row').filter({ hasText: 'STARTER' }).getByText('Version 1', { exact: true }).waitFor()
+    assert.equal(publishWrites.length, 1)
     await t.check()
     await t.context.close()
     console.log('PASS existing draft editing for all five plans, including Enterprise')
