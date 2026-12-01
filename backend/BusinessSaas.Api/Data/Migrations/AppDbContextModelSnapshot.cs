@@ -515,15 +515,18 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
                     b.Property<long>("PaymentRequestId").HasColumnType("bigint");
-                    b.Property<string>("ProviderPaymentId").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
-                    b.Property<string>("ProviderOrderId").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("ProviderPaymentId").HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("ProviderOrderId").HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("PaymentMethod").IsRequired().HasMaxLength(16).HasColumnType("nvarchar(16)");
+                    b.Property<string>("CashReceiptReference").HasMaxLength(80).HasColumnType("nvarchar(80)");
                     b.Property<string>("CurrencyCode").IsRequired().HasMaxLength(3).HasColumnType("nvarchar(3)");
                     b.Property<decimal>("Amount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<string>("ActivationStatus").IsRequired().HasMaxLength(24).HasColumnType("nvarchar(24)");
                     b.Property<DateTime>("CapturedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("PaymentRequestId").IsUnique();
-                    b.HasIndex("ProviderPaymentId").IsUnique();
+                    b.HasIndex("ProviderPaymentId").IsUnique().HasFilter("[ProviderPaymentId] IS NOT NULL");
+                    b.HasIndex("CashReceiptReference").IsUnique().HasFilter("[CashReceiptReference] IS NOT NULL");
                     b.ToTable("SubscriptionPayments");
                 });
 

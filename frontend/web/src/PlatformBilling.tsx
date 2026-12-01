@@ -51,7 +51,9 @@ interface PaymentPage {
 interface ReconciliationRow {
   id: number
   paymentRequestId: number
-  providerPaymentId: string
+  providerPaymentId: string | null
+  paymentMethod?: 'Cash' | 'Razorpay'
+  cashReceiptReference?: string | null
   businessId: number
   businessName: string
   amount: number
@@ -93,6 +95,8 @@ function paymentStatusLabel(status: string | null): string {
     case 'OrderUncertain': return 'Gateway reconciliation required'
     case 'Captured': return 'Captured — verified'
     case 'CapturedReview': return 'Captured — needs review'
+    case 'CashCaptured': return 'Cash received — recorded'
+    case 'CashReview': return 'Cash received — needs review'
     default: return status ? `Status: ${status}` : 'Payment not requested'
   }
 }
@@ -150,6 +154,10 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [reconcileOrderId, setReconcileOrderId] = useState('')
   const [reconcileReason, setReconcileReason] = useState('')
   const [selectedDraftId, setSelectedDraftId] = useState<number | null>(null)
+  const [cashRequest, setCashRequest] = useState<PaymentRequest | null>(null)
+  const [cashReference, setCashReference] = useState('')
+  const [cashAmount, setCashAmount] = useState('')
+  const [cashReason, setCashReason] = useState('')
   const [paymentReason, setPaymentReason] = useState('')
   const [paymentKey, setPaymentKey] = useState('')
   const [loading, setLoading] = useState(true)
@@ -160,7 +168,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [paymentLoadError, setPaymentLoadError] = useState('')
   const [reconciliationLoadError, setReconciliationLoadError] = useState('')
   const actionDialog = useRef<HTMLDialogElement>(null)
-  const actionOpen = preview !== null || selectedDraftId !== null || reconcileRequestId !== null
+  const actionOpen = preview !== null || selectedDraftId !== null || reconcileRequestId !== null || cashRequest !== null
 
   useLayoutEffect(() => {
     if (!actionOpen) return
@@ -178,6 +186,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     setRequestKey('')
     setReason('')
     setSelectedDraftId(null)
+    setCashRequest(null)
     setPaymentReason('')
     setPaymentKey('')
     setReconcileRequestId(null)
@@ -213,6 +222,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     clearPreview()
     setReason('')
     setSelectedDraftId(null)
+    setCashRequest(null)
     setPaymentReason('')
     setPaymentKey('')
     setReconcileRequestId(null)
@@ -309,6 +319,35 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     } finally {
       setBusy(false)
     }
+  }
+
+  function openCash(item: PaymentRequest) {
+    setCashRequest(item)
+    setCashReference('')
+    setCashAmount(item.amount.toFixed(2))
+    setCashReason('')
+    setError('')
+    setNotice('')
+  }
+
+  async function recordCash(event: FormEvent) {
+    event.preventDefault()
+    if (!cashRequest || busy || Number(cashAmount) !== cashRequest.amount ||
+      cashReference.trim().length < 3 || cashReason.trim().length < 10) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await post<{ id: number; status: string; alreadyExists: boolean }>(
+        `/platform/billing/payment-requests/${cashRequest.id}/record-cash`, {
+          amount: Number(cashAmount), receiptReference: cashReference.trim(), reason: cashReason.trim()
+        })
+      setNotice(`Cash receipt #${result.id} recorded. ${paymentStatusLabel(result.status)}.`)
+      setCashRequest(null)
+      setReload(value => value + 1)
+    } catch (cause) {
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Cash recording failed. Check the existing receipt before retrying.')
+    } finally { setBusy(false) }
   }
 
   async function reconcileOrder(event: FormEvent) {
@@ -439,13 +478,16 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
         : payments && <div className="table-responsive">
           <table className="table platform-table align-middle">
             <thead><tr><th>Request ID</th><th>Draft</th><th>Business</th>
-              <th>Amount</th><th>Status</th></tr></thead>
+              <th>Amount</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>{payments.items.map(item => <tr key={item.id}>
               <td>#{item.id}</td>
               <td>#{item.billingDraftId}</td>
               <td>{item.businessName} (#{item.businessId})</td>
               <td>{money(item.amount, item.currencyCode)}</td>
               <td>{item.status}</td>
+              <td>{item.status === 'AwaitingGateway' && <button type="button"
+                className="btn btn-outline-primary btn-sm" disabled={busy}
+                onClick={() => openCash(item)}>Record Cash</button>}</td>
             </tr>)}</tbody>
           </table>
         </div>}
@@ -480,7 +522,8 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
               <thead><tr><th>Payment</th><th>Business</th><th>Captured</th>
                 <th>Refunded</th><th>Remaining</th><th>Review</th></tr></thead>
               <tbody>{reconciliation.items.map(item => <tr key={item.id}>
-                <td>#{item.id}<small className="d-block text-secondary">{item.providerPaymentId}</small></td>
+                <td>#{item.id}<small className="d-block text-secondary">{item.paymentMethod === 'Cash'
+                  ? `Cash · ${item.cashReceiptReference}` : `Razorpay · ${item.providerPaymentId ?? ''}`}</small></td>
                 <td>{item.businessName}<small className="d-block text-secondary">#{item.businessId}</small></td>
                 <td>{money(item.amount, item.currencyCode)}</td>
                 <td>{money(item.refundedAmount, item.currencyCode)}</td>
@@ -565,6 +608,25 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
         </div>
       </form>
     </>}
+      {cashRequest && <form onSubmit={event => void recordCash(event)}>
+        <h3 id="billing-action-title" className="h5">Record Cash — Request #{cashRequest.id}</h3>
+        <p>{cashRequest.businessName} · Due {money(cashRequest.amount, cashRequest.currencyCode)}</p>
+        <p className="small text-secondary">Confirm physical cash already received in full. This records a receipt and applies the existing subscription-period rules. Do not record cash if online collection is pending.</p>
+        <label className="form-label" htmlFor="cash-amount">Cash received ({cashRequest.currencyCode})</label>
+        <input id="cash-amount" className="form-control" type="number" step="0.01" min="0"
+          required disabled={busy} value={cashAmount} onChange={event => setCashAmount(event.target.value)} />
+        <label className="form-label mt-2" htmlFor="cash-reference">Cash receipt reference</label>
+        <input id="cash-reference" className="form-control" required maxLength={80} disabled={busy}
+          value={cashReference} onChange={event => setCashReference(event.target.value)} />
+        <label className="form-label mt-2" htmlFor="cash-reason">Reason / collection details</label>
+        <textarea id="cash-reason" className="form-control" required minLength={10} maxLength={200}
+          rows={2} disabled={busy} value={cashReason} onChange={event => setCashReason(event.target.value)} />
+        <div className="form-footer">
+          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={cancelAction}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || Number(cashAmount) !== cashRequest.amount ||
+            cashReference.trim().length < 3 || cashReason.trim().length < 10}>Confirm Cash Received</button>
+        </div>
+      </form>}
       {reconcileRequestId !== null && <form
         onSubmit={event => void reconcileOrder(event)}>
         <h3 id="billing-action-title" className="h5">Verify existing order for request #{reconcileRequestId}</h3>

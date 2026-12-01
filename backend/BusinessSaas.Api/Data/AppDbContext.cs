@@ -203,8 +203,10 @@ public sealed class SubscriptionPayment
 {
     public long Id { get; set; }
     public long PaymentRequestId { get; set; }
-    public string ProviderPaymentId { get; set; } = "";
-    public string ProviderOrderId { get; set; } = "";
+    public string? ProviderPaymentId { get; set; }
+    public string? ProviderOrderId { get; set; }
+    public string PaymentMethod { get; set; } = "Razorpay";
+    public string? CashReceiptReference { get; set; }
     public string CurrencyCode { get; set; } = "";
     public decimal Amount { get; set; }
     public string ActivationStatus { get; set; } = "Review";
@@ -751,13 +753,16 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<SubscriptionPayment>(entity =>
         {
-            entity.Property(x => x.ProviderPaymentId).HasMaxLength(80).IsRequired();
-            entity.Property(x => x.ProviderOrderId).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.ProviderPaymentId).HasMaxLength(80);
+            entity.Property(x => x.ProviderOrderId).HasMaxLength(80);
+            entity.Property(x => x.PaymentMethod).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.CashReceiptReference).HasMaxLength(80);
             entity.Property(x => x.CurrencyCode).HasMaxLength(3).IsRequired();
             entity.Property(x => x.Amount).HasPrecision(18, 2);
             entity.Property(x => x.ActivationStatus).HasMaxLength(24).IsRequired();
             entity.HasIndex(x => x.PaymentRequestId).IsUnique();
-            entity.HasIndex(x => x.ProviderPaymentId).IsUnique();
+            entity.HasIndex(x => x.ProviderPaymentId).IsUnique().HasFilter("[ProviderPaymentId] IS NOT NULL");
+            entity.HasIndex(x => x.CashReceiptReference).IsUnique().HasFilter("[CashReceiptReference] IS NOT NULL");
             entity.HasOne<SubscriptionPaymentRequest>().WithMany()
                 .HasForeignKey(x => x.PaymentRequestId).OnDelete(DeleteBehavior.Restrict);
         });

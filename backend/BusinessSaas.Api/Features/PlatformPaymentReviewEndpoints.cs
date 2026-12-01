@@ -31,6 +31,7 @@ public static class PlatformPaymentReviewEndpoints
                               select new
                               {
                                   payment.Id, payment.PaymentRequestId, payment.ProviderPaymentId,
+                                  payment.PaymentMethod, payment.CashReceiptReference,
                                   request.BusinessId, businessName = business.Name,
                                   payment.Amount, payment.CurrencyCode,
                                   payment.ActivationStatus, payment.CapturedAtUtc,
@@ -43,7 +44,7 @@ public static class PlatformPaymentReviewEndpoints
 
             var items = rows.Select(x => new
             {
-                x.Id, x.PaymentRequestId, x.ProviderPaymentId, x.BusinessId,
+                x.Id, x.PaymentRequestId, x.ProviderPaymentId, x.PaymentMethod, x.CashReceiptReference, x.BusinessId,
                 x.businessName, x.Amount, x.CurrencyCode, x.ActivationStatus,
                 x.CapturedAtUtc, x.subscriptionStatus, x.PaidEndsAtUtc,
                 x.refundedAmount, netAmount = x.Amount - x.refundedAmount

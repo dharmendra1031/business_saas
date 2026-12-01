@@ -165,6 +165,109 @@ public static class PlatformBillingEndpoints
             });
         });
 
+        // Record physical cash already received; never create a gateway order.
+        // The existing unique request/draft and payment/request keys guard both channels.
+        group.MapPost("/payment-requests/{id:long}/record-cash", async (long id,
+            RecordCashInput input, ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>
+        {
+            if (!PlatformOwner.IsOwner(user, configuration)) return Results.Forbid();
+            var reference = input.ReceiptReference?.Trim().ToUpperInvariant() ?? "";
+            var reason = input.Reason?.Trim() ?? "";
+            if (id <= 0 || input.Amount <= 0 || reference.Length is < 3 or > 80 ||
+                !reference.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '/' or '_') ||
+                reason.Length is < 10 or > 200)
+                return Results.BadRequest(new { message = "Enter the full cash amount, unique receipt reference and audit reason." });
+
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                var request = await db.SubscriptionPaymentRequests.SingleOrDefaultAsync(x => x.Id == id);
+                if (request is null) return Results.NotFound();
+                var existing = await db.SubscriptionPayments.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.PaymentRequestId == id);
+                if (existing is not null)
+                    return existing.PaymentMethod == "Cash" && existing.CashReceiptReference == reference &&
+                        existing.Amount == input.Amount
+                        ? Results.Ok(new { id = existing.Id, status = request.Status, alreadyExists = true })
+                        : Results.Conflict(new { message = "Payment is already recorded; do not collect again." });
+                if (request.Status != "AwaitingGateway" || request.ProviderOrderId is not null)
+                    return Results.Conflict(new { message = "A gateway order may exist. Reconcile it before accepting cash." });
+                var draft = await db.SubscriptionBillingDrafts.AsNoTracking()
+                    .SingleAsync(x => x.Id == request.BillingDraftId);
+                var business = await db.Businesses.AsNoTracking().SingleAsync(x => x.Id == request.BusinessId);
+                var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == request.BusinessId);
+                if (draft.BusinessId != request.BusinessId || draft.Amount != request.Amount ||
+                    draft.CurrencyCode != request.CurrencyCode || business.CurrencyCode != request.CurrencyCode ||
+                    input.Amount != request.Amount || draft.PeriodStartDate is null ||
+                    draft.PeriodEndDate is null || draft.PeriodEndDate <= draft.PeriodStartDate)
+                    return Results.Conflict(new { message = "Cash must match the full billing snapshot and valid period." });
+
+                DateTime fromUtc, untilUtc;
+                try
+                {
+                    var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
+                    fromUtc = TimeZoneInfo.ConvertTimeToUtc(draft.PeriodStartDate.Value.ToDateTime(TimeOnly.MinValue), zone);
+                    untilUtc = TimeZoneInfo.ConvertTimeToUtc(draft.PeriodEndDate.Value.ToDateTime(TimeOnly.MinValue), zone);
+                }
+                catch (Exception error) when (error is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
+                {
+                    return Results.Conflict(new { message = "Billing timezone needs review." });
+                }
+
+                var now = DateTime.UtcNow;
+                var startNow = fromUtc <= now && now < untilUtc &&
+                    (subscription.PaidEndsAtUtc is null || subscription.PaidEndsAtUtc <= fromUtc);
+                var renewal = now < untilUtc && subscription.PaidEndsAtUtc == fromUtc &&
+                    subscription.PaidStartsAtUtc.HasValue &&
+                    subscription.PaidPlanVersionId == draft.PublishedPlanVersionId &&
+                    subscription.Status is "Active" or "Suspended";
+                var activate = startNow || renewal;
+
+                // Atomic channel reservation: a competing online checkout must not win too.
+                var status = activate ? "CashCaptured" : "CashReview";
+                var reserved = await db.SubscriptionPaymentRequests
+                    .Where(x => x.Id == id && x.Status == "AwaitingGateway" && x.ProviderOrderId == null)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Status, status));
+                if (reserved != 1)
+                    return Results.Conflict(new { message = "Payment status changed. Refresh before recording cash." });
+
+                var payment = new SubscriptionPayment
+                {
+                    PaymentRequestId = id, PaymentMethod = "Cash", CashReceiptReference = reference,
+                    Amount = request.Amount, CurrencyCode = request.CurrencyCode,
+                    CapturedAtUtc = now,
+                    ActivationStatus = activate
+                        ? subscription.Status == "Suspended" ? "HeldSuspended" : "Activated"
+                        : "NeedsReview"
+                };
+                db.SubscriptionPayments.Add(payment);
+                if (activate)
+                {
+                    subscription.PaidStartsAtUtc = renewal ? subscription.PaidStartsAtUtc : fromUtc;
+                    subscription.PaidEndsAtUtc = untilUtc;
+                    subscription.PaidPlanVersionId = draft.PublishedPlanVersionId;
+                    subscription.PlanCode = draft.PlanCode;
+                    if (subscription.Status == "Suspended") subscription.StatusBeforeSuspension = "Active";
+                    else subscription.Status = "Active";
+                }
+                await db.SaveChangesAsync();
+                db.PlatformAuditEvents.Add(new PlatformAuditEvent
+                {
+                    ActorUserId = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
+                    Action = "Billing.CashRecorded", TargetType = "PaymentRequest", TargetId = id,
+                    Reason = reason, NewValue = $"Cash {request.CurrencyCode} {request.Amount:0.00} Receipt {reference}"
+                });
+                await db.SaveChangesAsync();
+                await tx.CommitAsync();
+                return Results.Ok(new { id = payment.Id, status, alreadyExists = false });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error) ||
+                error is DbUpdateException { InnerException: DbException { ErrorCode: 19 } })
+            {
+                return Results.Conflict(new { message = "Cash receipt or payment already exists, or payment is being updated. Refresh before retrying." });
+            }
+        });
+
         group.MapGet("/payment-requests/{id:long}", async (long id,
             ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>
         {
@@ -386,6 +489,8 @@ public static class PlatformBillingEndpoints
         return new BillingTerms(subscription.Name, subscription.PlanCode,
             published.Id, published.Version, published.CurrencyCode, amount);
     }
+
+    private sealed record RecordCashInput(decimal Amount, string? ReceiptReference, string? Reason);
 
     private sealed record PreparePaymentRequest(string? RequestKey, string? Reason);
 
