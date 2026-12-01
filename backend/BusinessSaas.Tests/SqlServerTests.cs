@@ -2908,6 +2908,65 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var posted = await Read("Posted filter", "&status=Posted");
         Assert.Equal(count - 2, posted.GetProperty("total").GetInt32());
         Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(path)).StatusCode);
+
+        if (count == 100000)
+        {
+            // Reuse the existing isolated 100k historical fixture. A selected historical
+            // business date exercises the full daily report rather than an empty current day.
+            var root = $"/api/businesses/{id}";
+            var endpoints = new (string Name, string Path)[]
+            {
+                ("dashboard", root + "/dashboard"),
+                ("daily-sales", root + "/cash-sales/daily-report?locationId=0&date=2026-11-01&includeCredit=true"),
+                ("recent-invoices", root + "/cash-sales/business-receipts?locationId=0&page=1&fromDate=2026-11-01&toDate=2026-11-01&payment=All&status=All"),
+                ("outstanding", root + "/customers/outstanding-report?page=1&overdueOnly=false")
+            };
+            async Task<double> Measure((string Name, string Path) endpoint)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var data = await owner.GetFromJsonAsync<JsonElement>(endpoint.Path);
+                var elapsed = timer.Elapsed.TotalMilliseconds;
+                switch (endpoint.Name)
+                {
+                    case "dashboard":
+                        Assert.Equal("Owner", data.GetProperty("roleCode").GetString());
+                        Assert.True(data.GetProperty("hasProducts").GetBoolean());
+                        break;
+                    case "daily-sales":
+                        Assert.Equal(count / 2, data.GetProperty("totals")[0].GetProperty("receiptCount").GetInt32());
+                        Assert.Equal(count / 2 * 10m, data.GetProperty("totals")[0].GetProperty("netSales").GetDecimal());
+                        break;
+                    case "recent-invoices":
+                        Assert.Equal(count / 2, data.GetProperty("total").GetInt32());
+                        Assert.Equal(10, data.GetProperty("items").GetArrayLength());
+                        break;
+                    case "outstanding":
+                        Assert.Empty(data.GetProperty("totals").EnumerateArray());
+                        break;
+                }
+                return elapsed;
+            }
+            var initial = await Measure(endpoints[0]);
+            output.WriteLine($"Dashboard read baseline | 100000 invoices | first dashboard: {initial:F1} ms");
+            // Three rounds of two concurrent Owner workspace reads (eight requests per round).
+            // These observations include the in-process HTTP/EF/SQL path, not real network latency.
+            var timings = endpoints.ToDictionary(x => x.Name, _ => new List<double>());
+            for (var round = 0; round < 3; round++)
+            {
+                var requests = Enumerable.Range(0, 2).SelectMany(_ => endpoints).ToArray();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var durations = await Task.WhenAll(requests.Select(Measure));
+                output.WriteLine($"Dashboard read baseline | round {round + 1} | eight requests: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                for (var i = 0; i < requests.Length; i++) timings[requests[i].Name].Add(durations[i]);
+            }
+            foreach (var (name, samples) in timings)
+            {
+                var sorted = samples.OrderBy(x => x).ToArray();
+                var p50 = sorted[(int)Math.Ceiling(sorted.Length * 0.50) - 1];
+                var p95 = sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1];
+                output.WriteLine($"Dashboard read baseline | {name} | n={sorted.Length} | p50={p50:F1} ms | p95={p95:F1} ms (small-sample observation)");
+            }
+        }
     }
 
     [Fact]

@@ -165,3 +165,9 @@ The 1,000-credit-invoice test passed in run 45645192673 (SQL job 139314172318):
 first page 166.0 ms, last page 29.9 ms, customer search 41.9 ms, overdue only
 36.6 ms, unmatched search 10.0 ms. These are individual CI observations.
 The 100,000-invoice regression is included in successful Build 45653605605.
+
+## Owner dashboard concurrent read baseline
+
+The existing 100,000-invoice SQL Server fixture also exercises the four Owner dashboard read endpoints: dashboard, daily sales (cash + credit), dated invoice register and outstanding report. Three rounds issue two concurrent sets of these four requests (24 measured requests), check the expected response data and log per-endpoint p50/p95 and round wall time. The historical date intentionally contains 50,000 invoices. This fixture has no credit debt, and the existing 1,000-credit-invoice aging regression remains the non-empty outstanding correctness case.
+
+Results are small-sample, in-process HTTP/SQL CI observations, not production load certification. They do not model browser/network overhead, independent tenant login sessions, concurrent writes, memory capacity or actual execution plans. No fixed latency gate or index change is inferred from these measurements. Run the existing Large_invoice_register test on isolated SQL Server with detailed test output; do not point it at production.
