@@ -236,7 +236,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const totalCents = subtotalCents - discountCents
   const hasUnsupportedAmount = !Number.isSafeInteger(subtotalCents) || subtotalCents > maxExactCents
   const total = hasUnsupportedAmount ? NaN : totalCents / 100
-  const hasZeroValueLine = basket.some(line => line.editedUnitPrice == null && lineAmountCents(line) === 0)
+  // BuildSaleLines checks the original catalogue amount before applying price edits.
+  const hasZeroValueLine = basket.some(line => lineAmountCents({ ...line, editedUnitPrice: undefined }) === 0)
   const quoteKey = JSON.stringify({ locationId, pricingRevision: pricing?.pricingRevision,
     lines: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
       ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice })) })
@@ -280,7 +281,13 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       api<{ maximumDiscount: number }>(base + '/pricing-quote', {
         method: 'POST', body: quoteKey, signal: controller.signal
       }).then(result => {
-        if (!controller.signal.aborted) setQuote({ key: quoteKey, maximumDiscount: result.maximumDiscount, error: '' })
+        if (controller.signal.aborted) return
+        if (!result || typeof result.maximumDiscount !== 'number' ||
+          !Number.isFinite(moneyCents(result.maximumDiscount))) {
+          setQuote({ key: quoteKey, maximumDiscount: 0, error: 'Pricing quote response is invalid. Refresh pricing before continuing.' })
+          return
+        }
+        setQuote({ key: quoteKey, maximumDiscount: result.maximumDiscount, error: '' })
       }).catch(cause => {
         if (!controller.signal.aborted && !(cause instanceof SessionExpiredError))
           setQuote({ key: quoteKey, maximumDiscount: 0, error: cause instanceof Error ? cause.message : 'Pricing check failed.' })
