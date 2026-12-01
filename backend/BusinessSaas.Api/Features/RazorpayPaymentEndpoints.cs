@@ -262,14 +262,7 @@ public static class RazorpayPaymentEndpoints
                 }
 
                 var now = DateTime.UtcNow;
-                var startNow = fromUtc <= now && now < untilUtc &&
-                    (subscription.PaidEndsAtUtc is null || subscription.PaidEndsAtUtc <= fromUtc);
-                // A late capture must not activate a renewal whose entire service period has ended.
-                var renewal = now < untilUtc && subscription.PaidEndsAtUtc == fromUtc &&
-                    subscription.PaidStartsAtUtc.HasValue &&
-                    subscription.PaidPlanVersionId == draft.PublishedPlanVersionId &&
-                    subscription.Status is "Active" or "Suspended";
-                var activate = startNow || renewal;
+                var activate = SubscriptionAccess.ApplyPaidPeriod(subscription, draft, fromUtc, untilUtc, now);
 
                 var payment = new SubscriptionPayment
                 {
@@ -284,19 +277,6 @@ public static class RazorpayPaymentEndpoints
                 };
                 db.SubscriptionPayments.Add(payment);
                 prepared.Status = activate ? "Captured" : "CapturedReview";
-
-                if (activate)
-                {
-                    subscription.PaidStartsAtUtc = renewal
-                        ? subscription.PaidStartsAtUtc : fromUtc;
-                    subscription.PaidEndsAtUtc = untilUtc;
-                    subscription.PaidPlanVersionId = draft.PublishedPlanVersionId;
-                    subscription.PlanCode = draft.PlanCode;
-                    if (subscription.Status == "Suspended")
-                        subscription.StatusBeforeSuspension = "Active";
-                    else
-                        subscription.Status = "Active";
-                }
 
                 await db.SaveChangesAsync(cancellationToken);
                 db.RazorpayWebhookEvents.Add(new RazorpayWebhookEvent

@@ -60,3 +60,7 @@ Official references:
 - [Razorpay refund API list](https://github.com/razorpay/markdown-docs/blob/master/api/refunds.md)
 - [Refund webhook event types](https://github.com/razorpay/markdown-docs/blob/master/payments/refunds/subscribe-to-webhooks.md)
 - [Fetch Order](https://razorpay.com/docs/api/orders/fetch-with-id/)
+
+## Manual cash receipts
+
+A verified Platform Owner can prepare a normal subscription payment request, then select **Record Cash** while it is still AwaitingGateway. Confirm the entire snapshot amount, unique cash receipt reference and collection reason. No partial collection, online order, fake provider ID or gateway call is created. A previously started or uncertain gateway order blocks cash recording. Cash and online collection use the same unique payment/request relationship, transaction protection and immutable subscription period activation rules. A matching repeat returns the original receipt; a different reference or amount conflicts. Cash receipts are distinguishable in the reconciliation register. Cash refunds and statutory invoice issuance are outside this batch; existing gateway invoice-draft rules remain unchanged. SQL Server migration must be applied after backup and verified before deployment.

@@ -1887,6 +1887,88 @@ public sealed class BusinessFlowTests
             (await Post(admin, $"/api/platform/businesses/{activeBusinessId}/extend-trial",
                 request)).StatusCode);
 
+        // Cash collection uses the same request exclusivity and activation rules as online checkout.
+        long cashRequestId;
+        long blockedCashRequestId;
+        DateTime cashExpiry;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == activeBusinessId);
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
+            var cashStart = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone));
+            cashExpiry = TimeZoneInfo.ConvertTimeToUtc(cashStart.AddMonths(1).ToDateTime(TimeOnly.MinValue), zone);
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == activeBusinessId);
+            subscription.Status = "Trial";
+            subscription.PaidStartsAtUtc = null;
+            subscription.PaidEndsAtUtc = null;
+            subscription.PaidPlanVersionId = null;
+            async Task<long> SeedCashRequest(DateOnly start, string key, bool online)
+            {
+                var draft = new SubscriptionBillingDraft
+                {
+                    BusinessId = activeBusinessId, PublishedPlanVersionId = planVersionId,
+                    PlanCode = "STARTER", BillingCycle = "Monthly", CurrencyCode = business.CurrencyCode,
+                    Amount = 1099m, RequestKey = key + "-draft", PeriodStartDate = start,
+                    PeriodEndDate = start.AddMonths(1), CreatedByUserId = platformOwnerId
+                };
+                db.SubscriptionBillingDrafts.Add(draft);
+                await db.SaveChangesAsync();
+                var paymentRequest = new SubscriptionPaymentRequest
+                {
+                    BusinessId = activeBusinessId, BillingDraftId = draft.Id, CurrencyCode = business.CurrencyCode,
+                    Amount = draft.Amount, RequestKey = key + "-payment", CreatedByUserId = platformOwnerId,
+                    Status = online ? "OrderCreated" : "AwaitingGateway",
+                    ProviderOrderId = online ? "order_cash_block_test" : null
+                };
+                db.SubscriptionPaymentRequests.Add(paymentRequest);
+                await db.SaveChangesAsync();
+                return paymentRequest.Id;
+            }
+            cashRequestId = await SeedCashRequest(cashStart, "cash-current-fixture", false);
+            blockedCashRequestId = await SeedCashRequest(cashStart.AddMonths(1), "cash-online-fixture", true);
+        }
+        var cashPath = $"/api/platform/billing/payment-requests/{cashRequestId}/record-cash";
+        var cashInput = new { amount = 1099m, receiptReference = "CASH-TEST-001",
+            reason = "Full physical cash received for subscription" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(outsider, cashPath, cashInput)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, cashPath, new {
+            amount = 100m, cashInput.receiptReference, cashInput.reason
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+            $"/api/platform/billing/payment-requests/{blockedCashRequestId}/record-cash", cashInput)).StatusCode);
+        var cash = await Post(admin, cashPath, cashInput);
+        Assert.True(cash.StatusCode == HttpStatusCode.OK, await cash.Content.ReadAsStringAsync());
+        var cashResult = await cash.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("CashCaptured", cashResult.GetProperty("status").GetString());
+        Assert.False(cashResult.GetProperty("alreadyExists").GetBoolean());
+        var cashReplay = await Post(admin, cashPath, cashInput);
+        Assert.Equal(HttpStatusCode.OK, cashReplay.StatusCode);
+        Assert.True((await cashReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("alreadyExists").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, cashPath, new {
+            cashInput.amount, receiptReference = "CASH-TEST-002", cashInput.reason
+        })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var payment = await db.SubscriptionPayments.SingleAsync(x => x.PaymentRequestId == cashRequestId);
+            Assert.Equal("Cash", payment.PaymentMethod);
+            Assert.Equal("CASH-TEST-001", payment.CashReceiptReference);
+            Assert.Null(payment.ProviderOrderId);
+            Assert.Null(payment.ProviderPaymentId);
+            Assert.Equal("Activated", payment.ActivationStatus);
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == activeBusinessId);
+            Assert.Equal("Active", subscription.Status);
+            Assert.Equal(cashExpiry, subscription.PaidEndsAtUtc);
+            Assert.Equal(1, await db.PlatformAuditEvents.CountAsync(x =>
+                x.Action == "Billing.CashRecorded" && x.TargetId == cashRequestId));
+        }
+        var cashLedger = await admin.GetFromJsonAsync<JsonElement>("/api/platform/billing/reconciliation");
+        var cashRow = cashLedger.GetProperty("items").EnumerateArray().Single(x =>
+            x.GetProperty("paymentRequestId").GetInt64() == cashRequestId);
+        Assert.Equal("Cash", cashRow.GetProperty("paymentMethod").GetString());
+        Assert.Equal("CASH-TEST-001", cashRow.GetProperty("cashReceiptReference").GetString());
+
         // Deactivation between password and MFA must reject the pending challenge.
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);
