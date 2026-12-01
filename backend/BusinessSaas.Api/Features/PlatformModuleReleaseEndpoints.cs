@@ -22,6 +22,11 @@ public static class PlatformModuleReleaseEndpoints
             _ => false
         };
 
+    // Keep existing single-module callers on the same release-policy implementation.
+    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment,
+        IConfiguration config, string code) =>
+        (await FirstUnavailable(db, environment, config, new[] { code })) is null;
+
     // Read all required installed policies in one statement; keep the original
     // first-blocked precedence and do not cache mutable release decisions.
     internal static async Task<string?> FirstUnavailable(AppDbContext db,
