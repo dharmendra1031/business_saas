@@ -197,27 +197,75 @@ try {
     await actorPage.getByLabel('SQL Pack Test unit cost').fill('4')
   }
   await preparePurchase(page, 2)
-  const purchaseCreated = page.waitForResponse(r => r.url().endsWith('/purchase-orders') && r.request().method() === 'POST')
+  // Lose a successful creation response after the real API committed, then reopen the module.
+  let purchase, originalPurchaseRequest
+  const purchaseRoute = '**/api' + prefix + '/purchase-orders'
+  await page.route(purchaseRoute, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const sent = route.request().postDataJSON()
+    if (!originalPurchaseRequest) {
+      originalPurchaseRequest = sent
+      const committed = await route.fetch()
+      assert.equal(committed.status(), 201)
+      purchase = await committed.json()
+      return route.abort('connectionreset')
+    }
+    assert.deepEqual(sent, originalPurchaseRequest)
+    const recovered = await route.fetch()
+    assert.equal(recovered.status(), 200)
+    assert.equal((await recovered.json()).id, purchase.id)
+    return route.fulfill({ response: recovered })
+  })
   await page.getByRole('button', { name: 'Save Purchase' }).click()
-  const purchaseResponse = await purchaseCreated
-  assert.equal(purchaseResponse.status(), 201)
-  const purchase = await purchaseResponse.json()
+  await page.getByText('Purchase save status is unresolved.', { exact: false }).waitFor()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
+  await page.getByRole('button', { name: 'Retry original purchase request' }).click()
+  await page.getByRole('button', { name: 'Receive goods' }).waitFor()
+  await page.unroute(purchaseRoute)
+  assert.ok(purchase)
+  assert.equal((await get(prefix + '/purchase-orders/' + purchase.id)).status, 'Approved')
   const purchasePath = prefix + '/purchase-orders/' + purchase.id
   await page.getByRole('button', { name: 'Receive goods' }).waitFor()
   assert.equal((await get(purchasePath)).status, 'Approved')
   assert.equal((await stock(source.id)).quantity, 0.5)
   await page.getByRole('button', { name: 'Receive goods' }).click()
   await page.getByRole('button', { name: 'Receive all remaining' }).click()
-  const stockPosted = page.waitForResponse(r => r.url().includes('/purchase-orders/' + purchase.id + '/receivings/') && r.url().endsWith('/post') && r.request().method() === 'POST')
+  let originalReceivingRequest, receivingId
+  const receivingRoute = '**/api' + purchasePath + '/receivings'
+  await page.route(receivingRoute, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const sent = route.request().postDataJSON()
+    const committed = await route.fetch()
+    if (!originalReceivingRequest) {
+      originalReceivingRequest = sent
+      assert.equal(committed.status(), 201)
+      receivingId = (await committed.json()).id
+      return route.abort('connectionreset')
+    }
+    assert.deepEqual(sent, originalReceivingRequest)
+    assert.equal(committed.status(), 200)
+    assert.equal((await committed.json()).id, receivingId)
+    return route.fulfill({ response: committed })
+  })
   await page.getByRole('button', { name: 'Confirm & Update Stock' }).click()
+  await page.getByText('Purchase save status is unresolved.', { exact: false }).waitFor()
+  assert.equal((await stock(source.id)).quantity, 0.5)
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
+  const stockPosted = page.waitForResponse(r => r.url().includes('/purchase-orders/' + purchase.id + '/receivings/') && r.url().endsWith('/post') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Retry original purchase request' }).click()
   assert.equal((await stockPosted).status(), 200)
+  await page.unroute(receivingRoute)
   await page.getByText(/posted\. Stock and remaining PO quantity updated\./).waitFor()
   const receivedPurchase = await get(purchasePath)
   assert.equal(receivedPurchase.lines[0].remainingQuantity, 0)
   assert.equal(receivedPurchase.lines[0].receivedQuantity, 2)
+  assert.equal(receivedPurchase.receivings.length, 1, 'Lost creation response must not create duplicate receiving')
+  assert.equal(receivedPurchase.receivings[0].id, receivingId)
   assert.equal((await stock(source.id)).quantity, 2.5)
   await captureResponsive(page, 'purchase-posted', page.getByRole('heading', { name: 'Receiving history' }))
-  console.log('PASS browser purchase approval and receiving, with stock unchanged before posting')
+  console.log('PASS real purchase and receiving creation response loss, same-key module reopen recovery and stock posted once')
 
   const ownerRegister = await get(prefix + '/cash-register/current?locationId=' + source.id)
   assert.ok(ownerRegister.session, 'SQL fixture must retain the open owner register')

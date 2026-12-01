@@ -1,6 +1,6 @@
 import { Plus, Search } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { api, post, operationKey, SessionExpiredError } from './api'
+import { api, post, operationKey, ApiResponseError, SessionExpiredError, UncertainWriteError } from './api'
 import { baseQuantity } from './stockQuantity'
 import LookupDialog, { MasterLookup } from './LookupDialog'
 import { ActionButton } from './ActionFeedback'
@@ -88,6 +88,41 @@ interface NewLine {
   unitCost: string
 }
 
+type PurchaseLineRequest = { productId: number; quantity: number; unitCost: number; expectedBaseUnitCode?: string; unitId?: number; expectedFactor?: number }
+type PendingPurchase =
+  | { kind: 'order'; approveNow: boolean; request: { locationId: number; supplierId: number; lines: PurchaseLineRequest[]; requestKey: string } }
+  | { kind: 'receiving'; orderId: number; draftOnly: boolean; request: { lines: { purchaseOrderLineId: number; quantity: number }[]; requestKey: string } }
+
+function readPendingPurchase(key: string): { operation: PendingPurchase | null; error: string } {
+  const id = (value: number) => Number.isSafeInteger(value) && value > 0
+  const quantity = (value: number) => baseQuantity(value, 1) !== null
+  try {
+    const raw = sessionStorage.getItem(key)
+    if (!raw) return { operation: null, error: '' }
+    const operation = JSON.parse(raw) as PendingPurchase
+    if (!operation || !operation.request || !/^[a-f0-9]{32}$/.test(operation.request.requestKey) ||
+      !Array.isArray(operation.request.lines) || !operation.request.lines.length || operation.request.lines.length > 50)
+      throw new Error()
+    if (operation.kind === 'order') {
+      if (typeof operation.approveNow !== 'boolean' || !id(operation.request.locationId) || !id(operation.request.supplierId) ||
+          operation.request.lines.some(line => !id(line.productId) || !quantity(line.quantity) ||
+            !Number.isFinite(line.unitCost) || line.unitCost < 0 ||
+            (line.expectedBaseUnitCode !== undefined && (typeof line.expectedBaseUnitCode !== 'string' || !line.expectedBaseUnitCode.length || line.expectedBaseUnitCode.length > 12)) ||
+            (line.unitId !== undefined && !id(line.unitId)) ||
+            (line.unitId !== undefined) !== (line.expectedFactor !== undefined) ||
+            baseQuantity(line.quantity, line.expectedFactor ?? 1) === null) ||
+          new Set(operation.request.lines.map(line => line.productId)).size !== operation.request.lines.length) throw new Error()
+    } else if (operation.kind === 'receiving') {
+      if (!id(operation.orderId) || typeof operation.draftOnly !== 'boolean' ||
+          operation.request.lines.some(line => !id(line.purchaseOrderLineId) || !quantity(line.quantity)) ||
+          new Set(operation.request.lines.map(line => line.purchaseOrderLineId)).size !== operation.request.lines.length) throw new Error()
+    } else throw new Error()
+    return { operation, error: '' }
+  } catch {
+    return { operation: null, error: 'Saved purchase recovery cannot be read. Reconcile purchase and receiving history before creating another record.' }
+  }
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Unable to complete the request.'
 }
@@ -170,6 +205,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const [returnReceiptId, setReturnReceiptId] = useState<number | null>(null)
   const [accountReceiptId, setAccountReceiptId] = useState<number | null>(null)
   const basePath = `/businesses/${businessId}/purchase-orders`
+  const recoveryKey = 'purchase-write:' + userId + ':' + basePath
+  const [recovery] = useState(() => readPendingPurchase(recoveryKey))
+  const [pendingWrite, setPendingWrite] = useState<PendingPurchase | null>(recovery.operation)
+  const writeLock = useRef(false)
   const money = (amount: number) =>
     new Intl.NumberFormat('en-IN', { style: 'currency', currency: currencyCode }).format(amount)
 
@@ -401,44 +440,74 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       return
     }
 
-    setBusy(true)
-    setError('')
-    setNotice('')
-    let savedOrderId: number | null = null
+    await savePurchaseWrite({ kind: 'order', approveNow, request: {
+      locationId, supplierId, lines: lines.map(x => {
+        const unit = selectedUnit(x)
+        return { productId: x.productId, quantity: Number(x.quantity), unitCost: Number(x.unitCost),
+          expectedBaseUnitCode: x.unitCode, ...(unit ? { unitId: unit.unitId, expectedFactor: unit.factor } : {}) }
+      }), requestKey: orderKey
+    } })
+  }
+
+  async function savePurchaseWrite(operation: PendingPurchase) {
+    if (!canOperate || recovery.error || writeLock.current || busy) return
+    const retry = pendingWrite !== null
+    writeLock.current = true
+    setBusy(true); setError(''); setNotice('')
+    let savedId: number | null = null
+    let stored = false
+    let rejected = false
     try {
-      const result = await post<{ id: number }>(basePath, {
-        locationId, supplierId, lines: lines.map(x => {
-          const unit = selectedUnit(x)
-          return {
-            productId: x.productId, quantity: Number(x.quantity), unitCost: Number(x.unitCost),
-            expectedBaseUnitCode: x.unitCode,
-            ...(unit ? { unitId: unit.unitId, expectedFactor: unit.factor } : {})
-          }
-        }), requestKey: orderKey
-      })
-      savedOrderId = result.id
-      if (approveNow) await post(`${basePath}/${result.id}/approve`, {})
-      setNotice(approveNow
-        ? 'Purchase order saved and approved. Stock changes only when goods are received.'
-        : roleCode === 'Manager' ? 'Purchase order submitted for Owner approval.'
-          : 'Purchase order saved as Draft.')
-      if (approveNow) setApprovalsOnly(false)
+      sessionStorage.setItem(recoveryKey, JSON.stringify(operation))
+      stored = true
+      setPendingWrite(operation)
+      const path = operation.kind === 'order' ? basePath : basePath + '/' + operation.orderId + '/receivings'
+      const result = await post<{ id: number; status: string }>(path, operation.request)
+      const statuses = operation.kind === 'order' ? ['Draft', 'Approved', 'Closed'] : ['Draft', 'Posted']
+      if (!result || !Number.isSafeInteger(result.id) || result.id <= 0 || !statuses.includes(result.status))
+        throw new UncertainWriteError('Purchase confirmation could not be verified. Retry the original request.')
+      savedId = result.id
+      if (operation.kind === 'order') {
+        const approve = operation.approveNow && roleCode === 'Owner'
+        if (approve && result.status === 'Draft') await post(basePath + '/' + savedId + '/approve', {})
+        setNotice(approve
+          ? 'Purchase order saved and approved. Stock changes only when goods are received.'
+          : roleCode === 'Manager' ? 'Purchase order submitted for Owner approval.' : 'Purchase order saved as Draft.')
+        if (approve) setApprovalsOnly(false)
+      } else {
+        if (!operation.draftOnly && result.status === 'Draft')
+          await post(basePath + '/' + operation.orderId + '/receivings/' + savedId + '/post', {})
+        setNotice(operation.draftOnly && result.status === 'Draft'
+          ? 'Receiving #' + savedId + ' saved as Draft. Stock has not changed.'
+          : 'Receiving #' + savedId + ' posted. Stock and remaining PO quantity updated.')
+      }
     } catch (cause) {
-      if (!(cause instanceof SessionExpiredError)) {
-        setError(savedOrderId !== null
-          ? `Purchase order #${savedOrderId} was saved, but approval could not be confirmed. Check its status in the order details; approve there if still Draft. ${message(cause)}`
-          : message(cause))
-      }
+      // A definite initial rejection can be edited. An unresolved earlier request
+      // remains recoverable even if a later retry is rejected.
+      rejected = !retry && savedId === null && cause instanceof ApiResponseError && [400, 403, 404, 409].includes(cause.status)
+      if (!(cause instanceof SessionExpiredError)) setError(savedId !== null
+        ? operation.kind === 'order'
+          ? 'Purchase order #' + savedId + ' was saved, but approval could not be confirmed. Check its status in the order details; approve there if still Draft. ' + message(cause)
+          : 'Receiving #' + savedId + ' was saved, but stock posting could not be confirmed. Check Receiving history and use Post stock if still Draft. ' + message(cause)
+        : !stored ? 'Unable to save recovery data. No purchase request was sent.' : message(cause))
     } finally {
-      if (savedOrderId !== null) {
-        setCreating(false)
-        setOrderKey(operationKey())
-        resetOrderDraft()
-        setPage(1)
-        setSelectedId(savedOrderId)
-        setReload(value => value + 1)
+      if (stored && (savedId !== null || rejected)) {
+        try {
+          sessionStorage.removeItem(recoveryKey)
+          setPendingWrite(null)
+          if (savedId !== null) {
+            if (operation.kind === 'order') {
+              setCreating(false); setOrderKey(operationKey()); resetOrderDraft()
+              setPage(1); setSelectedId(savedId)
+            } else {
+              setSelectedId(operation.orderId)
+              setReceivingKey(operationKey()); setReceiving({}); setReceivingOpen(false)
+            }
+            setReload(value => value + 1)
+          }
+        } catch { setError('Unable to clear saved purchase recovery. Retry only the original request.') }
       }
-      setBusy(false)
+      writeLock.current = false; setBusy(false)
     }
   }
 
@@ -471,37 +540,8 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       return
     }
 
-    setBusy(true)
-    setError('')
-    setNotice('')
-    let savedReceivingId: number | null = null
-    try {
-      const receipt = await post<{ id: number }>(
-        basePath + '/' + detail.id + '/receivings',
-        { lines: receivingLines, requestKey: receivingKey })
-      savedReceivingId = receipt.id
-      if (!draftOnly) {
-        await post(`${basePath}/${detail.id}/receivings/${receipt.id}/post`, {})
-      }
-      setNotice(draftOnly
-        ? `Receiving #${receipt.id} saved as Draft. Stock has not changed.`
-        : `Receiving #${receipt.id} posted. Stock and remaining PO quantity updated.`)
-    } catch (cause) {
-      if (!(cause instanceof SessionExpiredError)) {
-        setError(savedReceivingId !== null
-          ? `Receiving #${savedReceivingId} was saved, but stock posting could not be confirmed. Check Receiving history and use Post stock if still Draft. ${message(cause)}`
-          : message(cause))
-      }
-    } finally {
-      if (savedReceivingId !== null) {
-        // A posted receiving or a saved draft has its own ID; never create a duplicate on retry.
-        setReceivingKey(operationKey())
-        setReceiving({})
-        setReceivingOpen(false)
-        setReload(value => value + 1)
-      }
-      setBusy(false)
-    }
+    await savePurchaseWrite({ kind: 'receiving', orderId: detail.id, draftOnly,
+      request: { lines: receivingLines, requestKey: receivingKey } })
   }
 
   async function postReceiving(receivingId: number) {
@@ -522,6 +562,19 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       setBusy(false)
     }
   }
+
+  if (pendingWrite || recovery.error) return <section className="content-section retail-masters business-module-card" aria-label="Pending purchase recovery">
+    <h2>Purchase recovery</h2>
+    {recovery.error && <p role="alert">{recovery.error}</p>}
+    {pendingWrite && <>
+      <p role="status">{busy ? 'Checking and saving the original request…' : 'Purchase save status is unresolved. Retry the original request; do not enter the goods again.'}</p>
+      <p>{pendingWrite.kind === 'order' ? 'Purchase order' : 'Receiving for purchase #' + pendingWrite.orderId} · {pendingWrite.request.lines.length} product lines</p>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      <ActionButton type="button" busy={busy} disabled={!canOperate}
+        onClick={() => void savePurchaseWrite(pendingWrite)}>Retry original purchase request</ActionButton>
+      {!canOperate && <p>Purchase recovery requires active business access.</p>}
+    </>}
+  </section>
 
   return (
     <section className="content-section retail-masters business-module-card" aria-label="Purchase orders">
