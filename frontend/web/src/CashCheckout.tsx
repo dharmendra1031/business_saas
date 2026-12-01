@@ -723,6 +723,14 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     const request: SaleRequest = pending ?? { locationId, lines: basket, tendered: isCredit ? 0 : receivedCents / 100,
       pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
       requestKey: operationKey(), customerId: customer?.id ?? null, ...(isCredit ? { dueDate } : {}) }
+    // A request must survive a page reload before any financial POST is sent.
+    // Do not fall back to memory-only recovery when browser storage is blocked.
+    try {
+      sessionStorage.setItem(key, JSON.stringify(request))
+    } catch {
+      setError('Sale not sent. Browser recovery storage is unavailable. Restore storage access before retrying; do not collect payment again.')
+      return
+    }
     lock.current = true
     setBusy(true)
     setLookupState('checking')
@@ -746,8 +754,6 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     }
     let posted: Receipt
     try {
-      if (isCredit || resumedDraft) sessionStorage.setItem(key, JSON.stringify(request))
-      else try { sessionStorage.setItem(key, JSON.stringify(request)) } catch { /* Keep the request key in memory. */ }
       setPending(request)
       posted = await post<Receipt>(isCredit ? creditBase : base, request)
       if (isCredit ? !matchesCreditReceipt(posted, request) : !matchesCashReceipt(posted, request, business.id, business.currencyCode))

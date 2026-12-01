@@ -2201,7 +2201,19 @@ try {
     await t.page.getByLabel('Cash received').fill('45035996273704.96')
     assert.equal(await dialog.getByRole('button', { name: 'Save Only' }).isDisabled(), true)
     await t.page.getByLabel('Cash received').fill('2.15')
+    await t.page.evaluate(() => {
+      const original = Storage.prototype.setItem
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith('cash-checkout:')) throw new DOMException('Fixture storage denied', 'QuotaExceededError')
+        return original.call(this, key, value)
+      }
+      window.restoreCheckoutStorage = () => { Storage.prototype.setItem = original }
+    })
     await t.page.getByRole('button', { name: 'Save Only' }).click()
+    await dialog.getByText(/Sale not sent. Browser recovery storage is unavailable/).waitFor()
+    assert.equal(salePosts, 0, 'Never POST without durable checkout recovery key')
+    await t.page.evaluate(() => { window.restoreCheckoutStorage(); delete window.restoreCheckoutStorage })
+    await dialog.getByRole('button', { name: 'Save Only' }).click()
     await t.page.getByRole('heading', { name: 'Cash receipt #601' }).waitFor()
     assert.equal(salePosts, 1)
     await t.check()
