@@ -303,44 +303,71 @@ function MaintenancePreview() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   useEffect(() => {
     let active = true
+    setLoading(true); setLoadFailed(false); setError(''); setNotice('')
     api<MaintenanceRow[]>('/platform/maintenance').then(data => {
       if (active) setRows(data)
     }).catch(cause => {
-      if (active && !(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to read maintenance history.')
-    })
+      if (!active) return
+      setRows([]); setLoadFailed(true)
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Unable to load maintenance history.')
+    }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [reload])
 
   const validRange = starts !== '' && ends !== '' && Date.parse(starts) < Date.parse(ends) &&
     Date.parse(ends) - Date.parse(starts) <= 24 * 60 * 60 * 1000
   async function save() {
-    if (busy || !validRange) return
+    if (busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
+      message.trim().length < 10 || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
-      await post('/platform/maintenance', {
+      const request = {
         mode, title: title.trim(), message: message.trim(), reason: reason.trim(),
         startUtc: utc(starts), endUtc: utc(ends)
-      })
-      setNotice('Maintenance window scheduled and audited. The server will enforce it at the selected time.')
-      setReason(''); setReload(x => x + 1)
+      }
+      const saved = await post<MaintenanceRow>('/platform/maintenance', request)
+      acknowledged = true
+      const data = await api<MaintenanceRow[]>('/platform/maintenance')
+      const confirmed = data.find(x => x.id === saved.id)
+      setRows(data)
+      if (!confirmed || confirmed.isCancelled || confirmed.mode !== request.mode ||
+        confirmed.title !== request.title || confirmed.message !== request.message ||
+        Date.parse(confirmed.startUtc) !== Date.parse(request.startUtc) ||
+        Date.parse(confirmed.endUtc) !== Date.parse(request.endUtc))
+        throw new Error('Saved record could not be confirmed.')
+      setNotice('Maintenance window scheduled, verified and audited.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to schedule maintenance.')
+        setError(acknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to save.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
   async function cancel(id: number) {
-    if (busy || reason.trim().length < 10) return
+    if (busy || loading || loadFailed || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
       await post(`/platform/maintenance/${id}/cancel`, { reason: reason.trim() })
-      setNotice('Maintenance cancelled. The policy no longer blocks tenant operations.')
-      setReason(''); setReload(x => x + 1)
+      acknowledged = true
+      const data = await api<MaintenanceRow[]>('/platform/maintenance')
+      setRows(data)
+      if (!data.some(x => x.id === id && x.isCancelled))
+        throw new Error('Updated record could not be confirmed.')
+      setNotice('Maintenance cancellation verified.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to cancel maintenance.')
+        setError(acknowledged ? 'Update acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to update.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
 
@@ -382,19 +409,24 @@ function MaintenancePreview() {
         </div>
         <p className="release-input-hint">Windows must begin within 30 days and last no longer than 24 hours. UTC is calculated from the browser's local time.</p>
         <button type="button" className="btn btn-primary"
-          disabled={busy || !validRange || title.trim().length < 3 ||
+          disabled={busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
             message.trim().length < 10 || reason.trim().length < 10}
           onClick={() => void save()}>{busy ? 'Saving…' : 'Schedule maintenance'}</button>
       </section>
       <aside className="release-editor" aria-label="Maintenance window history">
         <div className="release-panel-heading"><h3>Maintenance History</h3><span>Latest 30</span></div>
-        {rows.length === 0 ? <p>No maintenance windows scheduled.</p> : rows.map(row =>
+        <button type="button" className="btn btn-outline-secondary btn-sm mb-2"
+          disabled={busy || loading} onClick={() => setReload(n => n + 1)}
+          aria-label="Refresh maintenance history"><RefreshCw size={16} /> Refresh</button>
+        {loading ? <p role="status">Loading history…</p> :
+          loadFailed ? <p>History verification required. Refresh before making changes.</p> :
+          rows.length === 0 ? <p>No maintenance windows scheduled.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong>
             <p>{row.mode} · {row.isCancelled ? 'Cancelled' : 'Scheduled / time-limited'}</p>
             <small>{new Date(row.startUtc).toLocaleString()} — {new Date(row.endUtc).toLocaleString()}</small>
             {!row.isCancelled && <button type="button" className="btn btn-outline-danger btn-sm mt-2"
-              disabled={busy || reason.trim().length < 10}
+              disabled={busy || loading || loadFailed || reason.trim().length < 10}
               onClick={() => void cancel(row.id)}>Cancel window</button>}
           </div>)}
       </aside>
@@ -414,43 +446,70 @@ function AnnouncementsPreview() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   useEffect(() => {
     let active = true
+    setLoading(true); setLoadFailed(false); setError(''); setNotice('')
     api<AnnouncementRow[]>('/platform/announcements').then(data => {
       if (active) setRows(data)
     }).catch(cause => {
-      if (active && !(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to load announcements.')
-    })
+      if (!active) return
+      setRows([]); setLoadFailed(true)
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Unable to load announcements history.')
+    }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [reload])
   const validRange = starts !== '' && ends !== '' && Date.parse(starts) < Date.parse(ends) &&
     Date.parse(ends) - Date.parse(starts) <= 24 * 60 * 60 * 1000
   async function publish() {
-    if (!validRange || busy) return
+    if (busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
+      message.trim().length < 10 || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
-      await post('/platform/announcements', {
+      const request = {
         level, title: title.trim(), message: message.trim(), reason: reason.trim(),
         startUtc: utc(starts), endUtc: utc(ends)
-      })
-      setNotice('Announcement published with its scheduled window. Visitor banners show only while active.')
-      setReason(''); setReload(x => x + 1)
+      }
+      const saved = await post<AnnouncementRow>('/platform/announcements', request)
+      acknowledged = true
+      const data = await api<AnnouncementRow[]>('/platform/announcements')
+      const confirmed = data.find(x => x.id === saved.id)
+      setRows(data)
+      if (!confirmed || confirmed.isArchived || confirmed.level !== request.level ||
+        confirmed.title !== request.title || confirmed.message !== request.message ||
+        Date.parse(confirmed.startUtc) !== Date.parse(request.startUtc) ||
+        Date.parse(confirmed.endUtc) !== Date.parse(request.endUtc))
+        throw new Error('Saved record could not be confirmed.')
+      setNotice('Announcement published, verified and audited.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to publish the announcement.')
+        setError(acknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to save.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
   async function archive(id: number) {
-    if (busy || reason.trim().length < 10) return
+    if (busy || loading || loadFailed || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
       await post(`/platform/announcements/${id}/archive`, { reason: reason.trim() })
-      setNotice('Announcement archived and removed from the live status feed.')
-      setReason(''); setReload(x => x + 1)
+      acknowledged = true
+      const data = await api<AnnouncementRow[]>('/platform/announcements')
+      setRows(data)
+      if (!data.some(x => x.id === id && x.isArchived))
+        throw new Error('Updated record could not be confirmed.')
+      setNotice('Announcement archival verified.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to archive announcement.')
+        setError(acknowledged ? 'Update acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to update.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
 
@@ -487,18 +546,23 @@ function AnnouncementsPreview() {
               value={reason} onChange={event => setReason(event.target.value)} /></div>
         </div>
         <button type="button" className="btn btn-primary mt-2"
-          disabled={busy || !validRange || title.trim().length < 3 ||
+          disabled={busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
             message.trim().length < 10 || reason.trim().length < 10}
           onClick={() => void publish()}>{busy ? 'Publishing…' : 'Publish announcement'}</button>
       </section>
       <aside className="release-editor" aria-label="Announcement history">
         <div className="release-panel-heading"><h3>Announcements</h3><span>Latest 30</span></div>
-        {rows.length === 0 ? <p>No published notices.</p> : rows.map(row =>
+        <button type="button" className="btn btn-outline-secondary btn-sm mb-2"
+          disabled={busy || loading} onClick={() => setReload(n => n + 1)}
+          aria-label="Refresh announcements history"><RefreshCw size={16} /> Refresh</button>
+        {loading ? <p role="status">Loading history…</p> :
+          loadFailed ? <p>History verification required. Refresh before making changes.</p> :
+          rows.length === 0 ? <p>No published notices.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong><p>{row.message}</p>
             <small>{row.level} · {row.isArchived ? 'Archived' : 'Scheduled / published'} · {new Date(row.startUtc).toLocaleString()}</small>
             {!row.isArchived && <button type="button" className="btn btn-outline-secondary btn-sm mt-2"
-              disabled={busy || reason.trim().length < 10}
+              disabled={busy || loading || loadFailed || reason.trim().length < 10}
               onClick={() => void archive(row.id)}>Archive</button>}
           </div>)}
       </aside>
