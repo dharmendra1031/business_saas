@@ -291,8 +291,30 @@ type AnnouncementRow = { id: number; level: string; title: string; message: stri
 
 function utc(value: string): string { return new Date(value).toISOString() }
 
+// Local display clock, only while the relevant Super Admin history is open.
+function useHistoryClock() {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const tick = () => setNow(Date.now())
+    const timer = window.setInterval(tick, 1000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+  return now
+}
+
+function windowStatus(row: { startUtc: string; endUtc: string }, now: number) {
+  const start = Date.parse(row.startUtc), end = Date.parse(row.endUtc)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 'Time unavailable'
+  return now >= end ? 'Expired' : now < start ? 'Scheduled' : 'Active'
+}
+
 function MaintenancePreview() {
   const [rows, setRows] = useState<MaintenanceRow[]>([])
+  const now = useHistoryClock()
   const [mode, setMode] = useState<'NoticeOnly' | 'ReadOnly' | 'Unavailable'>('NoticeOnly')
   const [title, setTitle] = useState('Scheduled platform update')
   const [message, setMessage] = useState('We are updating this service. Please check back shortly.')
@@ -423,7 +445,7 @@ function MaintenancePreview() {
           rows.length === 0 ? <p>No maintenance windows scheduled.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong>
-            <p>{row.mode} · {row.isCancelled ? 'Cancelled' : 'Scheduled / time-limited'}</p>
+            <p>{row.mode} · {row.isCancelled ? 'Cancelled' : windowStatus(row, now)}</p>
             <small>{new Date(row.startUtc).toLocaleString()} — {new Date(row.endUtc).toLocaleString()}</small>
             {!row.isCancelled && <button type="button" className="btn btn-outline-danger btn-sm mt-2"
               disabled={busy || loading || loadFailed || reason.trim().length < 10}
@@ -436,6 +458,7 @@ function MaintenancePreview() {
 
 function AnnouncementsPreview() {
   const [rows, setRows] = useState<AnnouncementRow[]>([])
+  const now = useHistoryClock()
   const [level, setLevel] = useState<NoticeLevel>('Information')
   const [title, setTitle] = useState('Platform update')
   const [message, setMessage] = useState('We have an update to share.')
@@ -560,7 +583,7 @@ function AnnouncementsPreview() {
           rows.length === 0 ? <p>No published notices.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong><p>{row.message}</p>
-            <small>{row.level} · {row.isArchived ? 'Archived' : 'Scheduled / published'} · {new Date(row.startUtc).toLocaleString()}</small>
+            <small>{row.level} · {row.isArchived ? 'Archived' : windowStatus(row, now)} · {new Date(row.startUtc).toLocaleString()} — {new Date(row.endUtc).toLocaleString()}</small>
             {!row.isArchived && <button type="button" className="btn btn-outline-secondary btn-sm mt-2"
               disabled={busy || loading || loadFailed || reason.trim().length < 10}
               onClick={() => void archive(row.id)}>Archive</button>}
