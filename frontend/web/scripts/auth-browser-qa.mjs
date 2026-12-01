@@ -1745,6 +1745,143 @@ try {
   }
 
   {
+    const t = await scenario('super-admin-simple-subscription-payment', { role: 'Platform' })
+    const business = { id: 42, name: 'Collection Retail', ownerEmail: 'owner@example.test',
+      typeName: 'Retail', countryCode: 'IN', currencyCode: 'INR', timeZoneId: 'Asia/Kolkata',
+      locationCount: 1, primaryLocationName: 'Main Shop', planCode: 'STARTER',
+      subscriptionStatus: 'Trial', accessStatus: 'Trial', trialEndsAtUtc: null }
+    const records = [], writes = [], prepared = new Map()
+    let cashAttempts = 0, receipts = 0, hiddenReads = 0
+    await t.page.route('**/api/platform/business-type-controls', route =>
+      response(route, 200, [{ id: 1, code: 'RETAIL', name: 'Retail' }]))
+    await t.page.route('**/api/platform/businesses?*', route =>
+      response(route, 200, { items: [business], total: 1, page: 1, pageSize: 20 }))
+    await t.page.route('**/api/platform/businesses/42', route => response(route, 200, business))
+    await t.page.route('**/api/platform/plans', route =>
+      response(route, 200, { items: [], unknownPlanAssignments: 0 }))
+    await t.page.route('**/api/platform/billing/businesses/42/preview?*', route => {
+      const query = new URL(route.request().url()).searchParams
+      const start = query.get('periodStartDate')
+      assert.equal(query.get('cycle'), 'Monthly')
+      const end = new Date(start + 'T00:00:00Z')
+      end.setUTCMonth(end.getUTCMonth() + 1)
+      return response(route, 200, {
+        businessId: 42, businessName: business.name, planCode: 'STARTER',
+        publishedPlanVersionId: 5, version: 2, billingCycle: 'Monthly',
+        periodStartDate: start, periodEndDate: end.toISOString().slice(0, 10),
+        currencyCode: 'INR', amount: 1099
+      })
+    })
+    await t.page.route('**/api/platform/billing/drafts?*', route =>
+      response(route, 200, { items: records.slice().reverse(), total: records.length, page: 1, pageSize: 20 }))
+    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
+      hiddenReads++
+      return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+    })
+    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
+      hiddenReads++
+      return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20, unresolvedOrders: [] })
+    })
+    await t.page.route('**/api/platform/billing/drafts', route => {
+      const input = route.request().postDataJSON()
+      assert.equal(input.businessId, 42)
+      assert.equal(input.expectedPlanVersionId, 5)
+      assert.ok(input.requestKey)
+      writes.push(['draft', input.requestKey])
+      const existing = records.find(row => row.requestKey === input.requestKey)
+      if (existing) return response(route, 200, { id: existing.id, alreadyExists: true })
+      const id = records.length + 10
+      const end = new Date(input.periodStartDate + 'T00:00:00Z')
+      end.setUTCMonth(end.getUTCMonth() + 1)
+      records.push({ ...input, id, businessName: business.name, planCode: 'STARTER',
+        publishedPlanVersionId: 5, periodEndDate: end.toISOString().slice(0, 10),
+        amount: 1099, currencyCode: 'INR', createdAtUtc: new Date().toISOString(),
+        status: 'Draft', paymentRequestId: null, paymentStatus: null })
+      return response(route, 201, { id, alreadyExists: false })
+    })
+    await t.page.route('**/api/platform/billing/drafts/*/payment-requests', route => {
+      const draftId = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      const input = route.request().postDataJSON()
+      const row = records.find(item => item.id === draftId)
+      assert.equal(input.requestKey, row.requestKey)
+      writes.push(['prepare', input.requestKey])
+      const existing = prepared.get(draftId)
+      if (existing) return response(route, 200, { id: existing, status: row.paymentStatus, alreadyExists: true })
+      const id = draftId + 100
+      prepared.set(draftId, id)
+      row.paymentRequestId = id
+      row.paymentStatus = 'AwaitingGateway'
+      return response(route, 201, { id, status: row.paymentStatus, alreadyExists: false })
+    })
+    await t.page.route('**/api/platform/billing/payment-requests/*/record-cash', route => {
+      const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      const input = route.request().postDataJSON()
+      const row = records.find(item => item.paymentRequestId === id)
+      assert.ok(row)
+      assert.equal(input.amount, 1099)
+      assert.equal(input.receiptReference, 'CASH-QA-001')
+      cashAttempts++
+      writes.push(['cash', row.requestKey])
+      if (row.paymentStatus === 'CashCaptured')
+        return response(route, 200, { id: 501, status: 'CashCaptured', alreadyExists: true })
+      row.paymentStatus = 'CashCaptured'
+      receipts++
+      // Simulate a committed receipt whose response was lost.
+      return response(route, 503, { message: 'Temporary receipt response outage.' })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Businesses', exact: true }).click()
+    await t.page.getByRole('button', { name: 'View details for Collection Retail' }).click()
+    await t.page.getByRole('button', { name: 'Prepare subscription payment' }).click()
+    await t.page.getByRole('heading', { name: 'Subscription Payment', exact: true }).waitFor()
+    async function review(start, mode) {
+      await t.page.locator('#billing-period').fill(start)
+      await t.page.getByRole('button', { name: 'Continue', exact: true }).click()
+      const dialog = t.page.getByRole('dialog', { name: 'Subscription Payment — Collection Retail' })
+      await dialog.waitFor()
+      await dialog.getByLabel('Payment method').selectOption(mode)
+      assert.equal(writes.length, mode === 'cash' ? 0 : mode === 'online' ? 6 : 8)
+      await dialog.getByLabel('Reason', { exact: true }).fill('Verify simplified subscription collection')
+      return dialog
+    }
+    const cash = await review('2026-12-01', 'cash')
+    const confirm = cash.getByRole('button', { name: 'Confirm Cash Received' })
+    assert.ok(await confirm.isDisabled())
+    await cash.getByLabel('Cash receipt reference').fill('CASH-QA-001')
+    await confirm.click()
+    await cash.getByRole('alert').getByText(/Temporary receipt response outage/).waitFor()
+    assert.ok(await cash.getByLabel('Payment method').isDisabled())
+    await confirm.click()
+    await cash.waitFor({ state: 'hidden' })
+    await t.page.getByText('Cash receipt #501 recorded. Cash received — recorded.', { exact: true }).waitFor()
+    assert.equal(records.length, 1)
+    assert.equal(prepared.size, 1)
+    assert.equal(receipts, 1)
+    assert.equal(cashAttempts, 2)
+    assert.equal(new Set(writes.map(entry => entry[1])).size, 1)
+    const online = await review('2027-01-01', 'online')
+    await online.getByRole('button', { name: 'Prepare Online Payment' }).click()
+    await online.waitFor({ state: 'hidden' })
+    await t.page.getByText(/Payment request #111 — Awaiting checkout/).waitFor()
+    assert.equal(records.length, 2)
+    assert.equal(prepared.size, 2)
+    assert.equal(cashAttempts, 2)
+    const draft = await review('2027-02-01', 'draft')
+    await draft.getByRole('button', { name: 'Confirm Draft' }).click()
+    await draft.waitFor({ state: 'hidden' })
+    await t.page.getByText('Billing draft #12 saved. No payment or invoice posted.', { exact: true }).waitFor()
+    assert.equal(records.length, 3)
+    assert.equal(prepared.size, 2)
+    assert.equal(receipts, 1)
+    assert.equal(hiddenReads, 0)
+    assert.deepEqual(writes.map(entry => entry[0]),
+      ['draft', 'prepare', 'cash', 'draft', 'prepare', 'cash', 'draft', 'prepare', 'draft'])
+    await t.check()
+    await t.context.close()
+    console.log('PASS simplified cash retry, online preparation and draft-only subscription browser workflows')
+  }
+
+  {
     const t = await scenario('super-admin-edit-all-five-plans', { role: 'Platform' })
     const plans = ['Starter', 'Growth', 'Professional', 'Business', 'Enterprise'].map(name => ({
       code: name.toUpperCase(), name, isPublic: name !== 'Enterprise', assignedBusinesses: 0,
