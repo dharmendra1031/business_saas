@@ -392,8 +392,9 @@ try {
     }))
     assert.equal(ownerText.heading, 'rgb(0, 0, 0)', 'Light workspace headings are near-black')
     assert.equal(ownerText.nav, 'rgb(255, 255, 255)', 'Dark navigation text is pure white')
-    const dashboardTop = await t.page.locator('.business-dashboard-summary').boundingBox()
-    assert.ok(dashboardTop && dashboardTop.y < 200, 'Dashboard summary must begin near the top')
+    assert.equal(await t.page.locator('.business-dashboard-summary').count(), 0, 'Active owner must not show redundant subscription summary')
+    const dashboardTop = await t.page.getByRole('region', { name: 'Complete store setup' }).boundingBox()
+    assert.ok(dashboardTop && dashboardTop.y < 200, 'Store setup must begin near the top')
     assert.equal(await t.page.locator('.business-action-card').count(), 0, 'No duplicated navigation cards')
     await t.page.getByRole('heading', { name: 'Complete store setup' }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0, 'New businesses must not show empty KPI tiles')
@@ -415,8 +416,9 @@ try {
     await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     const width = await t.page.evaluate(() => document.documentElement.scrollWidth)
     assert.ok(width <= 361, 'Business dashboard must not overflow 360px mobile')
-    const summary = await t.page.locator('.business-dashboard-summary').boundingBox()
-    assert.ok(summary && summary.y < 210, 'Mobile summary must be visible without a large hero')
+    assert.equal(await t.page.locator('.business-dashboard-summary').count(), 0, 'Active owner must not show redundant subscription summary')
+    const setupPanel = await t.page.getByRole('region', { name: 'Complete store setup' }).boundingBox()
+    assert.ok(setupPanel && setupPanel.y < 210, 'Mobile setup must be visible without a large hero')
     assert.equal(await t.page.locator('.business-action-card').count(), 0, 'No duplicate menu cards')
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0, 'Mobile new-store view must not show KPI tiles')
     await t.screenshot('BUS-01-owner-dashboard-mobile-360')
@@ -428,7 +430,7 @@ try {
   {
     const t = await scenario('owner-operational', { role: 'Owner', hasProducts: true, pendingApprovals: 3 })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0,
       'Approvals should appear only as an action, not as a duplicate KPI')
     await t.page.getByRole('button', { name: /Review 3 draft purchase orders/ }).waitFor()
@@ -770,7 +772,7 @@ try {
       }))
 
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
     await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
@@ -950,7 +952,7 @@ try {
       role: 'Owner', hasProducts: true, cashSalesFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.business-kpi-card').first().waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 2,
       'Only verified cash metrics should occupy KPI cards')
@@ -1054,7 +1056,7 @@ try {
       role: 'Owner', hasProducts: true, cashSalesFixture: true, ownerPos: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     let total = 370.50
     let status = 200
     let calls = 0
@@ -1080,7 +1082,7 @@ try {
     status = 503
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Dashboard' }).first().click()
     await t.page.getByText('Dashboard refresh failed.', { exact: false }).waitFor()
-    assert.equal(await t.page.getByRole('heading', { name: 'Business Overview' }).count(), 1)
+    assert.equal(await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).count(), 1)
     assert.ok((await t.page.locator('.business-kpi-card').first().innerText()).includes('410.75'))
 
     status = 404
@@ -2168,7 +2170,7 @@ try {
       role: 'Owner', hasProducts: true, stockAlertsFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
     await t.page.getByText('Blue Shirt', { exact: true }).waitFor()
     assert.equal(await t.page.getByLabel('Stock adjustments', { exact: true }).count(), 0)
@@ -2195,7 +2197,7 @@ try {
       width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByText('2 stock alerts · 1 out of stock', { exact: true }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').filter({ hasText: 'Stock Alerts' }).count(), 0)
     assert.equal(await t.page.locator('.business-stock-alerts li').count(), 2)
@@ -2849,7 +2851,7 @@ try {
       role: 'Owner', hasProducts: true, productsFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).first().click()
     await t.page.getByRole('heading', { name: 'Products', exact: true, level: 2 }).waitFor()
     await t.page.getByRole('button', { name: 'Edit' }).first().click()
@@ -2867,7 +2869,7 @@ try {
       role: 'Owner', hasProducts: true, pendingApprovals: 1, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= 361,
       'Operational overview should fit 360px mobile')
     await t.screenshot('BUS-01-owner-operational-mobile-360')
@@ -2881,7 +2883,7 @@ try {
       role: 'Owner', hasProducts: true, cashSalesFixture: true, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByText('Cash receipt #41').waitFor()
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= 361,
       'Connected cash reporting must not cause horizontal mobile overflow')
@@ -2969,7 +2971,7 @@ try {
       return response(route, 204)
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Cash Register' }).count(), 0,
       'Unreleased cash register must not appear in the owner workspace')
     assert.ok(await t.page.locator('.app-sidebar .nav-entry').count() <= 10)
@@ -3390,7 +3392,7 @@ try {
       role: 'Owner', hasProducts: true, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByRole('button', { name: 'Open navigation' }).click()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).first().click()
     await t.page.getByRole('heading', { name: 'Products', exact: true, level: 2 }).waitFor()
@@ -4044,7 +4046,7 @@ try {
     hasInitializedStock = true
     if (width === 360) await setup.page.getByRole('button', { name: 'Open navigation' }).click()
     await setup.page.locator('.app-sidebar').getByRole('button', { name: 'Dashboard', exact: true }).click()
-    await setup.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await setup.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await checklist.waitFor({ state: 'hidden' })
     await setup.check()
     await setup.context.close()
