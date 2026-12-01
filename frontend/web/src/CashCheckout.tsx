@@ -99,9 +99,16 @@ function matchesCashReceipt(receipt: Receipt, request: SaleRequest, businessId: 
     Array.isArray(receipt.lines) && receipt.lines.length === request.lines.length
 }
 
-function matchesCreditReceipt(receipt: Receipt, request: SaleRequest): boolean {
-  return receipt.paymentMethod === 'Credit' && receipt.requestKey === request.requestKey &&
-    receipt.customerId === request.customerId && receipt.creditDueDate === request.dueDate
+function matchesCreditReceipt(receipt: Receipt, request: SaleRequest, businessId: number, currencyCode: string): boolean {
+  const expectedTotal = request.lines.reduce((sum, line) => sum + lineAmountCents(line), 0) -
+    moneyCents(request.discountAmount ?? 0)
+  return !!receipt && Number.isSafeInteger(receipt.id) && receipt.id > 0 &&
+    receipt.paymentMethod === 'Credit' && receipt.businessId === businessId &&
+    receipt.locationId === request.locationId && receipt.requestKey === request.requestKey &&
+    receipt.currencyCode === currencyCode && receipt.customerId === request.customerId &&
+    receipt.creditDueDate === request.dueDate && Number.isSafeInteger(expectedTotal) && expectedTotal >= 0 &&
+    moneyCents(receipt.total) === expectedTotal && moneyCents(receipt.tendered) === 0 &&
+    Array.isArray(receipt.lines) && receipt.lines.length === request.lines.length
 }
 
 function restore(key: string): SaleRequest | null {
@@ -332,7 +339,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     const query = new URLSearchParams({ locationId: String(pending.locationId), requestKey: pending.requestKey })
     api<Receipt>((pending.dueDate ? creditBase : base) + '/receipt?' + query, { signal: controller.signal })
       .then(result => {
-        if (pending.dueDate ? !matchesCreditReceipt(result, pending) : !matchesCashReceipt(result, pending, business.id, business.currencyCode))
+        if (pending.dueDate ? !matchesCreditReceipt(result, pending, business.id, business.currencyCode) : !matchesCashReceipt(result, pending, business.id, business.currencyCode))
           throw new Error('Saved sale response could not be verified.')
         if (!controller.signal.aborted) { setReceipt(result); setError('') }
       })
@@ -583,7 +590,14 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       setError('A receipt supports up to 100 products.')
       return
     }
+    if (existing && (existing.expectedUnitPrice !== item.salePrice ||
+      (existing.expectedBaseUnitCode != null && existing.expectedBaseUnitCode !== item.unitCode))) {
+      setReviewProductIds(ids => [...new Set([...ids, item.id])])
+      setError('Product or price changed. Remove the affected item and select it again.')
+      return
+    }
     const line = { productId: item.id, name: item.name, quantity: nextQty,
+      editedUnitPrice: existing?.editedUnitPrice,
       expectedUnitPrice: item.salePrice, unitCode: item.unitCode, available: item.available,
       baseUnitCode: item.unitCode, expectedBaseUnitCode: item.unitCode,
       basePrice: item.salePrice, conversions: item.conversions }
@@ -756,7 +770,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     try {
       setPending(request)
       posted = await post<Receipt>(isCredit ? creditBase : base, request)
-      if (isCredit ? !matchesCreditReceipt(posted, request) : !matchesCashReceipt(posted, request, business.id, business.currencyCode))
+      if (isCredit ? !matchesCreditReceipt(posted, request, business.id, business.currencyCode) : !matchesCashReceipt(posted, request, business.id, business.currencyCode))
         throw new UncertainWriteError('Sale confirmation could not be verified. Check the saved request; do not collect payment again.')
     } catch (cause) {
       closePrintTab()

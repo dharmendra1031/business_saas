@@ -1621,6 +1621,34 @@ try {
   }
 
   {
+    const t = await scenario('pos-rescan-edited-price', { role: 'Cashier', hasProducts: true })
+    const item = { id: 451, name: 'Rescan Item', sku: 'RESCAN-451', barcode: '451003', salePrice: 100, available: 10, unitCode: 'PCS' }
+    await t.page.route('**/api/businesses/1/cash-sales/products?*', route => response(route, 200, [item]))
+    await t.page.route('**/api/businesses/1/cash-sales/pricing?*', route => response(route, 200, {
+      pricingRevision: 1, allowProductPriceEditing: true, enableDiscount: false, requiresQuote: false
+    }))
+    await t.login()
+    await t.page.getByRole('button', { name: /Add Rescan Item/ }).click()
+    const price = t.page.getByLabel('Selling price · Rescan Item', { exact: true })
+    await price.fill('90')
+    const search = t.page.locator('#pos-product-search')
+    await search.fill('451003')
+    await search.press('Enter')
+    await t.page.waitForFunction(() => document.querySelector('input[aria-label="Quantity of Rescan Item"]')?.value === '2')
+    assert.equal(await price.inputValue(), '90')
+    assert.match(await t.page.locator('.pos-total-row').innerText(), /₹180\.00/)
+    item.salePrice = 110
+    await search.fill('451003')
+    await search.press('Enter')
+    await t.page.getByRole('alert').getByText('Product or price changed. Remove the affected item and select it again.').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'Pay / Checkout', exact: true }).isDisabled(), true)
+    assert.equal(await t.page.getByLabel('Quantity of Rescan Item', { exact: true }).inputValue(), '2')
+    await t.check()
+    await t.context.close()
+    console.log('PASS POS rescan preserves edited price and blocks changed catalog price')
+  }
+
+  {
     const t = await scenario('pos-pricing-outage-recovery', { role: 'Cashier', hasProducts: true })
     // Keep the outage active through StrictMode mount/replayed GETs until explicit recovery.
     let settingsUnavailable = true
@@ -2484,6 +2512,7 @@ try {
   {
     const t = await scenario('owner-pos-credit-recovery', { role: 'Owner', hasProducts: true, ownerPos: true })
     let savedCredit = null
+    let invalidCreditReceipt = true
     let posts = 0
     await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
       ...dashboard('Owner', true, 0, 1, 1, false, false, true), creditPaymentEnabled: true
@@ -2501,7 +2530,7 @@ try {
       assert.equal(req.tendered, 0)
       assert.equal(req.dueDate, '2026-12-02')
       assert.equal(req.lines[0].productId, 71)
-      savedCredit = { id: 81, requestKey: req.requestKey, customerId: 61, customerName: 'Credit Customer',
+      savedCredit = { id: 81, businessId: 1, locationId: 1, requestKey: req.requestKey, customerId: 61, customerName: 'Credit Customer',
         creditDueDate: req.dueDate, paymentMethod: 'Credit', total: 100, outstanding: 100, tendered: 0,
         currencyCode: 'INR', postedAtUtc: '2026-11-25T04:00:00Z', printAvailable: true,
         lines: [{ id: 82, productName: 'Credit Item', quantity: 1, unitPrice: 100, lineTotal: 100, unitCode: 'PCS' }] }
@@ -2509,7 +2538,7 @@ try {
     })
     await t.page.route('**/api/businesses/1/credit-sales/receipt?*', route => {
       const key = new URL(route.request().url()).searchParams.get('requestKey')
-      return savedCredit?.requestKey === key ? response(route, 200, savedCredit) : response(route, 404, {})
+      return savedCredit?.requestKey === key ? response(route, 200, invalidCreditReceipt ? { ...savedCredit, total: 101 } : savedCredit) : response(route, 404, {})
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
@@ -2551,6 +2580,12 @@ try {
     await t.page.getByLabel('Due date', { exact: true }).fill('2026-12-02')
     await t.page.getByLabel('Confirm unpaid credit sale').check()
     await t.page.getByRole('button', { name: 'Record credit sale' }).click()
+    const recovery = t.page.getByRole('region', { name: 'Pending sale recovery' })
+    await recovery.getByText('Receipt status could not be verified. Do not create another sale.', { exact: true }).waitFor()
+    assert.equal(await t.page.getByRole('heading', { name: 'Credit invoice #81' }).count(), 0)
+    assert.equal(posts, 1)
+    invalidCreditReceipt = false
+    await recovery.getByRole('button', { name: 'Check status again' }).click()
     await t.page.getByRole('heading', { name: 'Credit invoice #81' }).waitFor()
     assert.equal(posts, 1)
     assert.equal(await t.page.getByRole('link', { name: 'Print receipt', exact: true }).count(), 0)
