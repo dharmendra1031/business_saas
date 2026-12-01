@@ -65,14 +65,9 @@ public sealed class BusinessFlowTests
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var unsupportedType = new BusinessType
-            {
-                Code = "SALON",
-                Name = "Salon / Barber",
-                IsSupported = false
-            };
-            db.BusinessTypes.Add(unsupportedType);
-            await db.SaveChangesAsync();
+            var unsupportedType = await db.BusinessTypes.SingleAsync(x => x.Code == "SALON");
+            Assert.False(unsupportedType.IsSupported);
+            Assert.Equal("Coming Soon", unsupportedType.ReleaseState);
             unsupportedTypeId = unsupportedType.Id;
         }
 
@@ -2183,7 +2178,20 @@ public sealed class BusinessFlowTests
                 state = "Paused", expectedRevision = 0, reason = "Unauthorized test"
             })).StatusCode);
         var controls = await admin.GetFromJsonAsync<JsonElement>(controlsPath);
+        Assert.Equal(15, controls.GetArrayLength());
+        Assert.Equal(15, controls.EnumerateArray().Select(x => x.GetProperty("code").GetString()).Distinct().Count());
+        Assert.Equal("RETAIL", controls[0].GetProperty("code").GetString());
         Assert.True(controls[0].GetProperty("canProvision").GetBoolean());
+        foreach (var futureType in controls.EnumerateArray().Where(x => x.GetProperty("code").GetString() != "RETAIL"))
+        {
+            Assert.False(futureType.GetProperty("isSupported").GetBoolean());
+            Assert.False(futureType.GetProperty("canProvision").GetBoolean());
+            Assert.Equal("Coming Soon", futureType.GetProperty("releaseState").GetString());
+            Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+                controlsPath + "/" + futureType.GetProperty("code").GetString() + "/release", new {
+                    state = "Available", expectedRevision = 0, reason = "Unsupported activation regression"
+                })).StatusCode);
+        }
         var pause = await Post(admin, controlsPath + "/RETAIL/release", new {
             state = "Paused", expectedRevision = 0, reason = "Scheduled pause for setup tests"
         });

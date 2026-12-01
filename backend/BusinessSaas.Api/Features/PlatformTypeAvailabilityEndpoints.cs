@@ -16,7 +16,7 @@ public static class PlatformTypeAvailabilityEndpoints
         group.MapGet("", async (ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>
         {
             if (!PlatformOwner.IsOwner(user, configuration)) return Results.Forbid();
-            var types = await db.BusinessTypes.AsNoTracking().OrderBy(x => x.Name)
+            var types = await db.BusinessTypes.AsNoTracking().OrderBy(x => x.Id)
                 .Select(x => new { x.Id, x.Code, x.Name, x.IsSupported,
                     x.ReleaseState, x.ReleaseRevision }).ToListAsync();
             return Results.Ok(types.Select(x => new {

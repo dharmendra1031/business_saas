@@ -127,7 +127,9 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 "'IX_RetailCashReturns_BusinessId_PostedAtUtc_Id')").ToListAsync();
             Assert.Equal(3, indexes.Count);
             Assert.True(await db.Database.CanConnectAsync());
-            Assert.True(await db.BusinessTypes.AnyAsync(x => x.Code == "RETAIL" && x.IsSupported));
+            Assert.True(await db.BusinessTypes.AnyAsync(x => x.Id == 1 && x.Code == "RETAIL" && x.IsSupported));
+            Assert.Equal(15, await db.BusinessTypes.CountAsync());
+            Assert.Equal(14, await db.BusinessTypes.CountAsync(x => !x.IsSupported && x.ReleaseState == "Coming Soon"));
         }
 
         // Simulate a newer schema history in the disposable CI database only.

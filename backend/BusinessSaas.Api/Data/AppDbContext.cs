@@ -627,7 +627,21 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 Code = "RETAIL",
                 Name = "General Retail Shop",
                 IsSupported = true
-            });
+            },
+            new BusinessType { Id = 2, Code = "RESTAURANT", Name = "Food & Restaurant", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 3, Code = "SALON", Name = "Salon & Spa", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 4, Code = "WHOLESALE", Name = "Wholesale & Distribution", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 5, Code = "MANUFACTURING", Name = "Manufacturing", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 6, Code = "REPAIR", Name = "Service & Repair", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 7, Code = "HEALTHCARE", Name = "Healthcare", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 8, Code = "CONSTRUCTION", Name = "Construction", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 9, Code = "HOSPITALITY", Name = "Hotel & Hospitality", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 10, Code = "EDUCATION", Name = "Education", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 11, Code = "RENTAL", Name = "Rental Business", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 12, Code = "FITNESS", Name = "Fitness & Wellness", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 13, Code = "PROFESSIONAL_SERVICES", Name = "Professional Services", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 14, Code = "LAUNDRY", Name = "Laundry & Dry Cleaning", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 15, Code = "TAILORING", Name = "Tailoring & Boutique", IsSupported = false, ReleaseState = "Coming Soon" });
         });
 
         builder.Entity<Business>(entity =>

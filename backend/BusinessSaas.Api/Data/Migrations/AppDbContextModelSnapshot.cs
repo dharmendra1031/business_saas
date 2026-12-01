@@ -638,6 +638,132 @@ namespace BusinessSaas.Api.Data.Migrations
                             Name = "General Retail Shop",
                             ReleaseState = "Available",
                             ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 2L,
+                            Code = "RESTAURANT",
+                            IsSupported = false,
+                            Name = "Food & Restaurant",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 3L,
+                            Code = "SALON",
+                            IsSupported = false,
+                            Name = "Salon & Spa",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 4L,
+                            Code = "WHOLESALE",
+                            IsSupported = false,
+                            Name = "Wholesale & Distribution",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 5L,
+                            Code = "MANUFACTURING",
+                            IsSupported = false,
+                            Name = "Manufacturing",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 6L,
+                            Code = "REPAIR",
+                            IsSupported = false,
+                            Name = "Service & Repair",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 7L,
+                            Code = "HEALTHCARE",
+                            IsSupported = false,
+                            Name = "Healthcare",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 8L,
+                            Code = "CONSTRUCTION",
+                            IsSupported = false,
+                            Name = "Construction",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 9L,
+                            Code = "HOSPITALITY",
+                            IsSupported = false,
+                            Name = "Hotel & Hospitality",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 10L,
+                            Code = "EDUCATION",
+                            IsSupported = false,
+                            Name = "Education",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 11L,
+                            Code = "RENTAL",
+                            IsSupported = false,
+                            Name = "Rental Business",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 12L,
+                            Code = "FITNESS",
+                            IsSupported = false,
+                            Name = "Fitness & Wellness",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 13L,
+                            Code = "PROFESSIONAL_SERVICES",
+                            IsSupported = false,
+                            Name = "Professional Services",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 14L,
+                            Code = "LAUNDRY",
+                            IsSupported = false,
+                            Name = "Laundry & Dry Cleaning",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 15L,
+                            Code = "TAILORING",
+                            IsSupported = false,
+                            Name = "Tailoring & Boutique",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
                         });
                 });
 
