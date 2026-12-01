@@ -22,15 +22,33 @@ public static class PlatformStatusEndpoints
                 .Where(x => !x.IsArchived && x.StartUtc <= now && x.EndUtc > now)
                 .OrderByDescending(x => x.Id).Take(5)
                 .Select(x => new { x.Id, x.Level, x.Title, x.Message, x.EndUtc }).ToListAsync();
-            return Results.Ok(new { serverTimeUtc = now, maintenance, announcements });
+            // SQL Server datetime2 does not retain DateTime.Kind. Normalize only
+            // the materialized response, without changing stored values or queries.
+            return Results.Ok(new {
+                serverTimeUtc = now,
+                maintenance = maintenance is null ? null : new {
+                    maintenance.Id, maintenance.Mode, maintenance.Title, maintenance.Message,
+                    EndUtc = AsUtc(maintenance.EndUtc)
+                },
+                announcements = announcements.Select(x => new {
+                    x.Id, x.Level, x.Title, x.Message, EndUtc = AsUtc(x.EndUtc)
+                })
+            });
         });
 
         var group = app.MapGroup("/api/platform").RequireAuthorization();
         group.MapGet("/maintenance", async (ClaimsPrincipal actor, IConfiguration config, AppDbContext db) =>
         {
             if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
-            return Results.Ok(await db.PlatformMaintenanceWindows.AsNoTracking()
-                .OrderByDescending(x => x.Id).Take(30).ToListAsync());
+            var rows = await db.PlatformMaintenanceWindows.AsNoTracking()
+                .OrderByDescending(x => x.Id).Take(30).ToListAsync();
+            foreach (var row in rows)
+            {
+                row.StartUtc = AsUtc(row.StartUtc);
+                row.EndUtc = AsUtc(row.EndUtc);
+                row.CreatedAtUtc = AsUtc(row.CreatedAtUtc);
+            }
+            return Results.Ok(rows);
         });
         group.MapPost("/maintenance", async (ScheduleWindow input, ClaimsPrincipal actor,
             IConfiguration config, AppDbContext db) =>
@@ -86,8 +104,15 @@ public static class PlatformStatusEndpoints
         group.MapGet("/announcements", async (ClaimsPrincipal actor, IConfiguration config, AppDbContext db) =>
         {
             if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
-            return Results.Ok(await db.PlatformAnnouncements.AsNoTracking()
-                .OrderByDescending(x => x.Id).Take(30).ToListAsync());
+            var rows = await db.PlatformAnnouncements.AsNoTracking()
+                .OrderByDescending(x => x.Id).Take(30).ToListAsync();
+            foreach (var row in rows)
+            {
+                row.StartUtc = AsUtc(row.StartUtc);
+                row.EndUtc = AsUtc(row.EndUtc);
+                row.CreatedAtUtc = AsUtc(row.CreatedAtUtc);
+            }
+            return Results.Ok(rows);
         });
         group.MapPost("/announcements", async (PublishNotice input, ClaimsPrincipal actor,
             IConfiguration config, AppDbContext db) =>
@@ -144,6 +169,8 @@ public static class PlatformStatusEndpoints
                 x.Mode != "NoticeOnly")
             .OrderByDescending(x => x.Mode == "Unavailable").FirstOrDefaultAsync();
     }
+
+    private static DateTime AsUtc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     private static bool ValidText(string? input, int min, int max) =>
         input?.Trim() is { } value && value.Length >= min && value.Length <= max &&

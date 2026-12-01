@@ -2454,6 +2454,13 @@ public sealed class BusinessFlowTests
         Assert.Single(publicStatus.GetProperty("announcements").EnumerateArray());
         Assert.Equal("Scheduled update", publicStatus.GetProperty("announcements")[0]
             .GetProperty("title").GetString());
+        Assert.Equal(DateTimeKind.Utc, publicStatus.GetProperty("serverTimeUtc").GetDateTime().Kind);
+        Assert.Equal(DateTimeKind.Utc, publicStatus.GetProperty("announcements")[0]
+            .GetProperty("endUtc").GetDateTime().Kind);
+        var noticeHistory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/announcements");
+        var noticeRow = noticeHistory.EnumerateArray().Single(x => x.GetProperty("id").GetInt64() == noticeId);
+        foreach (var field in new[] { "startUtc", "endUtc", "createdAtUtc" })
+            Assert.Equal(DateTimeKind.Utc, noticeRow.GetProperty(field).GetDateTime().Kind);
         Assert.Equal(HttpStatusCode.OK, (await Post(admin,
             $"/api/platform/announcements/{noticeId}/archive",
             new { reason = "Confirmed public notice lifecycle works" })).StatusCode);
@@ -2469,6 +2476,16 @@ public sealed class BusinessFlowTests
             startUtc = start, endUtc = end
         });
         Assert.Equal(HttpStatusCode.Created, maintenance.StatusCode);
+        var maintenanceFeed = await outsider.GetFromJsonAsync<JsonElement>("/api/public/platform-availability");
+        var feedEnd = maintenanceFeed.GetProperty("maintenance").GetProperty("endUtc").GetDateTime();
+        Assert.Equal(DateTimeKind.Utc, feedEnd.Kind);
+        Assert.Equal(end, feedEnd);
+        var maintenanceHistory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/maintenance");
+        var savedMaintenance = maintenanceHistory.EnumerateArray().First();
+        foreach (var field in new[] { "startUtc", "endUtc", "createdAtUtc" })
+            Assert.Equal(DateTimeKind.Utc, savedMaintenance.GetProperty(field).GetDateTime().Kind);
+        Assert.Equal(start, savedMaintenance.GetProperty("startUtc").GetDateTime());
+        Assert.Equal(end, savedMaintenance.GetProperty("endUtc").GetDateTime());
         var blockedMaintenance = await admin.GetFromJsonAsync<JsonElement>(eligibilityPath);
         Assert.Empty(blockedMaintenance.GetProperty("types").EnumerateArray());
         Assert.Equal("PLATFORM_MAINTENANCE",
