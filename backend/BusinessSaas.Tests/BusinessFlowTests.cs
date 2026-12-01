@@ -2110,6 +2110,7 @@ public sealed class BusinessFlowTests
     {
         using var database = new SqliteConnection("Data Source=:memory:");
         await database.OpenAsync();
+        var modulePolicyReads = 0;
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
@@ -2117,7 +2118,12 @@ public sealed class BusinessFlowTests
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
                 services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
-                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database)
+                    .LogTo(message =>
+                    {
+                        if (message.Contains("FROM \"PlatformModulePolicies\"", StringComparison.Ordinal))
+                            Interlocked.Increment(ref modulePolicyReads);
+                    }, new[] { Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted }));
             });
         });
         using var admin = factory.CreateClient();
@@ -2429,7 +2435,11 @@ public sealed class BusinessFlowTests
         // before endpoint binding, posting or any financial mutations.
         await AssertBlocked("purchase-orders/1/receivings/1/returns");
         await AssertBlocked("PURCHASE-ORDERS/1/RECEIVINGS/1/POST/");
+        // POS is available and Inventory is paused: both decisions must come
+        // from a single executed policy SELECT, not one round trip per dependency.
+        var readsBefore = Volatile.Read(ref modulePolicyReads);
         await AssertBlocked("credit-sales");
+        Assert.Equal(1, Volatile.Read(ref modulePolicyReads) - readsBefore);
         await AssertBlocked("credit-sales/business-invoices/1/returns");
         Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
             state = "Available", expectedRevision = 1,
