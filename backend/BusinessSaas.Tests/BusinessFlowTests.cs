@@ -1772,16 +1772,38 @@ public sealed class BusinessFlowTests
         });
         Assert.True((await loginWithRecovery.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("requiresTwoFactor").GetBoolean());
-        Assert.Equal(HttpStatusCode.NoContent,
-            (await Post(admin, "/api/auth/mfa/verify", new
-            {
-                recoveryCode = ownerMfa.recoveryCodes[0]
-            })).StatusCode);
+        var verifiedRecovery = await Post(admin, "/api/auth/mfa/verify", new
+        {
+            recoveryCode = ownerMfa.recoveryCodes[0]
+        });
+        Assert.Equal(HttpStatusCode.NoContent, verifiedRecovery.StatusCode);
         Assert.Equal(HttpStatusCode.OK,
             (await admin.GetAsync("/api/platform/overview")).StatusCode);
 
+        // The real platform ticket has a fixed one-hour lifetime, and a copy
+        // must no longer authenticate after logout.
+        var cookie = verifiedRecovery.Headers.GetValues("Set-Cookie")
+            .Single(x => x.StartsWith("BusinessSaas.Auth=", StringComparison.Ordinal))
+            .Split(';')[0];
+        var cookieOptions = factory.Services.GetRequiredService<
+            Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>()
+            .Get(Microsoft.AspNetCore.Identity.IdentityConstants.ApplicationScheme);
+        var ticket = cookieOptions.TicketDataFormat.Unprotect(
+            Uri.UnescapeDataString(cookie["BusinessSaas.Auth=".Length..]));
+        Assert.NotNull(ticket);
+        Assert.Equal(false, ticket!.Properties.AllowRefresh);
+        Assert.Equal(TimeSpan.FromHours(1),
+            ticket.Properties.ExpiresUtc!.Value - ticket.Properties.IssuedUtc!.Value);
+
+        using var replay = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        replay.DefaultRequestHeaders.Add("Cookie", cookie);
+        Assert.Equal(HttpStatusCode.OK,
+            (await replay.GetAsync("/api/platform/overview")).StatusCode);
+
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await replay.GetAsync("/api/platform/overview")).StatusCode);
         await Post(admin, "/api/auth/login", new
         {
             email = "directory-admin@example.test", password = "SecurePassword123!"

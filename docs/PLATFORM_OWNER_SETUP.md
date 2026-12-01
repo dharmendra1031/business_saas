@@ -39,6 +39,8 @@
 - Sensitive writes require CSRF validation; MFA endpoints also have IP-based request limits. Browser Auth cookies are HttpOnly and Secure in production.
 - Login and MFA enrollment actions have numeric platform audit events. Events are not cryptographically tamper-evident.
 - The owner ID must be consistently configured across API instances; removing it revokes platform access.
+- MFA-verified platform sessions expire after a fixed 60 minutes, with no sliding renewal. Existing sliding platform sessions must sign in again after deployment. Tenant session lifetimes remain unchanged.
+- Super Admin logout rotates the account's security stamp, invalidating all previously issued platform application sessions, including other browsers. A failed revocation returns an error rather than claiming success.
 
 ## Current limitations
 

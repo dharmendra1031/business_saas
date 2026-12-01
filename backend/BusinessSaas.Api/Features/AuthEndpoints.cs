@@ -222,9 +222,31 @@ public static class AuthEndpoints
             })).RequireAuthorization();
 
         group.MapPost("/logout", async (ClaimsPrincipal principal,
-            SignInManager<AppUser> signIn, ILogger<Program> logger) =>
+            SignInManager<AppUser> signIn, UserManager<AppUser> users,
+            IConfiguration configuration, ILogger<Program> logger) =>
         {
-            await signIn.SignOutAsync();
+            if (PlatformOwner.IsConfiguredOwner(principal, configuration))
+            {
+                var account = await users.GetUserAsync(principal);
+                if (account is null)
+                {
+                    await signIn.SignOutAsync();
+                    return Results.Unauthorized();
+                }
+
+                // Invalidate all previously issued platform sessions using the
+                // existing per-request security-stamp validation.
+                var revoked = await users.UpdateSecurityStampAsync(account);
+                await signIn.SignOutAsync();
+                if (!revoked.Succeeded)
+                {
+                    logger.LogWarning("Platform session revocation failed for user {UserId}", account.Id);
+                    return Results.Problem("Unable to revoke platform sessions. Sign in and retry.",
+                        statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
+            }
+            else
+                await signIn.SignOutAsync();
             logger.LogInformation("User {UserId} signed out",
                 principal.FindFirstValue(ClaimTypes.NameIdentifier));
             return Results.NoContent();

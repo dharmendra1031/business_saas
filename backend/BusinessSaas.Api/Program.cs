@@ -70,13 +70,36 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
         ? CookieSecurePolicy.SameAsRequest
         : CookieSecurePolicy.Always;
+    // Platform sessions have a fixed lifetime; tenant session behavior is unchanged.
+    options.Events.OnSigningIn = context =>
+    {
+        if (context.Principal is not null &&
+            PlatformOwner.IsOwner(context.Principal,
+                context.HttpContext.RequestServices.GetRequiredService<IConfiguration>()))
+        {
+            var issued = context.Properties.IssuedUtc ?? DateTimeOffset.UtcNow;
+            context.Properties.IssuedUtc = issued;
+            context.Properties.ExpiresUtc = issued.AddMinutes(60);
+            context.Properties.AllowRefresh = false;
+        }
+        return Task.CompletedTask;
+    };
     // Check the current account state and stamp on each authenticated request.
     // Preserve the existing MFA authentication-method claim rather than rebuilding the principal.
     options.Events.OnValidatePrincipal = async context =>
     {
         var signIn = context.HttpContext.RequestServices.GetRequiredService<SignInManager<AppUser>>();
         var account = await signIn.ValidateSecurityStampAsync(context.Principal);
-        if (account is null || !account.IsActive)
+        var platformSession = context.Principal is not null &&
+            PlatformOwner.IsOwner(context.Principal,
+                context.HttpContext.RequestServices.GetRequiredService<IConfiguration>());
+        // Reject legacy sliding platform tickets on rollout rather than extending them.
+        var invalidPlatformSession = platformSession &&
+            (context.Properties.AllowRefresh != false ||
+             context.Properties.IssuedUtc is not DateTimeOffset issued ||
+             context.Properties.ExpiresUtc is not DateTimeOffset expires ||
+             expires > issued.AddMinutes(60) || expires <= DateTimeOffset.UtcNow);
+        if (account is null || !account.IsActive || invalidPlatformSession)
         {
             context.RejectPrincipal();
             await context.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
