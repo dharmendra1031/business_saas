@@ -1028,12 +1028,15 @@ try {
   await setupDialog.getByRole('button', { name: 'Barcode / CSV', exact: true }).click()
   await setupDialog.getByLabel('Scan barcode', { exact: true }).fill('4006381333931')
   await setupDialog.getByLabel('Scan barcode', { exact: true }).press('Enter')
-  await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).fill('18')
+  const scannedPrice = setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true })
+  await scannedPrice.fill('18')
+  assert.equal(await scannedPrice.inputValue(), '18')
   await setupDialog.locator('#catalogue-csv').setInputFiles({
     name: 'catalogue.csv', mimeType: 'text/csv',
-    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457","19.50"\r\n"invalid","10"\r\n')
+    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457","19.50"\r\n"4006381333931","99"\r\n"invalid","10"\r\n')
   })
   await setupDialog.getByText('Invalid GTIN', { exact: false }).waitFor()
+  await setupDialog.getByText('Already selected · 99', { exact: true }).waitFor()
   await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
   assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '19.50')
   await setupDialog.getByText('Selected products (2/5000)', { exact: true }).waitFor()

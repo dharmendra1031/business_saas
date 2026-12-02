@@ -151,8 +151,11 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
           <label className="form-label small mb-1" htmlFor={'bulk-price-' + row.product.id}>Selling price</label>
           <input type="number" inputMode="decimal" min="0.01" max="9999999999.99" step="0.01" className="form-control form-control-sm"
             id={'bulk-price-' + row.product.id} aria-label={'Selling price for ' + row.product.name}
-            value={row.price} disabled={busy || uncertain} onChange={event => setRows(current => current.map(x =>
-              x.product.id === row.product.id ? { ...x, price: event.target.value } : x))}/>
+            value={row.price} disabled={busy || uncertain} onChange={event => {
+              // Snapshot the input before React runs the queued state updater.
+              const price = event.currentTarget.value
+              setRows(current => current.map(x => x.product.id === row.product.id ? { ...x, price } : x))
+            }}/>
         </div>)}</div>
         {rows.length > pageSize && <div className="d-flex align-items-center justify-content-between gap-2 mt-2">
           <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy || currentPage === 0} onClick={() => setRowPage(currentPage - 1)}>Previous selected</button>

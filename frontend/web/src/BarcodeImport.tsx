@@ -77,7 +77,17 @@ export default function BarcodeImport({ base, selected, remaining, disabled, onA
       else setMessage(item.product ? 'Already selected.' : labels[item.status] ?? 'Unable to match barcode.')
       setBarcode('')
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : 'Barcode lookup failed.') }
-    finally { lock.current = false; setBusy(false); requestAnimationFrame(() => input.current?.focus()) }
+    finally {
+      lock.current = false; setBusy(false)
+      requestAnimationFrame(() => {
+        // Keep continuous scanning, but do not steal focus from a price field
+        // or CSV chooser that the operator has already moved to.
+        const field = input.current
+        const active = document.activeElement
+        if (field && mounted.current && (active === field || active === document.body ||
+            active?.parentElement === field.parentElement)) field.focus()
+      })
+    }
   }
   async function load(file: File) {
     if (lock.current || disabled) return
