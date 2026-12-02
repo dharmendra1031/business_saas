@@ -6,6 +6,29 @@ namespace BusinessSaas.Api.Features;
 internal static class InventoryPolicy
 {
     internal const string CheckoutTestSetting = "RetailInventory:UntrackedCheckoutTestEnabled";
+    internal const string ReleaseSetting = "RetailInventory:UntrackedEnabled";
+
+    internal static bool UntrackedEnabled(IConfiguration config) =>
+        config.GetValue<bool>(CheckoutTestSetting) ||
+        (config.GetValue<bool>(ReleaseSetting) && config.GetValue<bool>("RetailRelease:Enabled"));
+
+    internal static void ValidateConfiguration(IWebHostEnvironment environment, IConfiguration config)
+    {
+        if (config.GetValue<bool>(CheckoutTestSetting) &&
+            !environment.IsDevelopment() && !environment.IsEnvironment("RetailAcceptance"))
+            throw new InvalidOperationException("Untracked checkout acceptance is restricted to isolated test hosts.");
+
+        if (!config.GetValue<bool>(ReleaseSetting)) return;
+        if ((!environment.IsProduction() && !environment.IsStaging()) ||
+            !config.GetValue<bool>("RetailRelease:Enabled"))
+            throw new InvalidOperationException("Untracked release requires an explicitly released Production or Staging retail host.");
+
+        if (!config.GetValue<bool>("RetailReturns:PostingEnabled") ||
+            !config.GetValue<bool>("RetailExchanges:PostingEnabled") ||
+            (config.GetValue<bool>("RetailCredit:PostingEnabled") &&
+             !config.GetValue<bool>("RetailCredit:ReturnsEnabled")))
+            throw new InvalidOperationException("Untracked release requires cash returns, exchanges and credit returns when credit posting is enabled.");
+    }
 
     internal static bool HasUntrackedLines(RetailCashSale sale) =>
         sale.Lines.Any(line => line.InventoryMode != "StockManaged");
@@ -51,11 +74,11 @@ internal static class InventoryPolicy
         return false;
     }
 
-    // Do not release Untracked until every posting, pricing and reversal path understands it.
-    internal static IResult? ValidateReleasedMode(string mode, bool isolatedAcceptance = false) => mode switch
+    // A single release decision is shared by product configuration and all posting paths.
+    internal static IResult? ValidateReleasedMode(string mode, bool untrackedEnabled = false) => mode switch
     {
         "StockManaged" => null,
-        "Untracked" when isolatedAcceptance => null,
+        "Untracked" when untrackedEnabled => null,
         "Untracked" => Results.Conflict(new { code = "INVENTORY_MODE_NOT_RELEASED",
             message = "Without Stock Management is not yet available." }),
         _ => Results.BadRequest(new { message = "Select a valid inventory mode." })

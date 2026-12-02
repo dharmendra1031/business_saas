@@ -97,7 +97,7 @@ public static class GlobalProductEndpoints
             var canOverrideDefault = !request.RequireStockManaged || defaultMode == "StockManaged" ||
                 await RetailMasterEndpoints.ReadRole(db, user, businessId, ct) == "Owner";
             var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode,
-                config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct, canOverrideDefault);
+                InventoryPolicy.UntrackedEnabled(config), ct, canOverrideDefault);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -131,7 +131,7 @@ public static class GlobalProductEndpoints
             foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
             {
                 var result = await AdoptCore(businessId, row.GlobalProductId,
-                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct);
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, InventoryPolicy.UntrackedEnabled(config), ct);
                 if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
                 {
                     var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
@@ -153,7 +153,7 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, int? remaining, string defaultMode, bool isolatedAcceptance, CancellationToken ct,
+        AppDbContext db, int? remaining, string defaultMode, bool untrackedEnabled, CancellationToken ct,
         bool canOverrideDefault = false)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
@@ -197,7 +197,7 @@ public static class GlobalProductEndpoints
                 return Results.Conflict(new AdoptionError("Ask the Owner to create this stock-managed product before purchasing."));
             defaultMode = "StockManaged";
         }
-        if (InventoryPolicy.ValidateReleasedMode(defaultMode, isolatedAcceptance) is not null)
+        if (InventoryPolicy.ValidateReleasedMode(defaultMode, untrackedEnabled) is not null)
             return Results.Conflict(new AdoptionError("The business default inventory mode is not released."));
         if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
             x.Name.ToUpper() == global.NameKey, ct))

@@ -2299,6 +2299,59 @@ public sealed class BusinessFlowTests
         Assert.Contains("usable persistent encrypted Data Protection key ring", error.Message);
     }
 
+    [Theory]
+    [InlineData("Production", true, false, true, true, true, true)]
+    [InlineData("Staging", true, false, true, true, true, true)]
+    [InlineData("Production", false, false, true, true, true, false)]
+    [InlineData("Production", true, true, true, true, true, false)]
+    [InlineData("Production", true, false, false, true, true, false)]
+    [InlineData("Staging", true, false, true, false, true, false)]
+    [InlineData("Production", true, false, true, true, false, false)]
+    [InlineData("Development", true, false, true, true, true, false)]
+    public void Untracked_production_release_requires_complete_explicit_configuration(
+        string environment, bool retailRelease, bool testSwitch, bool returns, bool exchanges,
+        bool creditReturns, bool allowed)
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            keys.Configure(builder);
+            builder.UseSetting("RetailRelease:Enabled", retailRelease ? "true" : "false");
+            builder.UseSetting(InventoryPolicy.ReleaseSetting, "true");
+            builder.UseSetting(InventoryPolicy.CheckoutTestSetting, testSwitch ? "true" : "false");
+            foreach (var setting in new[] {
+                "RetailCashRegister:OpeningEnabled", "RetailCashRegister:LinkingEnabled",
+                "RetailCashRegister:ClosingEnabled", "RetailCredit:PostingEnabled", "RetailCredit:CollectionsEnabled"
+            })
+                builder.UseSetting(setting, "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", returns ? "true" : "false");
+            builder.UseSetting("RetailExchanges:PostingEnabled", exchanges ? "true" : "false");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", creditReturns ? "true" : "false");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+        });
+        if (!allowed)
+        {
+            Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+            return;
+        }
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        Assert.True(InventoryPolicy.UntrackedEnabled(factory.Services.GetRequiredService<IConfiguration>()));
+    }
+
+    [Fact]
+    public void Untracked_is_disabled_by_default()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.False(InventoryPolicy.UntrackedEnabled(config));
+        Assert.NotNull(InventoryPolicy.ValidateReleasedMode("Untracked"));
+        Assert.Null(InventoryPolicy.ValidateReleasedMode("StockManaged"));
+    }
+
     private sealed class TemporaryProductionKeyRing : IDisposable
     {
         private readonly string root = Directory.CreateTempSubdirectory("business-saas-dp-").FullName;

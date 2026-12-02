@@ -108,7 +108,7 @@ public static class RetailProductEndpoints
                 .Select(x => new { x.Id, x.Name }).ToListAsync(cancellationToken);
 
             var defaultInventoryMode = await InventoryPolicy.ReadDefault(db, businessId, cancellationToken);
-            var inventoryModesAvailable = config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting);
+            var inventoryModesAvailable = InventoryPolicy.UntrackedEnabled(config);
             var canConfigureInventory = inventoryModesAvailable &&
                 await RetailMasterEndpoints.ReadRole(db, user, businessId, cancellationToken) == "Owner";
             return Results.Ok(new { categories, units, brands, defaultInventoryMode, inventoryModesAvailable, canConfigureInventory });
@@ -194,7 +194,7 @@ public static class RetailProductEndpoints
                     if (ownerDenied is not null) return ownerDenied;
                 }
                 var inventoryMode = request.InventoryMode ?? defaultMode;
-                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting));
+                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode, InventoryPolicy.UntrackedEnabled(config));
                 if (inventoryError is not null) return inventoryError;
                 if (inventoryMode == "Untracked" && request.ReorderLevel.HasValue)
                     return Results.BadRequest(new { message = "Non-stock products cannot have a reorder level." });
@@ -253,7 +253,7 @@ public static class RetailProductEndpoints
                     if (ownerDenied is not null) return ownerDenied;
                     if (request.InventoryMode is not ("StockManaged" or "Untracked"))
                         return Results.BadRequest(new { message = "Select a valid inventory mode." });
-                    if (!config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+                    if (!InventoryPolicy.UntrackedEnabled(config))
                         return Results.Conflict(new { code = "INVENTORY_MODE_CHANGE_NOT_RELEASED",
                             message = "Changing an existing product's inventory mode is not yet available." });
                     if (request.ExpectedInventoryMode != product.InventoryMode)

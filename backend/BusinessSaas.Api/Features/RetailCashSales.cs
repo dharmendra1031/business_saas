@@ -286,7 +286,7 @@ public static class RetailCashSales
         if (sale is null) return Results.NotFound();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
-        if (InventoryPolicy.HasUntrackedLines(sale) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+        if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
             return InventoryPolicy.PendingWorkflow();
         var requested = request.Lines;
         if (requested is null || requested.Count is < 1 or > 100 ||
@@ -437,7 +437,7 @@ public static class RetailCashSales
                     x.CashierId == actor && x.RequestKey == posting.RequestKey))
                     return Results.Conflict(new { message = "Exchange key belongs to an existing sale." });
             }
-            if (InventoryPolicy.HasUntrackedLines(original) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+            if (InventoryPolicy.HasUntrackedLines(original) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
             // Returns of replacement invoices are a separate settlement policy.
             if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
@@ -785,7 +785,7 @@ public static class RetailCashSales
                     return Results.Conflict(new { message = "Return key belongs to a different transaction." });
                 return Results.Ok(prior);
             }
-            if (InventoryPolicy.HasUntrackedLines(sale) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+            if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
             if (!ReturnEnabled(config, credit))
                 return Results.Conflict(new { message = "Return posting is not enabled on this development host." });
@@ -1104,7 +1104,7 @@ public static class RetailCashSales
         long businessId, long locationId, IConfiguration config, CancellationToken cancellationToken)
     {
         var allowAlternates = config.GetValue<bool>("RetailSales:AlternateUnitsEnabled");
-        if (!config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+        if (!InventoryPolicy.UntrackedEnabled(config))
             matches = matches.Where(x => x.InventoryMode == "StockManaged");
         var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.InventoryMode,
                 UnitCode = db.RetailUnits.Where(unit =>
@@ -1347,7 +1347,7 @@ public static class RetailCashSales
                 return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,
                     message = "Product or price changed. Remove and select the affected item again." });
             if (product.InventoryMode != "StockManaged" &&
-                (product.InventoryMode != "Untracked" || !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)))
+                (product.InventoryMode != "Untracked" || !InventoryPolicy.UntrackedEnabled(config)))
                 return InventoryPolicy.PendingWorkflow();
             if ((item.ExpectedInventoryMode ?? "StockManaged") != product.InventoryMode)
                 return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,

@@ -22,10 +22,7 @@ if (builder.Environment.IsEnvironment("RetailAcceptance") &&
 
 RetailModule.ValidateReleaseConfiguration(builder.Environment, builder.Configuration);
 
-// Temporary isolated checkout acceptance only; never release an incomplete inventory policy.
-if (builder.Configuration.GetValue<bool>(InventoryPolicy.CheckoutTestSetting) &&
-    !builder.Environment.IsDevelopment() && !builder.Environment.IsEnvironment("RetailAcceptance"))
-    throw new InvalidOperationException("Untracked checkout acceptance is restricted to isolated test hosts.");
+InventoryPolicy.ValidateConfiguration(builder.Environment, builder.Configuration);
 
 var connectionString = builder.Configuration.GetConnectionString("Default");
 if (string.IsNullOrWhiteSpace(connectionString))

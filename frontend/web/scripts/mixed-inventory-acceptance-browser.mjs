@@ -35,7 +35,7 @@ try {
   assert.ok(location)
   const locationId = location.id
   const settings = await get(prefix + '/billing-settings')
-  assert.equal(settings.inventoryModesAvailable, true, 'isolated acceptance switch must be enabled')
+  assert.equal(settings.inventoryModesAvailable, true, 'inventory release must be enabled')
   const options = await get(prefix + '/products/options')
   assert.equal(options.canConfigureInventory, true)
   const savedDefault = await context.request.put(base + '/api' + prefix + '/billing-settings', {

@@ -17,7 +17,7 @@ public static class RetailBillingSettingsEndpoints
         {
             if (await OwnerId(db, businessId, user) is null) return Results.NotFound();
             var business = await db.Businesses.AsNoTracking().SingleAsync(x => x.Id == businessId);
-            return Results.Ok(View(business, CreditAvailable(config, environment), config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)));
+            return Results.Ok(View(business, CreditAvailable(config, environment), InventoryPolicy.UntrackedEnabled(config)));
         });
 
         group.MapPut("", async (long businessId, BillingSettingsRequest request,
@@ -44,7 +44,7 @@ public static class RetailBillingSettingsEndpoints
                         message = "Customer Credit requires both sales and collection release gates." });
 
                 var inventoryMode = request.DefaultInventoryMode ?? business.DefaultInventoryMode;
-                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting));
+                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode, InventoryPolicy.UntrackedEnabled(config));
                 if (inventoryError is not null) return inventoryError;
 
                 var allowPriceEditing = request.AllowProductPriceEditing ?? business.AllowProductPriceEditing;
@@ -63,7 +63,7 @@ public static class RetailBillingSettingsEndpoints
                     business.PreventSellingBelowCost == preventBelowCost && business.EnableDiscount == enableDiscount &&
                     business.DiscountType == discountType && business.MaximumDiscountLimit == discountLimit &&
                     business.DefaultInventoryMode == inventoryMode)
-                    return Results.Ok(new { settings = View(business, creditAvailable, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)), unchanged = true });
+                    return Results.Ok(new { settings = View(business, creditAvailable, InventoryPolicy.UntrackedEnabled(config)), unchanged = true });
 
                 var nextRevision = business.BillingSettingsRevision + 1;
                 var changed = await db.Businesses.Where(x => x.Id == businessId &&
@@ -104,7 +104,7 @@ public static class RetailBillingSettingsEndpoints
                 business.MaximumDiscountLimit = discountLimit;
                 business.DefaultInventoryMode = inventoryMode;
                 business.BillingSettingsRevision = nextRevision;
-                return Results.Ok(new { settings = View(business, creditAvailable, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)), unchanged = false });
+                return Results.Ok(new { settings = View(business, creditAvailable, InventoryPolicy.UntrackedEnabled(config)), unchanged = false });
             }
             catch (Exception error) when (StockPosting.IsSqlConflict(error))
             {
