@@ -3710,7 +3710,12 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(1, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(2, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal("Cancelled", await db.RetailStockTransfers.Where(x => x.BusinessId == businessId && x.Id == draftId)
+                .Select(x => x.Status).SingleAsync());
+            Assert.Equal("Draft", await db.RetailStockTransfers.Where(x => x.BusinessId == businessId && x.Id == draftId)
+                .Select(x => x.CreationIntent).SingleAsync());
+            Assert.Equal(1, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId && x.Status == "Completed"));
             Assert.Equal(8m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.ProductId == productId).SumAsync(x => x.Quantity));
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferDispatch"));
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferReceive"));
