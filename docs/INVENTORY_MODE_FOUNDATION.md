@@ -10,3 +10,7 @@ Scope: additive database foundation for stock-managed and untracked billing. Thi
 - Before activation: owner authorization, stale-policy protection, adoption/import defaults, cost source and discount enforcement, atomic mixed checkout, held bill recovery, return/exchange handling, stock operation restrictions and SQL/browser regression.
 - Keep one POS, one stock ledger and the existing receipt renderer. Never fabricate stock balances or costs.
 - Existing balances, documents and financial history are untouched. Back up before an approved deployment; migration downgrade is deliberately blocked.
+
+## INV-02 — staged API contracts
+
+Owner billing settings now expose the persisted default and use the existing revision/audit transaction for updates. Product options and details expose their stored mode. Manual and global catalogue creation inherit the business default; bulk adoption reads it once per transaction, and existing linked products retain their mode. Legacy clients may omit the new fields. Only StockManaged is released; explicit Untracked requests fail closed, unknown modes fail validation, and product policy overrides require Owner authorization. Mode transitions remain blocked until stock, purchasing, transfers and historical return safeguards are implemented. No new customer-facing controls are enabled yet.

@@ -105,7 +105,8 @@ public static class RetailProductEndpoints
                 .OrderBy(x => x.Name)
                 .Select(x => new { x.Id, x.Name }).ToListAsync(cancellationToken);
 
-            return Results.Ok(new { categories, units, brands });
+            var defaultInventoryMode = await InventoryPolicy.ReadDefault(db, businessId, cancellationToken);
+            return Results.Ok(new { categories, units, brands, defaultInventoryMode });
         });
 
         group.MapGet("/lookup", async (long businessId, string? barcode,
@@ -181,6 +182,16 @@ public static class RetailProductEndpoints
             {
                 if (await RemainingProductSlots(db, businessId) is <= 0)
                     return ProductLimitConflict();
+                var defaultMode = await InventoryPolicy.ReadDefault(db, businessId);
+                if (request.InventoryMode is not null && request.InventoryMode != defaultMode)
+                {
+                    var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
+                    if (ownerDenied is not null) return ownerDenied;
+                }
+                var inventoryMode = request.InventoryMode ?? defaultMode;
+                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode);
+                if (inventoryError is not null) return inventoryError;
+                product.InventoryMode = inventoryMode;
                 db.RetailProducts.Add(product);
                 await db.SaveChangesAsync();
                 if (autoSku)
@@ -216,6 +227,17 @@ public static class RetailProductEndpoints
                 var error = Validate(request);
                 if (error is not null || request.IsActive is null)
                     return Results.BadRequest(new { message = error ?? "Select a product status." });
+
+                if (request.InventoryMode is not null && request.InventoryMode != product.InventoryMode)
+                {
+                    var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
+                    if (ownerDenied is not null) return ownerDenied;
+                    var inventoryError = InventoryPolicy.ValidateReleasedMode(request.InventoryMode);
+                    if (inventoryError is not null) return inventoryError;
+                    // A transition requires its own stock and document safety checks.
+                    return Results.Conflict(new { code = "INVENTORY_MODE_CHANGE_NOT_RELEASED",
+                        message = "Changing an existing product's inventory mode is not yet available." });
+                }
 
                 var sku = request.Sku!.Trim().ToUpperInvariant();
                 var barcode = NormalizeBarcode(request.Barcode);
@@ -303,7 +325,7 @@ public static class RetailProductEndpoints
              locationId.HasValue ? (db.RetailStockBalances.Where(balance =>
                  balance.BusinessId == businessId && balance.LocationId == locationId &&
                  balance.ProductId == product.Id).Select(balance => (decimal?)balance.Quantity).FirstOrDefault() ?? 0m) : null,
-            product.GlobalProductId, product.ImageUrl);
+            product.GlobalProductId, product.ImageUrl, product.InventoryMode);
 
     private static async Task<bool> ValidReferences(AppDbContext db, long businessId,
         long categoryId, long unitId, long? brandId, bool requireActive,
@@ -404,7 +426,8 @@ public static class RetailProductEndpoints
 
     private sealed record ProductRequest(string? Name, string? Sku, string? Barcode,
         long CategoryId, long UnitId, decimal SalePrice, string? TaxClassification, bool? IsActive,
-        decimal? ReorderLevel = null, long? BrandId = null, List<ConversionRequest>? Conversions = null);
+        decimal? ReorderLevel = null, long? BrandId = null, List<ConversionRequest>? Conversions = null,
+        string? InventoryMode = null);
 
     private sealed record ConversionRequest(long UnitId, decimal Factor, decimal? SalePrice = null);
 
@@ -412,7 +435,7 @@ public static class RetailProductEndpoints
         long CategoryId, string CategoryName, long UnitId, string UnitCode,
         decimal SalePrice, string TaxClassification, bool IsActive, decimal? ReorderLevel,
         long? BrandId, string? BrandName, List<ConversionItem> Conversions, decimal? AvailableStock,
-        long? GlobalProductId, string? ImageUrl);
+        long? GlobalProductId, string? ImageUrl, string InventoryMode);
 
     private sealed record ConversionItem(long UnitId, decimal Factor, string? UnitCode, bool IsActive, decimal? SalePrice);
 }

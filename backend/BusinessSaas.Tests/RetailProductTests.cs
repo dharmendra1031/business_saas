@@ -251,6 +251,43 @@ public sealed class RetailProductTests
             .GetProperty("id").GetInt64();
         Assert.True(productId > 0);
 
+        // Inventory configuration is visible, but untracked sales are not yet released.
+        var billingPath = $"/api/businesses/{businessId}/billing-settings";
+        var initialBilling = await owner.GetFromJsonAsync<JsonElement>(billingPath);
+        Assert.Equal("StockManaged", initialBilling.GetProperty("defaultInventoryMode").GetString());
+        Assert.Equal("StockManaged", defaultOptions.GetProperty("defaultInventoryMode").GetString());
+        object BillingMode(string mode) => new {
+            cashSalesEnabled = initialBilling.GetProperty("cashSalesEnabled").GetBoolean(),
+            creditSalesEnabled = initialBilling.GetProperty("creditSalesEnabled").GetBoolean(),
+            expectedRevision = initialBilling.GetProperty("revision").GetInt32(),
+            reason = "Verify inventory release protection", defaultInventoryMode = mode
+        };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, billingPath, BillingMode("Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(cashier, billingPath, BillingMode("Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(other, billingPath, BillingMode("Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, billingPath, BillingMode("RecipeBased"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, billingPath, BillingMode("Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingPath, BillingMode("StockManaged"))).StatusCode);
+        var retainedBilling = await owner.GetFromJsonAsync<JsonElement>(billingPath);
+        Assert.Equal(initialBilling.GetProperty("revision").GetInt32(), retainedBilling.GetProperty("revision").GetInt32());
+        Assert.Equal("StockManaged", retainedBilling.GetProperty("defaultInventoryMode").GetString());
+
+        object ModeProduct(string mode, bool edit) => new {
+            name = "Blue pen", sku = edit ? "PEN-100" : "MODE-TEST",
+            barcode = edit ? "890000010001" : null,
+            categoryId, unitId, salePrice = 12.50m, taxClassification = "EXEMPT",
+            isActive = true, inventoryMode = mode
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, path, ModeProduct("RecipeBased", false))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path, ModeProduct("Untracked", false))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, path, ModeProduct("Untracked", false))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, path + "/" + productId, ModeProduct("Untracked", true))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, path + "/" + productId, ModeProduct("Untracked", true))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(other, path + "/" + productId, ModeProduct("Untracked", true))).StatusCode);
+        Assert.Equal("StockManaged", (await owner.GetFromJsonAsync<JsonElement>(path + "/" + productId))
+            .GetProperty("inventoryMode").GetString());
+        Assert.Equal(0, (await owner.GetFromJsonAsync<JsonElement>(path + "?code=MODE-TEST")).GetProperty("total").GetInt32());
+
         var barcodeMatch = await owner.GetFromJsonAsync<JsonElement>(path + "?code=890000010001&status=active");
         Assert.Equal(1, barcodeMatch.GetProperty("total").GetInt32());
         Assert.Equal(productId, barcodeMatch.GetProperty("items")[0].GetProperty("id").GetInt64());

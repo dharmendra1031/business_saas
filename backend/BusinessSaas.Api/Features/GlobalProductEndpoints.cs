@@ -93,7 +93,8 @@ public static class GlobalProductEndpoints
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct);
             if (denied is not null) return denied;
             var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
-            var result = await AdoptCore(businessId, globalId, request, db, remaining, ct);
+            var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
+            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode, ct);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -122,12 +123,13 @@ public static class GlobalProductEndpoints
                 return Results.BadRequest(new { message = "Select 1–50 distinct products with valid positive selling prices." });
 
             var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
+            var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
             var items = new List<BulkResult>(rows.Length);
             // Deterministic order reduces lock inversion when different batches overlap.
             foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
             {
                 var result = await AdoptCore(businessId, row.GlobalProductId,
-                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, ct);
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, ct);
                 if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
                 {
                     var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
@@ -149,7 +151,7 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, int? remaining, CancellationToken ct)
+        AppDbContext db, int? remaining, string defaultMode, CancellationToken ct)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
@@ -181,6 +183,8 @@ public static class GlobalProductEndpoints
             await db.SaveChangesAsync(ct);
             return Results.Ok(new AdoptedRow(local.Id, local.IsActive, local.SalePrice));
         }
+        if (InventoryPolicy.ValidateReleasedMode(defaultMode) is not null)
+            return Results.Conflict(new AdoptionError("The business default inventory mode is not released."));
         if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
             x.Name.ToUpper() == global.NameKey, ct))
             return Results.Conflict(new AdoptionError("A local product has the same name. Review the identity first."));
@@ -265,7 +269,7 @@ public static class GlobalProductEndpoints
             BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
             ImageUrl = global.ImageUrl,
             Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
-            BrandId = brand?.Id, SalePrice = request.SalePrice.Value
+            BrandId = brand?.Id, SalePrice = request.SalePrice.Value, InventoryMode = defaultMode
         };
         db.RetailProducts.Add(product);
         await db.SaveChangesAsync(ct);
