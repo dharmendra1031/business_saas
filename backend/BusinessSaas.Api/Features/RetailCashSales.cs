@@ -788,11 +788,11 @@ public static class RetailCashSales
                 return InventoryPolicy.PendingWorkflow();
             if (!ReturnEnabled(config, credit))
                 return Results.Conflict(new { message = "Return posting is not enabled on this development host." });
-            if (credit)
-            {
-                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
-                if (denied is not null) return denied;
-            }
+            // Recheck mutable write access inside the posting transaction for both
+            // cash refunds and credit adjustments, after original-request recovery.
+            var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true,
+                locationId: sale.LocationId, ownerOnly: true);
+            if (denied is not null) return denied;
             if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
                 return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
             if (sale.Lines.Count == 0 || sale.Lines.Any(x => x.Quantity <= 0 || OriginalAmount(x) < 0) ||

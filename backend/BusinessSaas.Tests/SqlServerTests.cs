@@ -1426,6 +1426,31 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             lines = new[] { new { lineId, quantity = 0.125m, restock = true } } };
         Assert.Equal(HttpStatusCode.NotFound, (await Post(cashier, returnPath, request)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, returnPath, request)).StatusCode);
+        DateTime refundTrialEnd;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            refundTrialEnd = subscription.TrialEndsAtUtc;
+            subscription.TrialEndsAtUtc = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+        try
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, returnPath, request)).StatusCode);
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailCashReturns.AnyAsync(x =>
+                x.BusinessId == businessId && x.RequestKey == request.requestKey));
+        }
+        finally
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.TrialEndsAtUtc = refundTrialEnd;
+            await db.SaveChangesAsync();
+        }
         using var returned = await Post(owner, returnPath, request);
         Assert.Equal(HttpStatusCode.OK, returned.StatusCode);
         var returnedBody = await returned.Content.ReadFromJsonAsync<JsonElement>();
