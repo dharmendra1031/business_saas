@@ -119,6 +119,48 @@ public sealed class RetailReceiptReportTests
     public void Static_templates_render_real_pdf_on_windows(string paper, int count, bool show) =>
         RenderSample(paper, count, show);
 
+    [Theory]
+    [InlineData("A4", 2)]
+    [InlineData("A4", 100)]
+    [InlineData("Thermal80", 2)]
+    [InlineData("Thermal80", 100)]
+    [Trait("Renderer", "Windows")]
+    public void Mixed_inventory_invoice_renders_all_posted_lines(string paper, int count)
+    {
+        var business = new Business { Id = 42, Name = "Mixed Receipt Store", ReceiptShowLogo = false };
+        var sale = new RetailCashSale {
+            Id = 81, BusinessId = 42, CurrencyCode = "INR", Total = count * 10m,
+            Tendered = count * 10m, PostedAtUtc = new DateTime(2026, 11, 24, 10, 0, 0, DateTimeKind.Utc),
+            Lines = Enumerable.Range(1, count).Select(i => new RetailCashSaleLine {
+                Id = i, ProductName = "Mixed line " + i, Quantity = 1m,
+                InventoryMode = i % 2 == 0 ? "Untracked" : "StockManaged",
+                UnitPrice = 10m, LineTotal = 10m, ProductSku = "MIX-" + i, UnitCode = "PCS"
+            }).ToList()
+        };
+        Assert.Equal(count / 2, sale.Lines.Count(line => line.InventoryMode == "Untracked"));
+        var data = RetailReceiptReportData.FromCashSale(sale, business, TimeZoneInfo.Utc);
+        Assert.Equal(count, data.Lines.Count);
+        Assert.Equal(sale.Total, data.Header.TotalAmount);
+        Assert.Equal(sale.Total, data.Lines.Sum(line => line.LineTotal));
+        Assert.Equal(sale.Lines.Select(line => line.ProductName), data.Lines.Select(line => line.ProductName));
+        if (!OperatingSystem.IsWindows()) return;
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var pdf = RetailReceiptRenderer.Render(data, paper);
+        var elapsedMs = started.Elapsed.TotalMilliseconds;
+        Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
+        Assert.True(pdf.Length > 1000);
+        var output = Environment.GetEnvironmentVariable("RDLC_TEST_OUTPUT");
+        if (!string.IsNullOrWhiteSpace(output))
+        {
+            var folder = Path.Combine(output, "mixed");
+            Directory.CreateDirectory(folder);
+            var name = $"{paper}-{count:D3}-mixed";
+            File.WriteAllBytes(Path.Combine(folder, name + ".pdf"), pdf);
+            File.WriteAllText(Path.Combine(folder, name + ".json"),
+                System.Text.Json.JsonSerializer.Serialize(new { paper, count, untracked = count / 2, elapsedMs }));
+        }
+    }
+
     // CI invokes each of these methods in a separate test-host process.
     [Fact]
     [Trait("Renderer", "ColdWindows")]

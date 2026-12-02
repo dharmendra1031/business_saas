@@ -326,7 +326,7 @@ try {
   ]
   let current = locales[0]
   for (const locale of locales) {
-    await page.getByRole('combobox', { name: current.language, exact: true }).selectOption(locale.code)
+    await page.getByRole('tabpanel').getByRole('combobox', { name: current.language, exact: true }).selectOption(locale.code)
     await page.waitForFunction(({ code, direction }) =>
       document.documentElement.lang === code && document.documentElement.dir === direction, locale)
     await page.getByRole('tab', { name: locale.billing, exact: true }).click()
@@ -345,7 +345,7 @@ try {
     await page.getByRole('tab', { name: locale.general, exact: true }).click()
     current = locale
   }
-  await page.getByRole('combobox', { name: current.language, exact: true }).selectOption('en')
+  await page.getByRole('tabpanel').getByRole('combobox', { name: current.language, exact: true }).selectOption('en')
   await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dir === 'ltr')
   assert.equal((await get(prefix + '/billing-settings')).defaultInventoryMode, 'Untracked')
   console.log('PASS real Owner inventory settings in English Hindi Arabic, RTL and three viewport widths')

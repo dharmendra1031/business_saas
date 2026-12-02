@@ -78,3 +78,7 @@ Extend the isolated mixed browser scenario to switch the actual Owner language s
 ## Consolidated financial acceptance
 
 The hold/resume baseline on 79ede4e passed all four CI jobs. Extend the existing real mixed browser scenario with non-stock original to mixed replacement exchange, credit sale of 30, partial credit return of 20 (both modes), and collection of the remaining 10. Assert posted mode snapshots, return disposition, credit outstanding, branch, cash-register balance and tracked quantity at each stage. No mocks, runtime changes, or release flag changes. New tests require successful CI before marking financial browser acceptance complete.
+
+## Consolidated financial and RDLC acceptance follow-up
+
+Build 46838776302 recorded successful mixed held bill, exchange, credit checkout, partial credit return and collection. The subsequent localization test failed because two Language selectors are present (banner and settings tab panel). Scope the existing test to the settings panel; no UI is removed. Add dedicated two-line and 100-line mixed-mode Windows RDLC cases on A4 and Thermal80 with PDF text, geometry, total and line-count assertions. Existing all-stock sample cases remain; concurrent 1/10/25 receipt fixtures now exercise both modes. New CI must pass before mixed printing acceptance; no physical printer verification is claimed.
