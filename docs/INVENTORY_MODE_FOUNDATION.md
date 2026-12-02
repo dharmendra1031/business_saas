@@ -74,3 +74,7 @@ Move the inventory settings, product mode and configured-cost controls, mode-cha
 ## INV-07D8 — real multilingual inventory settings acceptance
 
 Extend the isolated mixed browser scenario to switch the actual Owner language selector between English, Hindi and Arabic. Verify translated inventory default labels, selected persisted non-stock mode, document direction, no horizontal overflow at 360/768/1366 pixels, and screenshots. Restore English and verify settings were not changed by localization. This adds coverage, not a runtime feature. Product Master, POS and reversal screens still need dedicated multilingual acceptance; CI must validate the new assertions.
+
+## Consolidated financial acceptance
+
+The hold/resume baseline on 79ede4e passed all four CI jobs. Extend the existing real mixed browser scenario with non-stock original to mixed replacement exchange, credit sale of 30, partial credit return of 20 (both modes), and collection of the remaining 10. Assert posted mode snapshots, return disposition, credit outstanding, branch, cash-register balance and tracked quantity at each stage. No mocks, runtime changes, or release flag changes. New tests require successful CI before marking financial browser acceptance complete.

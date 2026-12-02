@@ -40,7 +40,7 @@ try {
   assert.equal(options.canConfigureInventory, true)
   const savedDefault = await context.request.put(base + '/api' + prefix + '/billing-settings', {
     headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token },
-    data: { cashSalesEnabled: settings.cashSalesEnabled, creditSalesEnabled: settings.creditSalesEnabled,
+    data: { cashSalesEnabled: settings.cashSalesEnabled, creditSalesEnabled: true,
       expectedRevision: settings.revision, defaultInventoryMode: 'Untracked', reason: 'Browser inventory default acceptance' }
   })
   assert.equal(savedDefault.status(), 200)
@@ -74,7 +74,7 @@ try {
   const cash = async () => (await get(summaryPath)).expectedCash
   const startingCash = await cash()
   const startingStock = await trackedStock()
-  assert.ok(startingStock >= 1)
+  assert.ok(startingStock >= 2, 'The fixture must cover exchange and credit sales')
   await noStock()
   await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
   await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
@@ -185,6 +185,134 @@ try {
   await noStock()
   await page.getByText(/Return #\d+ recorded: INR 20\.00/).waitFor()
   await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-return.png', output)), fullPage: true })
+  // Exercise remaining financial flows in the same real browser and fixture.
+  async function openReceipt(id) {
+    await page.getByLabel('Invoice / customer').fill(String(id))
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('button', { name: 'Receipt #' + id, exact: true }).click()
+  }
+  await page.getByRole('button', { name: 'Back to receipts' }).click()
+  await openReceipt(standalone.id)
+  await page.getByRole('button', { name: 'Estimate exchange' }).click()
+  await page.getByLabel('Exchange quantity for Browser Nonstock Service').fill('1')
+  assert.equal(await page.getByLabel('Exchange condition for Browser Nonstock Service').count(), 0)
+  for (const [sku, name] of [['MIX-0', 'Mixed item 0'], ['BROWSER-MIX-SERVICE', 'Browser Nonstock Service']]) {
+    await page.getByRole('button', { name: 'Add replacement' }).click()
+    const lookup = page.getByRole('dialog', { name: 'Replacement products' })
+    await lookup.getByLabel('Search product, SKU or barcode').fill(sku)
+    await lookup.getByRole('button', { name: new RegExp(sku + '\\b') }).click()
+    await page.getByLabel('Replacement quantity for ' + name).fill('1')
+  }
+  await page.getByRole('button', { name: 'Calculate exchange' }).click()
+  await page.getByText('Estimated collection: INR 10.00').waitFor()
+  assert.equal(await cash(), startingCash + 10)
+  assert.equal(await trackedStock(), startingStock)
+  await page.getByLabel('Exchange reason').fill('Mixed inventory replacement acceptance')
+  const exchangeButton = page.getByRole('button', { name: 'Record exchange', exact: true })
+  assert.equal(await exchangeButton.isEnabled(), false)
+  await page.getByRole('checkbox', { name: 'I confirm the stated cash has been collected.' }).check()
+  const exchangePosted = page.waitForResponse(r => r.url().endsWith('/cash-sales/business-receipts/' + standalone.id + '/exchanges') && r.request().method() === 'POST')
+  await exchangeButton.click()
+  const exchangeResponse = await exchangePosted
+  assert.equal(exchangeResponse.status(), 200)
+  const exchange = await exchangeResponse.json()
+  assert.equal(exchange.returnTotal, 10)
+  assert.equal(exchange.replacementTotal, 20)
+  assert.equal(exchange.difference, 10)
+  const exchangeRequest = exchangeResponse.request().postDataJSON()
+  assert.equal(exchangeRequest.returns[0].restock, false)
+  assert.deepEqual(exchangeRequest.replacements.map(x => x.expectedInventoryMode).sort(), ['StockManaged', 'Untracked'])
+  const replacement = await get(prefix + '/cash-sales/business-receipts/' + exchange.replacementSaleId + '?locationId=' + locationId)
+  assert.deepEqual(replacement.lines.map(x => x.inventoryMode).sort(), ['StockManaged', 'Untracked'])
+  assert.equal(await cash(), startingCash + 20)
+  assert.equal(await trackedStock(), startingStock - 1)
+  await noStock()
+  await page.getByText(/Exchange recorded: Return #\d+, replacement invoice #\d+/).waitFor()
+  console.log('PASS mixed exchange settlement and replacement inventory modes')
+
+  // Arrange a new test customer, then exercise credit checkout and repayment through the UI.
+  const customerName = 'Browser Mixed Credit Customer'
+  async function arrange(path, method, data) {
+    const response = await context.request[method](base + '/api' + path, {
+      headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token }, data
+    })
+    assert.ok(response.ok(), 'Fixture arrangement failed: ' + path + ' ' + response.status())
+    return response.json()
+  }
+  const customer = await arrange(prefix + '/customers', 'post', { name: customerName })
+  await arrange(prefix + '/customers/' + customer.id + '/credit-limit', 'put',
+    { limit: 100, expectedLimit: 0, reason: 'Mixed credit acceptance limit' })
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
+  await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
+  await add('BROWSER-MIX-SERVICE', 'Browser Nonstock Service')
+  await page.getByRole('spinbutton', { name: 'Quantity of Browser Nonstock Service' }).fill('2')
+  await add('MIX-0', 'Mixed item 0')
+  await page.getByRole('button', { name: 'Select customer' }).click()
+  await page.getByLabel('Customer name or phone').fill(customerName)
+  await page.getByRole('dialog', { name: 'Search customers' }).getByRole('button', { name: new RegExp('^' + customerName) }).click()
+  await page.getByLabel('Payment method').selectOption('Credit')
+  await page.getByLabel('Due date').fill(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10))
+  await page.getByRole('checkbox', { name: 'Confirm unpaid credit sale' }).check()
+  const creditPosted = page.waitForResponse(r => r.url().endsWith('/credit-sales') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Record credit sale' }).click()
+  const creditResponse = await creditPosted
+  assert.equal(creditResponse.status(), 200)
+  const credit = await creditResponse.json()
+  assert.equal(credit.customerId, customer.id)
+  assert.equal(credit.locationId, locationId)
+  assert.equal(credit.outstanding, 30)
+  assert.deepEqual(credit.lines.map(x => x.inventoryMode).sort(), ['StockManaged', 'Untracked'])
+  assert.equal(await cash(), startingCash + 20)
+  assert.equal(await trackedStock(), startingStock - 2)
+  await page.getByRole('button', { name: 'New sale' }).click()
+  await page.getByRole('button', { name: 'Exit POS' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Sales & Returns' }).click()
+  await openReceipt(credit.id)
+  await page.getByRole('button', { name: 'Estimate return' }).click()
+  await page.getByLabel('Return quantity for Browser Nonstock Service').fill('1')
+  await page.getByLabel('Return quantity for Mixed item 0').fill('1')
+  await page.getByRole('button', { name: 'Calculate estimate' }).click()
+  await page.getByText('Estimated return amount: INR 20.00').waitFor()
+  assert.equal(await page.getByLabel('Stock disposition — Browser Nonstock Service').count(), 0)
+  await page.getByLabel('Stock disposition — Mixed item 0').selectOption('restock')
+  await page.getByLabel('Return reason').fill('Mixed inventory credit adjustment')
+  await page.getByRole('checkbox', { name: /reduction of unpaid credit/ }).check()
+  const creditPath = prefix + '/credit-sales/business-invoices/' + credit.id
+  const creditReturnPosted = page.waitForResponse(r => r.url().endsWith(creditPath + '/returns') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Record credit return' }).click()
+  const creditReturn = await creditReturnPosted
+  assert.equal(creditReturn.status(), 200)
+  assert.equal((await creditReturn.json()).total, 20)
+  const creditReturnLines = creditReturn.request().postDataJSON().lines
+  for (const line of credit.lines)
+    assert.equal(creditReturnLines.find(x => x.lineId === line.id).restock, line.inventoryMode === 'StockManaged')
+  assert.equal((await get(creditPath + '?locationId=' + locationId)).outstanding, 10)
+  assert.equal(await cash(), startingCash + 20)
+  assert.equal(await trackedStock(), startingStock - 1)
+  await noStock()
+  await page.getByText(/Return #\d+ recorded: INR 20\.00/).waitFor()
+  await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-credit-return.png', output)), fullPage: true })
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Customers' }).click()
+  await page.getByLabel('Search customers').fill(customerName)
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: 'Credit ledger for ' + customerName }).click()
+  await page.getByRole('button', { name: 'Receive payment #' + credit.id, exact: true }).click()
+  const panel = page.getByRole('region', { name: 'Invoice payment' })
+  await panel.getByLabel('Cash received (INR)').fill('10')
+  await panel.getByRole('checkbox', { name: 'Cash already received for this invoice.' }).check()
+  const collectionPath = prefix + '/customers/' + customer.id + '/credit-invoices/' + credit.id + '/payments'
+  const collectionPosted = page.waitForResponse(r => r.url().endsWith(collectionPath) && r.request().method() === 'POST')
+  await panel.getByRole('button', { name: 'Record payment' }).click()
+  const collection = await collectionPosted
+  assert.equal(collection.status(), 200)
+  assert.equal((await collection.json()).amount, 10)
+  await page.getByText(/Payment #\d+ recorded/).waitFor()
+  assert.equal((await get(creditPath + '?locationId=' + locationId)).outstanding, 0)
+  assert.equal(await cash(), startingCash + 30)
+  assert.equal(await trackedStock(), startingStock - 1)
+  await noStock()
+  console.log('PASS mixed credit checkout, partial credit return, collection and cash/stock reconciliation')
+
   // Exercise the real Owner language selector and persisted billing settings.
   await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Business Settings' }).click()
   await page.getByRole('tab', { name: 'General', exact: true }).click()
