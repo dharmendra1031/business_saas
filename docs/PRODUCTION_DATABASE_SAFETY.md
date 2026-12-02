@@ -80,6 +80,44 @@ RetailCashRegister__ClosingEnabled=true
 
 The released host rejects incomplete cash lifecycle settings at startup. Credit posting also requires collections; exchanges and credit returns require return posting. Other existing capabilities remain explicitly controlled by their existing flags; do not enable an unapproved business workflow merely to pass readiness. Physical RDLC printing still requires a supported Windows host and acceptance of the actual printer. Keep live payment disabled until separately approved. Never use Development or RetailAcceptance as a live-host workaround.
 
+
+### FOOD-01 / Without Stock release (verified CI baseline 92ec5a1)
+
+In addition to the Retail cash lifecycle switches above, the exact configuration exercised by the successful isolated Production-mode browser run is:
+
+```text
+ASPNETCORE_ENVIRONMENT=Production
+DOTNET_ENVIRONMENT=Production
+RetailInventory__UntrackedEnabled=true
+RetailInventory__UntrackedCheckoutTestEnabled=false
+RetailReturns__PostingEnabled=true
+RetailExchanges__PostingEnabled=true
+RetailCredit__PostingEnabled=true
+RetailCredit__CollectionsEnabled=true
+RetailCredit__ReturnsEnabled=true
+RetailSales__AlternateUnitsEnabled=true
+Payments__Enabled=false
+Payments__AllowLive=false
+Razorpay__Mode=Test
+```
+
+Credit and alternate units are enabled here to reproduce the tested scope; any deliberately narrower merchant release requires its own acceptance. Both release switches default to false in source control. Set deployment secrets outside Git. The test-only switch must never be enabled on a Production or Staging host. Untracked activation requires the Retail release, cash return/exchange settings and credit return when credit posting is enabled. Treat these settings as startup configuration; restart after approved changes. Do not turn off the Untracked switch as an emergency rollback after posting non-stock transactions: historical reversal paths require the enabled policy. Pause new provisioning using the platform controls while preserving existing tenant operations; review transaction history and a forward recovery plan before changing host release settings.
+
+After the approved staging rehearsal, the MFA-verified platform owner may set the Food & Restaurant release state to Available, limited to FOOD-01. Do not change the parent classification, subtype ID 101, or activate other subtypes. Existing business access is separate from the new-provisioning pause. Validate that the eligibility list offers only Food & Snacks Shop under that parent.
+
+Operator sign-off remains mandatory before live merchant deployment:
+
+| Gate | Evidence required on intended staging/production infrastructure |
+| --- | --- |
+| Release identity | Approved commit, build hash, Windows hosting/runtime, real SQL Server target, exact environment and approved flags |
+| Database | Reviewed migration script, verified off-host backup and separate restore, measured recovery time and recovery point, migration history and reconciliation |
+| Transport and secrets | Valid HTTPS certificate/renewal, restricted SQL credentials, protected key ring/certificate and access permissions, trusted proxy policy if applicable, allowed host configuration |
+| Security | Staging preflight, MFA and role/location/tenant checks, no public signup, no live payment, restart with persisted keys |
+| Operational acceptance | Real scanner and A4/80mm printer tests, representative concurrent load, monitoring/alerting, support and rollback owner |
+| Release approval | Recorded operator decision; no merchant activation until all applicable gates pass |
+
+CI evidence: [Build 46872100355](https://github.com/dharmendra1031/business_saas/actions/runs/46872100355). This proves isolated test-host transactions and database recovery, not the intended merchant server or hardware.
+
 ## Staging measurement before deployment
 
 Use [API Performance Baseline](PERFORMANCE_BASELINE.md) on an isolated staging system with synthetic users and records. Capture the API commit and SQL Server environment. Do not use merchant credentials or point the smoke script at production; a passing localhost test is not a production load test.
