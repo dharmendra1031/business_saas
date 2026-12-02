@@ -1418,6 +1418,64 @@ try {
   }
 
   {
+    const t = await scenario('owner-optional-cash-register', {
+      role: 'Owner', hasProducts: true, ownerPos: true
+    })
+    let registerOn = true
+    let revision = 0
+    let writes = 0
+    const settings = () => ({
+      cashSalesEnabled: true, cashRegisterEnabled: registerOn, creditSalesEnabled: false,
+      creditAvailable: false, revision, salesPaused: false,
+      allowProductPriceEditing: false, preventSellingBelowCost: false, enableDiscount: false,
+      discountType: 'FixedAmount', maximumDiscountLimit: 0
+    })
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Owner', true, 0, 1, 1, false, false, true),
+      cashPaymentEnabled: true, cashRegisterRequired: registerOn, cashRegisterOpeningEnabled: registerOn
+    }))
+    await t.page.route('**/api/businesses/1/billing-settings', route => {
+      if (route.request().method() === 'GET') return response(route, 200, settings())
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedRevision, revision)
+      assert.equal(request.cashSalesEnabled, true)
+      assert.equal(request.cashRegisterEnabled, false)
+      assert.equal(request.creditSalesEnabled, false)
+      writes++
+      registerOn = false
+      revision++
+      return response(route, 200, { settings: settings(), unchanged: false })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [{
+      id: 451, name: 'Optional Register Item', sku: 'OPTIONAL-451', barcode: null,
+      salePrice: 20, available: 5, unitCode: 'PCS'
+    }]))
+    await t.login()
+    await t.page.locator('.business-preview-nav').filter({ hasText: 'Business Settings' }).click()
+    await t.page.getByRole('tab', { name: 'Billing & Payments' }).click()
+    const toggle = t.page.locator('#billing-register-toggle')
+    await toggle.waitFor()
+    assert.equal(await toggle.isChecked(), true)
+    await toggle.uncheck()
+    await t.page.getByLabel('Reason for changing billing settings').fill('Disable optional register management')
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
+    await t.page.getByText('Billing preferences saved.', { exact: false }).waitFor()
+    assert.equal(writes, 1)
+    assert.equal(await toggle.isChecked(), false)
+    assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), true)
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
+    const add = t.page.getByRole('button', { name: /Add Optional Register Item/ })
+    await add.waitFor()
+    assert.equal(await add.isDisabled(), false)
+    await add.click()
+    assert.equal(await t.page.getByRole('region', { name: 'Cash register' }).count(), 0)
+    assert.equal(await t.page.getByRole('button', { name: 'Pay / Checkout', exact: true }).isDisabled(), false)
+    await t.check()
+    await t.context.close()
+    console.log('PASS Owner cash register OFF setting retains cash billing without opening panel')
+  }
+
+  {
     const t = await scenario('owner-billing-load-failure-recovery', {
       role: 'Owner', hasProducts: true, ownerPos: true
     })
