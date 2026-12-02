@@ -4,14 +4,16 @@ import { ArrowLeft, ArrowRight, Building2, CheckCircle2, ShieldCheck, Store, Use
 import { api, ApiResponseError, operationKey, post, SessionExpiredError, type BusinessMarket, type BusinessType } from './api'
 
 type VerifiedOwner = { id: number; email: string; verified: boolean }
+type ProvisioningSubtype = { id: number; businessTypeId: number; code: string; name: string }
 type ProvisioningEligibility = {
   types: BusinessType[]
+  subtypes?: ProvisioningSubtype[]
   block: { code: string; message: string } | null
   trialDays: number | null
 }
 type ProvisioningResult = { id: number; alreadyExists: boolean; trialEndsAtUtc: string }
 type PendingProvision = {
-  name: string; businessTypeId: number; countryCode: string; currencyCode: string;
+  name: string; businessTypeId: number; businessSubtypeId?: number | null; countryCode: string; currencyCode: string;
   timeZoneId: string; ownerEmail: string; locationName: string; planCode: 'STARTER';
   requestKey: string; expectedTrialDays: number
 }
@@ -22,6 +24,7 @@ function readPending(storageKey: string): Recovery {
     if (!raw) return { payload: null, blocked: false }
     const p = JSON.parse(raw) as PendingProvision
     if (!p || !Number.isSafeInteger(p.businessTypeId) || p.businessTypeId <= 0 ||
+        (p.businessSubtypeId != null && (!Number.isSafeInteger(p.businessSubtypeId) || p.businessSubtypeId <= 0)) ||
         p.planCode !== 'STARTER' || !Number.isInteger(p.expectedTrialDays) ||
         p.expectedTrialDays < 1 || p.expectedTrialDays > 90 ||
         ![p.name,p.countryCode,p.currencyCode,p.timeZoneId,p.ownerEmail,p.locationName,p.requestKey].every(x => typeof x === 'string' && x.trim().length > 0) ||
@@ -61,6 +64,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
   const [completedPayload, setCompletedPayload] = useState<PendingProvision | null>(null)
   const [step, setStep] = useState(0)
   const [types, setTypes] = useState<BusinessType[]>([])
+  const [subtypes, setSubtypes] = useState<ProvisioningSubtype[]>([])
   const [markets, setMarkets] = useState<BusinessMarket[]>([])
   const [trialDays, setTrialDays] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
@@ -69,6 +73,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
 
   const [name, setName] = useState('')
   const [typeId, setTypeId] = useState(0)
+  const [subtypeId, setSubtypeId] = useState<number | null>(null)
   const [countryCode, setCountryCode] = useState('')
   const market = markets.find(x => x.code === countryCode)
   const [currency, setCurrency] = useState('')
@@ -99,6 +104,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
     ]).then(([eligibility, availableMarkets]) => {
       if (controller.signal.aborted) return
       setTypes(eligibility.types)
+      setSubtypes(eligibility.subtypes ?? [])
       setMarkets(availableMarkets)
       setTrialDays(eligibility.trialDays)
       setLoadError(eligibility.block?.message ?? '')
@@ -196,6 +202,12 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
           cause.status >= 500 || cause.status === 408
         if (!uncertain) {
           try { clearPending(storageKey,payload) } catch { /* Retain the original request if storage is unavailable. */ }
+          if (cause instanceof ApiResponseError && cause.code === 'BUSINESS_SUBTYPE_NOT_AVAILABLE') {
+            setConfirmed(false)
+            setStep(0)
+            setLoading(true)
+            setRefresh(value => value + 1)
+          }
           if (cause instanceof ApiResponseError && cause.code === 'TRIAL_DURATION_CHANGED') {
             setConfirmed(false)
             setLoading(true)
@@ -212,7 +224,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
     event.preventDefault()
     if (actionLock.current || busy || !owner || !market || !canSubmit || trialDays === null) return
     await submitProvision({
-      name: name.trim(), businessTypeId: typeId, countryCode,
+      name: name.trim(), businessTypeId: typeId, businessSubtypeId: subtypeId, countryCode,
       currencyCode: currency, timeZoneId: timeZone,
       ownerEmail: owner.email, locationName: location.trim(),
       planCode: 'STARTER', requestKey: key, expectedTrialDays: trialDays
@@ -220,8 +232,11 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
   }
 
   const currentType = types.find(x => x.id === typeId)
+  const availableSubtypes = subtypes.filter(x => x.businessTypeId === typeId)
+  const currentSubtype = availableSubtypes.find(x => x.id === subtypeId)
   const canProceedDetails = name.trim().length >= 2 && name.trim().length <= 150 &&
-    types.some(x => x.id === typeId) && !!market && market.currencies.includes(currency) &&
+    types.some(x => x.id === typeId) && (subtypeId === null || !!currentSubtype) &&
+    !!market && market.currencies.includes(currency) &&
     market.timeZones.includes(timeZone)
   const validLocation = location.trim().length >= 2 && location.trim().length <= 100
   const canSubmit = confirmed && canProceedDetails && validLocation &&
@@ -252,6 +267,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
     <p role="status">An earlier creation request may have completed. Retry uses exactly the same details and request key.</p>
     <dl className="provision-review">
       <div><dt>Business</dt><dd>{recovery.payload.name}</dd></div>
+      <div><dt>Subtype ID</dt><dd>{recovery.payload.businessSubtypeId ?? 'Not specified'}</dd></div>
       <div><dt>Owner</dt><dd>{recovery.payload.ownerEmail}</dd></div>
       <div><dt>Market</dt><dd>{recovery.payload.countryCode} · {recovery.payload.currencyCode}</dd></div>
       <div><dt>Timezone</dt><dd>{recovery.payload.timeZoneId}</dd></div>
@@ -314,7 +330,19 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
               <div>
                 <label className="form-label" htmlFor="provision-type">Business Type *</label>
                 <MasterLookup id="provision-type" title="Select business type" value={typeId}
-                  options={types} emptyLabel="Select business type" onChange={setTypeId} />
+                  options={types} emptyLabel="Select business type" onChange={id => {
+                    setTypeId(id); setSubtypeId(null); setConfirmed(false)
+                  }} />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="provision-subtype">Business Subtype (optional)</label>
+                <select id="provision-subtype" className="form-select" value={subtypeId ?? ''} disabled={!currentType}
+                  onChange={event => { setSubtypeId(event.target.value ? Number(event.target.value) : null); setConfirmed(false) }}>
+                  <option value="">Not specified</option>
+                  {subtypeId !== null && !currentSubtype && <option value={subtypeId} disabled>Previously selected subtype unavailable</option>}
+                  {availableSubtypes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+                {subtypeId !== null && !currentSubtype && <small className="text-danger">Choose an available subtype or Not specified.</small>}
               </div>
               <div>
                 <label className="form-label" htmlFor="provision-country">Country *</label>
@@ -437,6 +465,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
           <dl className="provision-review">
             <div><dt>Business</dt><dd>{name.trim()}</dd></div>
             <div><dt>Type</dt><dd>{currentType?.name}</dd></div>
+             <div><dt>Subtype</dt><dd>{currentSubtype?.name ?? 'Not specified'}</dd></div>
             <div><dt>Owner</dt><dd>{owner?.email} <span className="provision-verified">Approved</span></dd></div>
             <div><dt>Market</dt><dd>{market?.name} · {currency}</dd></div>
             <div><dt>Timezone</dt><dd>{timeZone}</dd></div>

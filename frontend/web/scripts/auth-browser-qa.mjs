@@ -4446,6 +4446,8 @@ try {
     let trialDays = 14
     await t.page.route('**/api/platform/provisioning-eligibility', route => response(route, 200, {
       types: eligible ? [{ id: 1, code: 'RETAIL', name: 'Retail' }] : [],
+      subtypes: eligible ? [{ id: 1, businessTypeId: 1, code: 'RET-01', name: 'Kirana Store' },
+        { id: 2, businessTypeId: 1, code: 'RET-02', name: 'Supermarket' }] : [],
       block: eligible ? null : block,
       trialDays
     }))
@@ -4671,6 +4673,7 @@ try {
     assert.deepEqual(await provisionLayout(), beforeLookup, 'Business type lookup must not resize the creation form')
     await t.page.locator('#provision-type-search-option-1').click()
     await typeDialog.waitFor({ state: 'hidden' })
+    await t.page.getByLabel('Business Subtype (optional)', { exact: true }).selectOption('1')
     await t.page.getByLabel('Country').selectOption('IN')
     assert.equal(await t.page.getByLabel('Currency').inputValue(), 'INR')
     assert.equal(await t.page.getByLabel('Timezone').inputValue(), 'Asia/Kolkata')
@@ -4774,6 +4777,8 @@ try {
       await t.page.getByText(/Trial ends .*(8|20):30.*Asia\/Kolkata/).waitFor()
       assert.equal(await t.page.locator('time').getAttribute('datetime'), '2026-12-07T15:00:00Z')
       assert.equal(submissions.length, 3)
+      assert.equal(submissions[0].businessSubtypeId, 1)
+      assert.equal(submissions[1].businessSubtypeId, 1)
       assert.equal(submissions[0].expectedTrialDays, 14)
       assert.equal(submissions[1].expectedTrialDays, 21)
       assert.ok(submissions[1].requestKey)

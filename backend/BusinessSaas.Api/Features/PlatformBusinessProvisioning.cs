@@ -28,7 +28,12 @@ public static class PlatformBusinessProvisioning
             var block = trialDays is null ? TrialUnavailable :
                 types.Count == 0 ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
             if (block is not null) types.Clear();
-            return Results.Ok(new { types, block, trialDays });
+            var typeIds = types.Select(x => x.Id).ToArray();
+            var subtypes = await db.BusinessSubtypes.AsNoTracking()
+                .Where(x => x.IsActive && typeIds.Contains(x.BusinessTypeId))
+                .OrderBy(x => x.Name).ThenBy(x => x.Id)
+                .Select(x => new { x.Id, x.BusinessTypeId, x.Code, x.Name }).ToListAsync();
+            return Results.Ok(new { types, subtypes, block, trialDays });
         });
 
         group.MapGet("/owner-lookup", async (string? email, ClaimsPrincipal actor,
@@ -122,7 +127,7 @@ public static class PlatformBusinessProvisioning
 
             if (name.Length is < 2 or > 150 || email.Length is < 5 or > 254 ||
                 location.Length is < 2 or > 100 || key.Length is < 12 or > 80 ||
-                plan != TrialPlanCode)
+                plan != TrialPlanCode || request.BusinessSubtypeId is <= 0)
                 return Results.BadRequest(new
                 {
                     message = "Provide a business name, verified owner, first location and a valid Starter trial."
@@ -153,6 +158,7 @@ public static class PlatformBusinessProvisioning
                     .Where(x => x.BusinessId == existing.Id)
                     .Select(x => new { x.PlanCode, x.TrialEndsAtUtc }).SingleOrDefaultAsync();
                 var matches = existing.Name == name && existing.BusinessTypeId == request.BusinessTypeId &&
+                    existing.BusinessSubtypeId == request.BusinessSubtypeId &&
                     existing.CountryCode == country && existing.CurrencyCode == currency &&
                     existing.TimeZoneId == zone && firstLocation == location && subscription?.PlanCode == plan;
                 return matches ? Results.Ok(new { existing.Id, alreadyExists = true, subscription!.TrialEndsAtUtc }) :
@@ -193,6 +199,10 @@ public static class PlatformBusinessProvisioning
                     .Select(x => x.Code).SingleOrDefaultAsync();
                 var block = typeCode is null ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
                 if (block is not null) return Results.Conflict(block);
+                if (request.BusinessSubtypeId is long subtypeId && !await db.BusinessSubtypes.AnyAsync(x =>
+                    x.Id == subtypeId && x.BusinessTypeId == request.BusinessTypeId && x.IsActive))
+                    return Results.Conflict(new ProvisioningBlock("BUSINESS_SUBTYPE_NOT_AVAILABLE",
+                        "The selected subtype is no longer available for this business type. Review the business details."));
                 if (await db.BusinessUsers.AnyAsync(x => x.UserId == owner.Id && x.RoleCode != "Owner"))
                     return Results.Conflict(new { message = "A staff account cannot be assigned as a business owner." });
 
@@ -200,6 +210,7 @@ public static class PlatformBusinessProvisioning
                 {
                     Name = name,
                     BusinessTypeId = request.BusinessTypeId,
+                    BusinessSubtypeId = request.BusinessSubtypeId,
                     CreatedByUserId = owner.Id,
                     CreationKey = key,
                     CountryCode = country,
@@ -231,7 +242,8 @@ public static class PlatformBusinessProvisioning
                     TargetType = "Business",
                     TargetId = business.Id,
                     Reason = "Platform provisioning: approved account assigned as Owner",
-                    NewValue = $"OwnerUserId:{owner.Id}"
+                    NewValue = $"OwnerUserId:{owner.Id}" + (business.BusinessSubtypeId is long assignedSubtype
+                        ? $";BusinessSubtypeId:{assignedSubtype}" : "")
                 });
                 await db.SaveChangesAsync();
                 await transaction.CommitAsync();
@@ -284,5 +296,6 @@ public static class PlatformBusinessProvisioning
     private sealed record ProvisionBusinessRequest(
         string? Name, long BusinessTypeId, string? CountryCode,
         string? CurrencyCode, string? TimeZoneId, string? OwnerEmail,
-        string? LocationName, string? PlanCode, string? RequestKey, int? ExpectedTrialDays);
+        string? LocationName, string? PlanCode, string? RequestKey, int? ExpectedTrialDays,
+        long? BusinessSubtypeId = null);
 }

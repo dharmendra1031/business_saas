@@ -295,10 +295,39 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.True(audit[1].ActorUserId > 0);
         }
 
+        var eligibility = await admin.GetFromJsonAsync<JsonElement>("/api/platform/provisioning-eligibility");
+        var eligibleSubtypes = eligibility.GetProperty("subtypes").EnumerateArray().ToArray();
+        Assert.Equal(20, eligibleSubtypes.Length);
+        Assert.All(eligibleSubtypes, x => Assert.Equal(1L, x.GetProperty("businessTypeId").GetInt64()));
+        var inactiveRetail = await Post(admin, subtypePath, new
+        {
+            businessTypeId = 1, code = "QA-INACTIVE-" + Guid.NewGuid().ToString("N")[..12],
+            name = "QA inactive Retail " + Guid.NewGuid().ToString("N"), isActive = false,
+            reason = "SQL provisioning validation test"
+        });
+        Assert.Equal(HttpStatusCode.Created, inactiveRetail.StatusCode);
+        var inactiveRetailId = (await inactiveRetail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        object ProvisionWithSubtype(long? selectedSubtype, string key) => new
+        {
+            name = "SQL Retail Shop", businessTypeId = 1, businessSubtypeId = selectedSubtype,
+            countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
+            ownerEmail = "sql-owner@example.test", locationName = "Main Shop",
+            planCode = "STARTER", requestKey = key
+        };
+        foreach (var unavailable in new[] { 101L, long.MaxValue, inactiveRetailId })
+        {
+            var rejected = await Post(admin, "/api/platform/businesses",
+                ProvisionWithSubtype(unavailable, "subtype-rejection-20261202"));
+            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            Assert.Equal("BUSINESS_SUBTYPE_NOT_AVAILABLE",
+                (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
+
         var creation = new
         {
             name = "SQL Retail Shop",
             businessTypeId = 1,
+            businessSubtypeId = 1L,
             countryCode = "IN",
             currencyCode = "INR",
             timeZoneId = "Asia/Kolkata",
@@ -322,6 +351,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
 
         Assert.True(ids[0] > 0);
         Assert.Equal(ids[0], ids[1]);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, "/api/platform/businesses",
+            ProvisionWithSubtype(2, creation.requestKey))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, "/api/platform/businesses",
+            ProvisionWithSubtype(null, creation.requestKey))).StatusCode);
         var directory = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/businesses?search=SQL&ownerEmail=SQL-OWNER&businessTypeId=1&planCode=STARTER&status=Trial&pageSize=1");
         Assert.Equal(1, directory.GetProperty("total").GetInt32());
@@ -331,13 +364,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Equal(1, await db.Businesses.CountAsync(x => x.Id == ids[0]));
-            Assert.Null(await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+            Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
             // Test assignment and rejection in a disposable transaction, leaving the existing workflow untouched.
             await using (var subtypeTransaction = await db.Database.BeginTransactionAsync())
             {
                 await db.Database.ExecuteSqlInterpolatedAsync(
-                    $"UPDATE [Businesses] SET [BusinessSubtypeId] = {1L} WHERE [Id] = {ids[0]}");
-                Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+                     $"UPDATE [Businesses] SET [BusinessSubtypeId] = {2L} WHERE [Id] = {ids[0]}");
+                Assert.Equal(2L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
                 var wrongType = await Assert.ThrowsAsync<SqlException>(async () =>
                 {
                     await db.Database.ExecuteSqlInterpolatedAsync(
@@ -346,7 +379,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 Assert.Equal(547, wrongType.Number);
                 await subtypeTransaction.RollbackAsync();
             }
-            Assert.Null(await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+            Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
             Assert.Equal(1, await db.BusinessUsers.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessLocations.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessSubscriptions.CountAsync(x => x.BusinessId == ids[0]));
