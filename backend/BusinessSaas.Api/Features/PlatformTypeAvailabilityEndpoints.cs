@@ -11,6 +11,7 @@ public static class PlatformTypeAvailabilityEndpoints
 
     public static void MapPlatformTypeAvailability(this WebApplication app)
     {
+        app.MapPlatformBusinessSubtypes();
         var group = app.MapGroup("/api/platform/business-type-controls").RequireAuthorization();
 
         group.MapGet("", async (ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>

@@ -4,6 +4,7 @@ import {
   RefreshCw, ShieldCheck, Wrench
 } from 'lucide-react'
 import { api, post, SessionExpiredError } from './api'
+import PlatformBusinessSubtypes from './PlatformBusinessSubtypes'
 
 export type AvailabilityView = 'types' | 'modules' | 'maintenance' | 'announcements'
 type ReleaseState = 'Available' | 'Coming Soon' | 'Under Construction' | 'Paused' | 'Retired'
@@ -594,6 +595,7 @@ function AnnouncementsPreview() {
 }
 
 export default function PlatformAvailabilityPreview({ view }: { view: AvailabilityView }) {
+  const [manageSubtypes, setManageSubtypes] = useState(false)
   const definition = viewDetails[view]
   const Icon = definition.Icon
   return <div className="platform-release-controls">
@@ -601,7 +603,12 @@ export default function PlatformAvailabilityPreview({ view }: { view: Availabili
       <span className="platform-preview-panel-icon"><Icon size={20} /></span>
       <div><h2>{definition.title}</h2><p>{definition.description}</p></div>
     </div>
-    {view === 'types' && <BusinessTypePreview />}
+    {view === 'types' && <>
+      <button type="button" className="btn btn-outline-secondary btn-sm mb-3" onClick={() => setManageSubtypes(value => !value)}>
+        {manageSubtypes ? 'Back to business type availability' : 'Manage business subtypes'}
+      </button>
+      {manageSubtypes ? <PlatformBusinessSubtypes /> : <BusinessTypePreview />}
+    </>}
     {view === 'modules' && <ModuleReleasePreview />}
     {view === 'maintenance' && <MaintenancePreview />}
     {view === 'announcements' && <AnnouncementsPreview />}

@@ -210,6 +210,36 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         await BusinessFlowTests.SignInProvisioningAdmin(factory.Services, admin,
             "sql-platform-admin@example.test", "sql-owner@example.test");
 
+        const string subtypePath = "/api/platform/business-subtypes";
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(subtypePath + "?businessTypeId=1")).StatusCode);
+        var retailSubtypes = await admin.GetFromJsonAsync<JsonElement>(subtypePath + "?businessTypeId=1");
+        Assert.Equal(20, retailSubtypes.GetArrayLength());
+        var subtypeCode = "QA-" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+        object SubtypePayload(long parent, string name, bool active, string? expectedName = null, bool? expectedActive = null) =>
+            new { businessTypeId = parent, code = subtypeCode, name, isActive = active,
+                reason = "SQL regression classification test", expectedName, expectedIsActive = expectedActive };
+        var subtypeName = "QA subtype " + subtypeCode;
+        var subtypeRequest = SubtypePayload(2, subtypeName, true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, subtypePath, subtypeRequest)).StatusCode);
+        var subtypeCreated = await Post(admin, subtypePath, subtypeRequest);
+        Assert.Equal(HttpStatusCode.Created, subtypeCreated.StatusCode);
+        var subtypeId = (await subtypeCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, subtypePath, subtypeRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(1, subtypeName, false, subtypeName, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(2, subtypeName, false, subtypeName, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(2, subtypeName, true, subtypeName, true))).StatusCode);
+        using (var subtypeScope = factory.Services.CreateScope())
+        {
+            var subtypeDb = subtypeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False((await subtypeDb.BusinessSubtypes.SingleAsync(x => x.Id == subtypeId)).IsActive);
+            Assert.False((await subtypeDb.BusinessTypes.SingleAsync(x => x.Id == 2)).IsSupported);
+            Assert.Equal(2, await subtypeDb.PlatformAuditEvents.CountAsync(x =>
+                x.TargetType == "BusinessSubtype" && x.TargetId == subtypeId));
+        }
+
         const string catalogue = "/api/platform/global-products";
         object CatalogueItem(string barcode, string name = "QA Catalogue item", string pack = "70g",
             string unit = "PCS", bool active = true, int? revision = null) =>
