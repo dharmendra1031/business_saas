@@ -481,6 +481,78 @@ public sealed class RetailProductTests
         Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("A4")]
+    [InlineData("Thermal80")]
+    [Trait("Renderer", "Windows")]
+    public async Task Food_01_posted_mixed_receipt_renders_through_authorized_pdf_endpoint(string paper)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "false");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(connection));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        await Register(owner, "food-print-owner@example.test");
+        await Register(stranger, "food-print-stranger@example.test");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "Food & Snacks Print Acceptance", "food-print-acceptance", 2);
+        long locationId, trackedId, untrackedId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            business.BusinessSubtypeId = 101;
+            business.ReceiptPaperSize = paper;
+            RetailModule.AddBusinessDefaults(db, businessId);
+            await db.SaveChangesAsync();
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var tracked = new RetailProduct { BusinessId = businessId, CategoryId = categoryId, UnitId = unitId,
+                Name = "Cold Drink", Sku = "FOOD-PRINT-STOCK", SalePrice = 10m, InventoryMode = "StockManaged" };
+            var untracked = new RetailProduct { BusinessId = businessId, CategoryId = categoryId, UnitId = unitId,
+                Name = "Samosa", Sku = "FOOD-PRINT-SAMOSA", SalePrice = 15m, InventoryMode = "Untracked", UntrackedUnitCost = 8m };
+            db.RetailProducts.AddRange(tracked, untracked);
+            await db.SaveChangesAsync();
+            trackedId = tracked.Id;
+            untrackedId = untracked.Id;
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        using var opening = await Post(owner, prefix + "/stock/locations/" + locationId + "/opening/bulk",
+            new { items = new[] { new { productId = trackedId, quantity = 5m, openingUnitCost = 4m } } });
+        Assert.True(opening.IsSuccessStatusCode, await opening.Content.ReadAsStringAsync());
+        using var posted = await Post(owner, prefix + "/cash-sales", new {
+            locationId, requestKey = "food-print-mixed-sale", tendered = 25m,
+            lines = new[] {
+                new { productId = trackedId, quantity = 1m, expectedUnitPrice = 10m, expectedInventoryMode = "StockManaged" },
+                new { productId = untrackedId, quantity = 1m, expectedUnitPrice = 15m, expectedInventoryMode = "Untracked" }
+            }
+        });
+        Assert.True(posted.IsSuccessStatusCode, await posted.Content.ReadAsStringAsync());
+        var receipt = await posted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(25m, receipt.GetProperty("total").GetDecimal());
+        var path = prefix + "/cash-sales/business-receipts/" + receipt.GetProperty("id").GetInt64() + "/pdf?locationId=" + locationId;
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(path)).StatusCode);
+        using var pdf = await owner.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, pdf.StatusCode);
+        Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
+        var bytes = await pdf.Content.ReadAsByteArrayAsync();
+        Assert.True(bytes.AsSpan().StartsWith("%PDF-"u8));
+        Assert.True(bytes.Length > 1000);
+    }
+
     [Fact]
     public async Task Isolated_untracked_cash_checkout_posts_financial_history_without_stock_and_preserves_atomicity()
     {

@@ -191,6 +191,7 @@ jobs:
           start_api
           node scripts/mixed-inventory-acceptance-browser.mjs
           node scripts/shop-lifecycle-browser.mjs
+          node scripts/mixed-inventory-acceptance-browser.mjs --food-01
           echo "PASS Production host mixed inventory and shop lifecycle with explicit release"
       - name: Rehearse SQL backup and restore with posted retail data
         shell: bash

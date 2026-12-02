@@ -4,8 +4,12 @@ import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
+const food = process.argv.includes('--food-01')
+const fixture = food
+  ? { email: 'sql-shop-snacks@example.test', name: 'QA Food & Snacks Shop', type: 'RESTAURANT' }
+  : { email: 'sql-mixed-inventory-owner@example.test', name: 'SQL Mixed Inventory', type: 'RETAIL' }
 const base = 'https://127.0.0.1:5173'
-const output = new URL('../qa-acceptance/', import.meta.url)
+const output = new URL(food ? '../qa-acceptance/food-01/' : '../qa-acceptance/', import.meta.url)
 await mkdir(output, { recursive: true })
 const browser = await chromium.launch({ headless: true, executablePath: process.env.RETAIL_QA_BROWSER })
 try {
@@ -20,14 +24,16 @@ try {
   }
   await page.goto(base)
   await page.getByRole('heading', { name: 'Sign in' }).waitFor()
-  await page.getByLabel('Email address').fill('sql-mixed-inventory-owner@example.test')
+  await page.getByLabel('Email address').fill(fixture.email)
   await page.getByLabel('Password').fill('TestPassword123!')
   const login = page.waitForResponse(r => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST')
   await page.getByRole('button', { name: /^Sign in/ }).click()
   assert.equal((await login).status(), 204)
   const businesses = await get('/businesses')
   assert.equal(businesses.length, 1)
-  assert.equal(businesses[0].name, 'SQL Mixed Inventory')
+  assert.equal(businesses[0].name, fixture.name)
+  assert.equal(businesses[0].typeCode, fixture.type)
+  if (food) assert.equal(businesses[0].businessSubtypeId, 101)
   assert.equal(businesses[0].roleCode, 'Owner')
   const prefix = '/businesses/' + businesses[0].id
   const dashboard = await get(prefix + '/dashboard')
@@ -38,6 +44,28 @@ try {
   assert.equal(settings.inventoryModesAvailable, true, 'inventory release must be enabled')
   const options = await get(prefix + '/products/options')
   assert.equal(options.canConfigureInventory, true)
+  if (food) assert.equal(dashboard.business.retailWorkspace, true)
+  async function arrange(path, method, data) {
+    const response = await context.request[method](base + '/api' + path, {
+      headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token }, data
+    })
+    assert.ok(response.ok(), 'Fixture arrangement failed: ' + path + ' ' + response.status())
+    return response.json()
+  }
+  if (food) {
+    // Reuse the actual provisioned FOOD-01 tenant after its first-sale shift closes.
+    // Arrange a separate priced stock item so the raw material remains untouched.
+    const tracked = await arrange(prefix + '/products', 'post', {
+      name: 'Mixed item 0', sku: 'MIX-0', salePrice: 10, inventoryMode: 'StockManaged',
+      categoryId: options.categories[0].id, unitId: options.units[0].id
+    })
+    await arrange(prefix + '/stock/locations/' + locationId + '/opening/bulk', 'post', {
+      items: [{ productId: tracked.id, quantity: 5, openingUnitCost: 4 }]
+    })
+    await arrange(prefix + '/cash-register/open', 'post', {
+      locationId, openingCash: 100, requestKey: 'food-01-advanced-browser-register'
+    })
+  }
   const savedDefault = await context.request.put(base + '/api' + prefix + '/billing-settings', {
     headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token },
     data: { cashSalesEnabled: settings.cashSalesEnabled, creditSalesEnabled: true,
@@ -232,13 +260,6 @@ try {
 
   // Arrange a new test customer, then exercise credit checkout and repayment through the UI.
   const customerName = 'Browser Mixed Credit Customer'
-  async function arrange(path, method, data) {
-    const response = await context.request[method](base + '/api' + path, {
-      headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token }, data
-    })
-    assert.ok(response.ok(), 'Fixture arrangement failed: ' + path + ' ' + response.status())
-    return response.json()
-  }
   const customer = await arrange(prefix + '/customers', 'post', { name: customerName })
   await arrange(prefix + '/customers/' + customer.id + '/credit-limit', 'put',
     { limit: 100, expectedLimit: 0, reason: 'Mixed credit acceptance limit' })
@@ -349,6 +370,26 @@ try {
   await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dir === 'ltr')
   assert.equal((await get(prefix + '/billing-settings')).defaultInventoryMode, 'Untracked')
   console.log('PASS real Owner inventory settings in English Hindi Arabic, RTL and three viewport widths')
+  if (food) {
+    // Linux CI proves authorization and safe renderer unavailability, not PDF rendering.
+    for (const path of [
+      prefix + '/cash-sales/business-receipts/' + mixed.id + '/pdf?locationId=' + locationId,
+      prefix + '/cash-sales/business-receipts/' + exchange.replacementSaleId + '/pdf?locationId=' + locationId,
+      prefix + '/credit-sales/business-invoices/' + credit.id + '/pdf?locationId=' + locationId
+    ]) {
+      const response = await context.request.get(base + '/api' + path)
+      assert.equal(response.status(), 503)
+      assert.match(await response.text(), /Windows report host/)
+    }
+    const raw = (await get(stockPath + '?search=SHOP-BROWSER-STOCK')).items
+    assert.equal(raw.length, 1)
+    assert.equal(raw[0].quantity, 10)
+    await arrange(prefix + '/cash-register/' + register.session.id + '/close', 'post', {
+      locationId, expectedCash: startingCash + 30, actualCash: startingCash + 30,
+      requestKey: 'food-01-advanced-browser-close', reason: ''
+    })
+    console.log('PASS FOOD-01 advanced mixed hold, refund, exchange, credit collection, PDF route and closing')
+  }
   assert.deepEqual(errors, [])
   console.log('PASS real isolated HTTPS/SQL browser: inherited nonstock creation, standalone/mixed checkout, mixed refund and cash/stock reconciliation')
   await context.close()
