@@ -316,11 +316,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         };
         foreach (var unavailable in new[] { 101L, long.MaxValue, inactiveRetailId })
         {
-            var rejected = await Post(admin, "/api/platform/businesses",
+            var subtypeRejected = await Post(admin, "/api/platform/businesses",
                 ProvisionWithSubtype(unavailable, "subtype-rejection-20261202"));
-            Assert.Equal(HttpStatusCode.Conflict, rejected.StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, subtypeRejected.StatusCode);
             Assert.Equal("BUSINESS_SUBTYPE_NOT_AVAILABLE",
-                (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+                (await subtypeRejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         }
 
         var creation = new
