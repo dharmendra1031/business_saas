@@ -9,7 +9,11 @@ import GlobalProductPicker, { type AdoptedProduct } from './GlobalProductPicker'
 import BulkProductSetup from './BulkProductSetup'
 import { useLocalization } from './Localization'
 
+type InventoryMode = 'StockManaged' | 'Untracked'
+
 interface Product {
+  inventoryMode?: InventoryMode
+  untrackedUnitCost?: number | null
   id: number
   globalProductId?: number | null
   name: string
@@ -48,9 +52,17 @@ interface CatalogOptions {
   categories: CatalogOption[]
   units: CatalogOption[]
   brands: CatalogOption[]
+  defaultInventoryMode?: InventoryMode
+  inventoryModesAvailable?: boolean
+  canConfigureInventory?: boolean
 }
 
 interface ProductForm {
+  inventoryMode: InventoryMode
+  expectedInventoryMode: InventoryMode
+  untrackedUnitCost: string
+  originalUnitCost: string
+  inventoryChangeReason: string
   name: string
   sku: string
   barcode: string
@@ -65,6 +77,8 @@ interface ProductForm {
 }
 
 const initialForm: ProductForm = {
+  inventoryMode: 'StockManaged', expectedInventoryMode: 'StockManaged',
+  untrackedUnitCost: '', originalUnitCost: '', inventoryChangeReason: '',
   name: '', sku: '', barcode: '', categoryId: 0, unitId: 0, conversions: [], brandId: 0,
   salePrice: '', reorderLevel: '', taxClassification: '', isActive: true
 }
@@ -183,6 +197,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   function newProductForm(options: CatalogOptions): ProductForm {
     return {
       ...initialForm,
+      inventoryMode: embedded && options.canConfigureInventory ? 'StockManaged' : options.defaultInventoryMode ?? 'StockManaged',
       categoryId: options.categories.find(item => item.parentId == null && item.isActive && item.name === 'General')?.id
         ?? options.categories.find(item => item.parentId == null && item.isActive)?.id ?? 0,
       unitId: options.units.find(item => item.code === 'ITEM')?.id
@@ -202,6 +217,11 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     setEditingId(item.id)
     setInlineType(null)
     setForm({
+      inventoryMode: item.inventoryMode ?? 'StockManaged',
+      expectedInventoryMode: item.inventoryMode ?? 'StockManaged',
+      untrackedUnitCost: item.untrackedUnitCost == null ? '' : String(item.untrackedUnitCost),
+      originalUnitCost: item.untrackedUnitCost == null ? '' : String(item.untrackedUnitCost),
+      inventoryChangeReason: '',
       name: item.name,
       sku: item.sku,
       barcode: item.barcode ?? '',
@@ -233,16 +253,31 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     changeForm('conversions', form.conversions.map((x, i) => i === index ? { ...x, ...value } : x))
   }
 
+  const modeChanged = editingId !== null && form.inventoryMode !== form.expectedInventoryMode
+  const inventoryValid = (!modeChanged || form.inventoryChangeReason.trim().length >= 10) &&
+    (!embedded || form.inventoryMode === 'StockManaged') &&
+    (form.untrackedUnitCost === '' || (/^\d+(?:\.\d{1,2})?$/.test(form.untrackedUnitCost) &&
+      moneyCents(form.untrackedUnitCost) >= 0 && moneyCents(form.untrackedUnitCost) <= 999999999999))
+
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!canOperate || writeLock.current || savedId !== null || needsReview || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid) return
+    if (!canOperate || writeLock.current || savedId !== null || needsReview || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid) return
 
     writeLock.current = true
     setSaving(true)
     setSkuError('')
 
+    const { inventoryMode, expectedInventoryMode, untrackedUnitCost, originalUnitCost, inventoryChangeReason, ...fields } = form
+    const costChanged = untrackedUnitCost !== originalUnitCost
     const body = {
-      ...form,
+      ...fields,
+      ...(options.inventoryModesAvailable && editingId !== null ? { expectedInventoryMode } : {}),
+      ...(options.canConfigureInventory ? {
+        inventoryMode,
+        ...(modeChanged ? { inventoryChangeReason: inventoryChangeReason.trim() } : {}),
+        ...(inventoryMode === 'Untracked' && costChanged ? untrackedUnitCost === ''
+          ? { clearUntrackedUnitCost: true } : { untrackedUnitCost: Number(untrackedUnitCost) } : {})
+      } : {}),
       name: form.name.trim(),
       sku: form.sku.trim().toUpperCase(),
       barcode: form.barcode.trim() || null,
@@ -251,13 +286,13 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
         salePrice: x.salePrice === '' ? null : moneyCents(x.salePrice) / 100 })),
       taxClassification: form.taxClassification.trim().toUpperCase(),
       salePrice: Number(form.salePrice),
-      reorderLevel: form.reorderLevel.trim() === '' ? null : Number(form.reorderLevel),
+      reorderLevel: form.inventoryMode === 'Untracked' || form.reorderLevel.trim() === '' ? null : Number(form.reorderLevel),
       ...(editingId === null ? { isActive: true } : {})
     }
 
     try {
       const result = await run('Saving product…',
-        editingId === null ? embedded ? 'Product added.' : 'Product added. Set its opening quantity from Stock when ready.'
+        editingId === null ? embedded || form.inventoryMode === 'Untracked' ? 'Product added.' : 'Product added. Set its opening quantity from Stock when ready.'
           : 'Product updated successfully.', () => editingId === null
             ? post<{ id: number }>(basePath, body)
             : api<{ id: number }>(`${basePath}/${editingId}`, { method: 'PUT', body: JSON.stringify(body) }))
@@ -452,6 +487,34 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               max={9999999999.99} step="0.01" inputMode="decimal" required
               value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
           </div>
+          {options.inventoryModesAvailable && <div className="form-wide">
+            <label className="form-label" htmlFor="product-inventory-mode">Inventory management</label>
+            <select id="product-inventory-mode" className="form-select" value={form.inventoryMode}
+              disabled={!options.canConfigureInventory || embedded}
+              onChange={event => {
+                const mode: InventoryMode = event.target.value === 'Untracked' ? 'Untracked' : 'StockManaged'
+                setForm(previous => ({ ...previous, inventoryMode: mode,
+                  reorderLevel: mode === 'Untracked' ? '' : previous.reorderLevel,
+                  untrackedUnitCost: mode === 'StockManaged' ? '' : previous.untrackedUnitCost }))
+              }}>
+              <option value="StockManaged">With stock management</option>
+              <option value="Untracked">Without stock management</option>
+            </select>
+            {embedded && form.inventoryMode === 'Untracked' && <p role="alert">Ask the owner to create a stock-managed product in Product Master for this purchase.</p>}
+            {form.inventoryMode === 'Untracked' && <div className="mt-2">
+              <label htmlFor="product-configured-cost" className="form-label">Cost price per base unit ({currencyCode}, optional)</label>
+              <input id="product-configured-cost" type="number" min="0" max="9999999999.99" step="0.01" inputMode="decimal"
+                className="form-control" disabled={!options.canConfigureInventory} value={form.untrackedUnitCost}
+                onChange={event => changeForm('untrackedUnitCost', event.target.value)} />
+              <div className="field-help">No opening stock or receiving required. Leave cost blank if unknown.</div>
+            </div>}
+            {modeChanged && <div className="mt-2">
+              <label htmlFor="product-mode-reason" className="form-label">Inventory change reason *</label>
+              <input id="product-mode-reason" className="form-control" required minLength={10} maxLength={200}
+                value={form.inventoryChangeReason} onChange={event => changeForm('inventoryChangeReason', event.target.value)} />
+              <div className="field-help">Only products without transaction history can switch modes.</div>
+            </div>}
+          </div>}
           <div>
             <label className="form-label" htmlFor="product-group">Group *</label>
             <MasterLookup id="product-group" title="Select group" value={selectedGroup} emptyLabel="Select group"
@@ -519,6 +582,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <label className="form-label" htmlFor="product-reorder">Low stock alert</label>
             <input id="product-reorder" className="form-control" type="number" min="0"
               max="9999999999.999" step="0.001" inputMode="decimal"
+              disabled={form.inventoryMode === 'Untracked'}
               value={form.reorderLevel} onChange={event => changeForm('reorderLevel', event.target.value)} />
             <div className="field-help">Leave blank to disable.</div>
           </div>
@@ -570,7 +634,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={saving || inlineSaving}
             onClick={() => { if (embedded) onCancel?.(); else { setFormOpen(false); setSkuError('') } }}>Cancel</button>
-          <ActionButton busy={saving} disabled={needsReview || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid}>Save product</ActionButton>
+          <ActionButton busy={saving} disabled={needsReview || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid}>Save product</ActionButton>
         </div>
       </form>}
 

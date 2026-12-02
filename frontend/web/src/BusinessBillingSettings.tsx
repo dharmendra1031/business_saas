@@ -23,6 +23,8 @@ interface BillingSettings extends PricingSettings {
   creditAvailable: boolean
   revision: number
   salesPaused: boolean
+  defaultInventoryMode?: 'StockManaged' | 'Untracked'
+  inventoryModesAvailable?: boolean
 }
 
 export default function BusinessBillingSettings({ businessId, canOperate, onSaved }: {
@@ -34,6 +36,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [cashEnabled, setCashEnabled] = useState(true)
   const [creditEnabled, setCreditEnabled] = useState(false)
   const [pricing, setPricing] = useState<PricingSettings | null>(null)
+  const [inventoryMode, setInventoryMode] = useState<'StockManaged' | 'Untracked'>('StockManaged')
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -41,7 +44,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [needsRefresh, setNeedsRefresh] = useState(false)
   const changed = !!settings && !!pricing && (cashEnabled !== settings.cashSalesEnabled ||
     creditEnabled !== settings.creditSalesEnabled || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
-    pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit)
+    pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit ||
+    (!!settings.inventoryModesAvailable && inventoryMode !== (settings.defaultInventoryMode ?? 'StockManaged')))
 
   useEffect(() => {
     let active = true
@@ -55,6 +59,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
         setPricing(result)
         setCashEnabled(result.cashSalesEnabled)
         setCreditEnabled(result.creditSalesEnabled)
+        setInventoryMode(result.defaultInventoryMode ?? 'StockManaged')
       })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load settings.') })
     return () => { active = false }
@@ -80,6 +85,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
             enableDiscount: pricing?.enableDiscount,
             discountType: pricing?.discountType,
             maximumDiscountLimit: pricing?.maximumDiscountLimit,
+            ...(settings.inventoryModesAvailable ? { defaultInventoryMode: inventoryMode } : {}),
             expectedRevision: settings.revision,
             reason: reason.trim()
           })
@@ -88,6 +94,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       setPricing(result.settings)
       setCashEnabled(result.settings.cashSalesEnabled)
       setCreditEnabled(result.settings.creditSalesEnabled)
+      setInventoryMode(result.settings.defaultInventoryMode ?? 'StockManaged')
       setReason('')
       onSaved()
     } catch (cause) {
@@ -149,6 +156,16 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       {!cashEnabled && creditEnabled && settings.creditAvailable && <p className="alert alert-warning" role="status">
         Cash checkout is off. Only the Owner can post credit sales.
       </p>}
+      {settings.inventoryModesAvailable && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>
+        <legend className="fs-6 fw-semibold">Inventory management</legend>
+        <label htmlFor="billing-inventory-mode" className="form-label">Default for new products</label>
+        <select id="billing-inventory-mode" className="form-select" value={inventoryMode}
+          onChange={event => setInventoryMode(event.target.value === 'Untracked' ? 'Untracked' : 'StockManaged')}>
+          <option value="StockManaged">With stock management</option>
+          <option value="Untracked">Without stock management</option>
+        </select>
+        <p className="small text-body-secondary">Existing products keep their inventory mode. The owner can override the default per product.</p>
+      </fieldset>}
       {pricing && <fieldset className="mb-3" disabled={!canOperate || busy}>
         <legend className="fs-6 fw-semibold">{t('pricing.title')}</legend>
         {pricingSwitches.map(([key, label]) => <div className="form-check form-switch mb-2" key={key}>

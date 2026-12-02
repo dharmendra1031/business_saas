@@ -527,6 +527,38 @@ public sealed class RetailProductTests
             trackedId = tracked.Id;
         }
         var productsPath = $"/api/businesses/{businessId}/products";
+        var billingPath = $"/api/businesses/{businessId}/billing-settings";
+        var beforeMode = await owner.GetFromJsonAsync<JsonElement>(billingPath);
+        Assert.True(beforeMode.GetProperty("inventoryModesAvailable").GetBoolean());
+        object DefaultMode(JsonElement current, string mode) => new {
+            cashSalesEnabled = current.GetProperty("cashSalesEnabled").GetBoolean(),
+            creditSalesEnabled = current.GetProperty("creditSalesEnabled").GetBoolean(),
+            expectedRevision = current.GetProperty("revision").GetInt32(),
+            reason = "Verify isolated default mode", defaultInventoryMode = mode
+        };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(stranger, billingPath, DefaultMode(beforeMode, "Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingPath, DefaultMode(beforeMode, "Untracked"))).StatusCode);
+        var options = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/options");
+        Assert.True(options.GetProperty("canConfigureInventory").GetBoolean());
+        Assert.Equal("Untracked", options.GetProperty("defaultInventoryMode").GetString());
+        var master = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + trackedId);
+        var inheritedId = await CreateId(owner, productsPath, new {
+            name = "Default service", sku = "DEFAULT-SERVICE", categoryId = master.GetProperty("categoryId").GetInt64(),
+            unitId = master.GetProperty("unitId").GetInt64(), salePrice = 15m, untrackedUnitCost = 5m
+        });
+        var inherited = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + inheritedId);
+        Assert.Equal("Untracked", inherited.GetProperty("inventoryMode").GetString());
+        Assert.Equal(5m, inherited.GetProperty("untrackedUnitCost").GetDecimal());
+        var current = await owner.GetFromJsonAsync<JsonElement>(billingPath);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingPath, DefaultMode(current, "StockManaged"))).StatusCode);
+        // Restore fixture pricing revision for the existing isolated checkout assertions.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            business.BillingSettingsRevision = beforeMode.GetProperty("revision").GetInt32();
+            await db.SaveChangesAsync();
+        }
         var productDetails = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + trackedId);
         object ChangeMode(string mode, string expected, string reason = "Verify safe inventory transition") => new {
             name = "Product", sku = "STOCK-1",

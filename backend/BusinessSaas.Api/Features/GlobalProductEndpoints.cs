@@ -85,7 +85,7 @@ public static class GlobalProductEndpoints
     private sealed record BulkResult(long GlobalProductId, long Id, decimal SalePrice, bool Created);
 
     private static async Task<IResult> Adopt(long businessId, long globalId, AdoptionRequest request,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -94,7 +94,7 @@ public static class GlobalProductEndpoints
             if (denied is not null) return denied;
             var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
             var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
-            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode, ct);
+            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -108,7 +108,7 @@ public static class GlobalProductEndpoints
 
     // One bounded transaction, shared adoption rules, no inventory writes.
     private static async Task<IResult> BulkAdopt(long businessId, BulkRequest request,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -129,7 +129,7 @@ public static class GlobalProductEndpoints
             foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
             {
                 var result = await AdoptCore(businessId, row.GlobalProductId,
-                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, ct);
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct);
                 if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
                 {
                     var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
@@ -151,7 +151,7 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, int? remaining, string defaultMode, CancellationToken ct)
+        AppDbContext db, int? remaining, string defaultMode, bool isolatedAcceptance, CancellationToken ct)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
@@ -183,7 +183,7 @@ public static class GlobalProductEndpoints
             await db.SaveChangesAsync(ct);
             return Results.Ok(new AdoptedRow(local.Id, local.IsActive, local.SalePrice));
         }
-        if (InventoryPolicy.ValidateReleasedMode(defaultMode) is not null)
+        if (InventoryPolicy.ValidateReleasedMode(defaultMode, isolatedAcceptance) is not null)
             return Results.Conflict(new AdoptionError("The business default inventory mode is not released."));
         if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
             x.Name.ToUpper() == global.NameKey, ct))

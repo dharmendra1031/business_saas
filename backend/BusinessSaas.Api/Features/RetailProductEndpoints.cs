@@ -78,13 +78,14 @@ public static class RetailProductEndpoints
             var total = await query.CountAsync(cancellationToken);
             var pageQuery = query.OrderBy(x => x.Name).ThenBy(x => x.Id)
                 .Skip((currentPage - 1) * PageSize).Take(PageSize);
-            var items = await ProductDetails(db, pageQuery, businessId, locationId).ToListAsync(cancellationToken);
+            var canReadCost = await RetailMasterEndpoints.ReadRole(db, user, businessId, cancellationToken) is "Owner" or "Manager";
+            var items = await ProductDetails(db, pageQuery, businessId, locationId, canReadCost).ToListAsync(cancellationToken);
 
             return Results.Ok(new { items, total, page = currentPage, pageSize = PageSize });
         });
 
         group.MapGet("/options", async (long businessId, bool? includeInactiveCategories,
-            ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken) =>
+            ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken cancellationToken) =>
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, false, cancellationToken);
             if (denied is not null) return denied;
@@ -106,7 +107,10 @@ public static class RetailProductEndpoints
                 .Select(x => new { x.Id, x.Name }).ToListAsync(cancellationToken);
 
             var defaultInventoryMode = await InventoryPolicy.ReadDefault(db, businessId, cancellationToken);
-            return Results.Ok(new { categories, units, brands, defaultInventoryMode });
+            var inventoryModesAvailable = config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting);
+            var canConfigureInventory = inventoryModesAvailable &&
+                await RetailMasterEndpoints.ReadRole(db, user, businessId, cancellationToken) == "Owner";
+            return Results.Ok(new { categories, units, brands, defaultInventoryMode, inventoryModesAvailable, canConfigureInventory });
         });
 
         group.MapGet("/lookup", async (long businessId, string? barcode,
@@ -140,7 +144,7 @@ public static class RetailProductEndpoints
         });
 
         group.MapPost("", async (long businessId, ProductRequest request,
-            ClaimsPrincipal user, AppDbContext db) =>
+            ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true);
             if (denied is not null) return denied;
@@ -189,8 +193,10 @@ public static class RetailProductEndpoints
                     if (ownerDenied is not null) return ownerDenied;
                 }
                 var inventoryMode = request.InventoryMode ?? defaultMode;
-                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode);
+                var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting));
                 if (inventoryError is not null) return inventoryError;
+                if (inventoryMode == "Untracked" && request.ReorderLevel.HasValue)
+                    return Results.BadRequest(new { message = "Non-stock products cannot have a reorder level." });
                 product.InventoryMode = inventoryMode;
                 if (request.UntrackedUnitCost.HasValue)
                 {
@@ -271,6 +277,8 @@ public static class RetailProductEndpoints
                     if (product.InventoryMode == "StockManaged") product.UntrackedUnitCost = null;
                 }
 
+                if (product.InventoryMode == "Untracked" && request.ReorderLevel.HasValue)
+                    return Results.BadRequest(new { message = "Non-stock products cannot have a reorder level." });
                 if (request.UntrackedUnitCost.HasValue || request.ClearUntrackedUnitCost)
                 {
                     var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
@@ -347,7 +355,7 @@ public static class RetailProductEndpoints
     }
 
     private static IQueryable<ProductItem> ProductDetails(AppDbContext db,
-        IQueryable<RetailProduct> source, long businessId, long? locationId = null) =>
+        IQueryable<RetailProduct> source, long businessId, long? locationId = null, bool canReadCost = true) =>
         from product in source
         join category in db.RetailCategories.AsNoTracking()
             on product.CategoryId equals category.Id
@@ -367,10 +375,10 @@ public static class RetailProductEndpoints
                         .Select(u => u.Code).FirstOrDefault(),
                     db.RetailUnits.Any(u => u.Id == x.UnitId && u.BusinessId == businessId && u.IsActive),
                     x.SalePrice)).ToList(),
-             locationId.HasValue ? (db.RetailStockBalances.Where(balance =>
+             locationId.HasValue && product.InventoryMode == "StockManaged" ? (db.RetailStockBalances.Where(balance =>
                  balance.BusinessId == businessId && balance.LocationId == locationId &&
                  balance.ProductId == product.Id).Select(balance => (decimal?)balance.Quantity).FirstOrDefault() ?? 0m) : null,
-            product.GlobalProductId, product.ImageUrl, product.InventoryMode, product.UntrackedUnitCost);
+            product.GlobalProductId, product.ImageUrl, product.InventoryMode, canReadCost ? product.UntrackedUnitCost : null);
 
     private static async Task<bool> ValidReferences(AppDbContext db, long businessId,
         long categoryId, long unitId, long? brandId, bool requireActive,

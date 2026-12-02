@@ -52,9 +52,10 @@ internal static class InventoryPolicy
     }
 
     // Do not release Untracked until every posting, pricing and reversal path understands it.
-    internal static IResult? ValidateReleasedMode(string mode) => mode switch
+    internal static IResult? ValidateReleasedMode(string mode, bool isolatedAcceptance = false) => mode switch
     {
         "StockManaged" => null,
+        "Untracked" when isolatedAcceptance => null,
         "Untracked" => Results.Conflict(new { code = "INVENTORY_MODE_NOT_RELEASED",
             message = "Without Stock Management is not yet available." }),
         _ => Results.BadRequest(new { message = "Select a valid inventory mode." })
