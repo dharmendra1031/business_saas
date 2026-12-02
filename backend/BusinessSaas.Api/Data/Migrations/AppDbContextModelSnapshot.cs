@@ -1192,6 +1192,10 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailProduct", b =>
                 {
+                    b.Property<decimal?>("UntrackedUnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("InventoryMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1280,6 +1284,8 @@ namespace BusinessSaas.Api.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
                                 "[InventoryMode] IN ('StockManaged', 'Untracked')");
+                            t.HasCheckConstraint("CK_RetailProducts_UntrackedUnitCost",
+                                "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)");
                             t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0");
                         });
@@ -2336,6 +2342,10 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashSaleLine", b =>
                 {
+                    b.Property<decimal?>("UntrackedUnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<string>("InventoryMode")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -2402,6 +2412,8 @@ namespace BusinessSaas.Api.Data.Migrations
                         {
                             t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
                                 "[InventoryMode] IN ('StockManaged', 'Untracked')");
+                            t.HasCheckConstraint("CK_RetailCashSaleLine_UntrackedUnitCost",
+                                "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)");
                             t.HasCheckConstraint("CK_RetailCashSaleLine_Quantity",
                                 "[Quantity] >= 0.001 AND [Quantity] <= 1000000");
                         });

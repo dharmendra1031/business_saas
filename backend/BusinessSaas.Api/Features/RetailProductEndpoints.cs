@@ -192,6 +192,14 @@ public static class RetailProductEndpoints
                 var inventoryError = InventoryPolicy.ValidateReleasedMode(inventoryMode);
                 if (inventoryError is not null) return inventoryError;
                 product.InventoryMode = inventoryMode;
+                if (request.UntrackedUnitCost.HasValue)
+                {
+                    var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
+                    if (ownerDenied is not null) return ownerDenied;
+                    if (inventoryMode != "Untracked")
+                        return Results.BadRequest(new { message = "Configured cost is only for non-stock products." });
+                    product.UntrackedUnitCost = request.UntrackedUnitCost;
+                }
                 db.RetailProducts.Add(product);
                 await db.SaveChangesAsync();
                 if (autoSku)
@@ -238,6 +246,19 @@ public static class RetailProductEndpoints
                     return Results.Conflict(new { code = "INVENTORY_MODE_CHANGE_NOT_RELEASED",
                         message = "Changing an existing product's inventory mode is not yet available." });
                 }
+
+                if (request.UntrackedUnitCost.HasValue || request.ClearUntrackedUnitCost)
+                {
+                    var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
+                    if (ownerDenied is not null) return ownerDenied;
+                    if (product.InventoryMode != "Untracked")
+                        return Results.BadRequest(new { message = "Configured cost is only for non-stock products." });
+                    product.UntrackedUnitCost = request.ClearUntrackedUnitCost ? null : request.UntrackedUnitCost;
+                }
+                // Do not silently reinterpret an existing base-unit cost in another unit.
+                if (product.UnitId != request.UnitId && product.UntrackedUnitCost.HasValue &&
+                    !request.UntrackedUnitCost.HasValue)
+                    return Results.Conflict(new { message = "Review the configured cost before changing the base unit." });
 
                 var sku = request.Sku!.Trim().ToUpperInvariant();
                 var barcode = NormalizeBarcode(request.Barcode);
@@ -325,7 +346,7 @@ public static class RetailProductEndpoints
              locationId.HasValue ? (db.RetailStockBalances.Where(balance =>
                  balance.BusinessId == businessId && balance.LocationId == locationId &&
                  balance.ProductId == product.Id).Select(balance => (decimal?)balance.Quantity).FirstOrDefault() ?? 0m) : null,
-            product.GlobalProductId, product.ImageUrl, product.InventoryMode);
+            product.GlobalProductId, product.ImageUrl, product.InventoryMode, product.UntrackedUnitCost);
 
     private static async Task<bool> ValidReferences(AppDbContext db, long businessId,
         long categoryId, long unitId, long? brandId, bool requireActive,
@@ -398,6 +419,10 @@ public static class RetailProductEndpoints
             return "SKU must contain 2–50 letters, numbers, dots, hyphens, underscores or slashes.";
         if (request.Barcode is not null && request.Barcode.Trim().Length > 0 && barcode is null)
             return "Barcode must contain 3–64 non-space characters.";
+        if (request.ClearUntrackedUnitCost && request.UntrackedUnitCost.HasValue ||
+            request.UntrackedUnitCost is < 0m or > 9999999999.99m ||
+            request.UntrackedUnitCost.HasValue && decimal.Round(request.UntrackedUnitCost.Value, 2) != request.UntrackedUnitCost.Value)
+            return "Enter a valid non-negative cost price with at most two decimal places.";
         if (request.SalePrice is < 0 or > 9999999999.99m ||
             decimal.Round(request.SalePrice, 2) != request.SalePrice)
             return "Sale price must be non-negative with at most two decimal places.";
@@ -427,7 +452,7 @@ public static class RetailProductEndpoints
     private sealed record ProductRequest(string? Name, string? Sku, string? Barcode,
         long CategoryId, long UnitId, decimal SalePrice, string? TaxClassification, bool? IsActive,
         decimal? ReorderLevel = null, long? BrandId = null, List<ConversionRequest>? Conversions = null,
-        string? InventoryMode = null);
+        string? InventoryMode = null, decimal? UntrackedUnitCost = null, bool ClearUntrackedUnitCost = false);
 
     private sealed record ConversionRequest(long UnitId, decimal Factor, decimal? SalePrice = null);
 
@@ -435,7 +460,7 @@ public static class RetailProductEndpoints
         long CategoryId, string CategoryName, long UnitId, string UnitCode,
         decimal SalePrice, string TaxClassification, bool IsActive, decimal? ReorderLevel,
         long? BrandId, string? BrandName, List<ConversionItem> Conversions, decimal? AvailableStock,
-        long? GlobalProductId, string? ImageUrl, string InventoryMode);
+        long? GlobalProductId, string? ImageUrl, string InventoryMode, decimal? UntrackedUnitCost);
 
     private sealed record ConversionItem(long UnitId, decimal Factor, string? UnitCode, bool IsActive, decimal? SalePrice);
 }

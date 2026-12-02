@@ -304,6 +304,9 @@ public sealed class RetailProduct
     public string? ImageUrl { get; set; }
     public decimal SalePrice { get; set; }
     public string InventoryMode { get; set; } = "StockManaged";
+    // Optional owner-configured cost per base unit, not an inventory valuation.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? UntrackedUnitCost { get; set; }
     public decimal? ReorderLevel { get; set; }
     public string TaxClassification { get; set; } = "";
     public bool IsActive { get; set; } = true;
@@ -1069,6 +1072,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
                 "[InventoryMode] IN ('StockManaged', 'Untracked')"));
+            entity.Property(x => x.UntrackedUnitCost).HasPrecision(18, 2);
+            if (Database.IsSqlServer())
+                entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_UntrackedUnitCost",
+                    "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)"));
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0"));
             entity.Property(x => x.ReorderLevel).HasPrecision(18, 3);
@@ -1195,6 +1202,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
                 "[InventoryMode] IN ('StockManaged', 'Untracked')"));
+            entity.Property(x => x.UntrackedUnitCost).HasPrecision(18, 2);
+            if (Database.IsSqlServer())
+                entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashSaleLine_UntrackedUnitCost",
+                    "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)"));
             entity.Property(x => x.ProductSku).HasMaxLength(50);
             entity.Property(x => x.UnitCode).HasMaxLength(12);
             entity.Property(x => x.BaseUnitCode).HasMaxLength(12);

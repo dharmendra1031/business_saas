@@ -1194,12 +1194,9 @@ public static class RetailCashSales
 
         var originalTotal = sale.Total;
         var needsCost = shop.PreventSellingBelowCost || (shop.EnableDiscount && shop.DiscountType == "GrossProfitPercentage");
-        // Untracked items have no verified stock-derived cost. Never substitute zero cost.
-        if (needsCost && InventoryPolicy.HasUntrackedLines(sale))
-            return (Results.Conflict(new { code = "INVENTORY_COST_UNKNOWN",
-                message = "Cost-based pricing for non-stock products is not yet available." }), 0m);
-        var ids = items.Select(x => x.ProductId).ToArray();
-        var balances = needsCost ? await db.RetailStockBalances.AsNoTracking().Where(x =>
+        // Only stock-managed lines use branch inventory valuation.
+        var ids = sale.Lines.Where(x => x.InventoryMode == "StockManaged").Select(x => x.ProductId).ToArray();
+        var balances = needsCost && ids.Length > 0 ? await db.RetailStockBalances.AsNoTracking().Where(x =>
             x.BusinessId == shop.Id && x.LocationId == locationId && ids.Contains(x.ProductId))
             .ToDictionaryAsync(x => x.ProductId) : null;
         var lines = sale.Lines.OrderBy(x => x.ProductId).ToArray();
@@ -1218,7 +1215,14 @@ public static class RetailCashSales
             if (editedAmount > maxAmount - editedTotal)
                 return (Results.BadRequest(new { message = "Invoice exceeds the supported amount." }), 0m);
             decimal cost = 0;
-            if (balances is not null)
+            if (needsCost && line.InventoryMode == "Untracked")
+            {
+                if (line.UntrackedUnitCost is not decimal unitCost || unitCost < 0m || unitCost > 9999999999.99m)
+                    return (Results.Conflict(new { code = "INVENTORY_COST_UNKNOWN", line.ProductId,
+                        message = "Ask the owner to configure the cost price for this product." }), 0m);
+                cost = StockPosting.RoundValue(unitCost * line.Quantity * (line.ConversionFactor ?? 1m));
+            }
+            else if (balances is not null)
             {
                 var balance = balances.GetValueOrDefault(line.ProductId);
                 var quantity = balance?.Quantity ?? 0m;
@@ -1362,7 +1366,9 @@ public static class RetailCashSales
             if (lineTotal > 9999999999999999.99m - sale.Total)
                 return Results.BadRequest(new { message = "Invoice exceeds the supported amount." });
             sale.Lines.Add(new RetailCashSaleLine { ProductId = product.Id, ProductName = product.Name,
-                InventoryMode = product.InventoryMode, Quantity = item.Quantity, UnitPrice = unitPrice,
+                InventoryMode = product.InventoryMode,
+                UntrackedUnitCost = product.InventoryMode == "Untracked" ? product.UntrackedUnitCost : null,
+                Quantity = item.Quantity, UnitPrice = unitPrice,
                 SelectedUnitId = item.UnitId, ConversionFactor = factor,
                 BaseUnitCode = factor.HasValue ? baseCode : null,
                 ProductSku = product.Sku, UnitCode = unitCode, LineTotal = lineTotal });

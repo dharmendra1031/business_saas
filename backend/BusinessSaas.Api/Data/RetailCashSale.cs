@@ -40,6 +40,9 @@ public sealed class RetailCashSaleLine
     public long ProductId { get; set; }
     // Historical behavior of this posted line, independent of future product edits.
     public string InventoryMode { get; set; } = "StockManaged";
+    // Internal historical cost snapshot; never include it in cashier receipts.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? UntrackedUnitCost { get; set; }
     public string ProductName { get; set; } = "";
     public string? ProductSku { get; set; }
     public string? UnitCode { get; set; }

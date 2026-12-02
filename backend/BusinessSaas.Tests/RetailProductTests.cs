@@ -575,6 +575,54 @@ public sealed class RetailProductTests
         using var estimate = await Post(owner, path + "/business-receipts/" + receiptId + "/return-estimate",
             new { locationId, lines = new[] { new { lineId = receipt.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m } } });
         Assert.Equal(HttpStatusCode.Conflict, estimate.StatusCode);
+
+        // Owner-configured cost does not require a stock balance and is never sent in receipts.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var product = await db.RetailProducts.SingleAsync(x => x.Id == untrackedId);
+            product.UntrackedUnitCost = 12m;
+            var shop = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            shop.EnableDiscount = true;
+            shop.DiscountType = "GrossProfitPercentage";
+            shop.MaximumDiscountLimit = 50m;
+            await db.SaveChangesAsync();
+        }
+        object CostSale(string key, decimal discount, decimal tendered) => new {
+            locationId, requestKey = key, tendered, pricingRevision = 0, discountAmount = discount,
+            lines = new[] { Line(untrackedId, 1m, 20m) }
+        };
+        using var excessiveDiscount = await Post(owner, path, CostSale("untracked-discount-bad-004", 4.01m, 15.99m));
+        Assert.Equal(HttpStatusCode.BadRequest, excessiveDiscount.StatusCode);
+        Assert.Equal("DISCOUNT_LIMIT", (await excessiveDiscount.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        using var validDiscount = await Post(owner, path, CostSale("untracked-discount-good-005", 4m, 16m));
+        Assert.Equal(HttpStatusCode.OK, validDiscount.StatusCode);
+        var discountedReceipt = await validDiscount.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(16m, discountedReceipt.GetProperty("total").GetDecimal());
+        Assert.False(discountedReceipt.GetProperty("lines")[0].TryGetProperty("untrackedUnitCost", out _));
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var postedId = discountedReceipt.GetProperty("id").GetInt64();
+            Assert.Equal(12m, await db.Set<RetailCashSaleLine>().Where(x => x.SaleId == postedId)
+                .Select(x => x.UntrackedUnitCost).SingleAsync());
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == untrackedId));
+            var product = await db.RetailProducts.SingleAsync(x => x.Id == untrackedId);
+            product.UntrackedUnitCost = 21m;
+            await db.SaveChangesAsync();
+        }
+        using var belowCost = await Post(owner, path, CostSale("untracked-below-cost-006", 0m, 20m));
+        Assert.Equal(HttpStatusCode.Conflict, belowCost.StatusCode);
+        Assert.Equal("BELOW_COST", (await belowCost.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var postedId = discountedReceipt.GetProperty("id").GetInt64();
+            Assert.Equal(12m, await db.Set<RetailCashSaleLine>().Where(x => x.SaleId == postedId)
+                .Select(x => x.UntrackedUnitCost).SingleAsync());
+        }
     }
 
     private static async Task Register(HttpClient client, string email)
