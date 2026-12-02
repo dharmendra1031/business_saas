@@ -290,8 +290,10 @@ public static class RetailCashRegister
             .Where(x => x.BusinessId == businessId && x.LocationId == locationId);
         if (openOnly) query = query.Where(x => x.ClosedAtUtc == null);
         var items = await query.OrderByDescending(x => x.Id).Skip((page - 1) * 20).Take(21).ToListAsync(cancellationToken);
-        return Results.Ok(new { items = items.Take(20).Select(Detail), hasMore = items.Count > 20,
-            canClose = await CanClose(db, businessId, config, environment, cancellationToken) });
+        var canClose = await CanClose(db, businessId, config, environment, cancellationToken);
+        var canMove = canClose && config.GetValue<bool>("RetailCashRegister:MovementsEnabled") &&
+            await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken);
+        return Results.Ok(new { items = items.Take(20).Select(Detail), hasMore = items.Count > 20, canClose, canMove });
     }
 
     private static async Task<IResult> Close(long businessId, long sessionId, CloseRequest request,

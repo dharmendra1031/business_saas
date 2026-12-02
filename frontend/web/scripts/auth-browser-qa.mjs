@@ -3925,16 +3925,41 @@ try {
         let firstClosingKey = ''
         let savedClosing
         let registerSales = 80
+        let registerCashIn = 20
+        let registerCashOut = 5
+        let movementWrites = 0
+        let savedMovement
         const shift = { id: 101, actorUserId: 7, currencyCode: 'INR', locationId: 1,
           openingCash: 100, openedAtUtc: '2026-11-23T06:00:00Z', closedAtUtc: null,
           closingExpectedCash: null, closingActualCash: null, variance: null, closingReason: null,
           closedByUserId: null, closingRequestKey: null }
         await t.page.route('**/api/businesses/1/cash-register?*', route =>
-          response(route, 200, { items: closedShift ? [closedShift] : [shift], hasMore: false, canClose: true }))
+          response(route, 200, { items: closedShift ? [closedShift] : [shift], hasMore: false, canClose: true, canMove: true }))
         await t.page.route('**/api/businesses/1/cash-register/101/summary?*', route =>
           response(route, 200, { sessionId: 101, currencyCode: 'INR', openingCash: 100,
             cashSales: registerSales, cashRefunds: 5, netExchangeSettlement: 0, creditCollections: 10,
-            cashIn: 20, cashOut: 5, expectedCash: 120 + registerSales }))
+            cashIn: registerCashIn, cashOut: registerCashOut, expectedCash: 105 + registerSales + registerCashIn - registerCashOut }))
+        await t.page.route('**/api/businesses/1/cash-register/101/movements', route => {
+          const request = route.request().postDataJSON()
+          assert.equal(request.locationId, 1)
+          assert.equal(request.amount, 10)
+          assert.ok(request.requestKey.length === 32)
+          if (request.isCashIn) {
+            if (!savedMovement) {
+              savedMovement = request
+              registerCashIn += 10
+              movementWrites++
+              return route.abort()
+            }
+            assert.deepEqual(request, savedMovement)
+          } else {
+            assert.notEqual(request.requestKey, savedMovement.requestKey)
+            registerCashOut += 10
+            movementWrites++
+          }
+          return response(route, 200, { ...request, id: request.isCashIn ? 501 : 502,
+            registerSessionId: 101, actorUserId: 10, postedAtUtc: '2026-11-23T07:00:00Z' })
+        })
         await t.page.route('**/api/businesses/1/cash-register/101/close', route => {
           const request = route.request().postDataJSON()
           closingAttempts++
@@ -3963,6 +3988,26 @@ try {
         })
         await t.page.getByRole('tab', { name: 'Day Closing' }).click()
         await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Cash In', exact: true }).click()
+        await t.page.getByLabel('Cash In amount (INR)', { exact: true }).fill('10')
+        await t.page.getByLabel('Cash movement reason').fill('Change float added')
+        await t.page.getByRole('button', { name: 'Record cash movement' }).click()
+        await t.page.getByRole('button', { name: 'Retry same cash movement' }).waitFor()
+        await t.page.getByText(/Reconcile the original request before recording another movement/).waitFor()
+        assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).isDisabled(), true)
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Retry same cash movement' }).click()
+        await t.page.getByText('Cash movement #501 verified. Review the refreshed balance.').waitFor()
+        await t.page.getByText('INR 210.00', { exact: true }).waitFor()
+        await t.page.getByRole('button', { name: 'Cash Out', exact: true }).click()
+        await t.page.getByLabel('Cash Out amount (INR)', { exact: true }).fill('10')
+        await t.page.getByLabel('Cash movement reason').fill('Change float removed')
+        await t.page.getByRole('button', { name: 'Record cash movement' }).click()
+        await t.page.getByText('Cash movement #502 verified. Review the refreshed balance.').waitFor()
+        await t.page.getByText('INR 200.00', { exact: true }).waitFor()
+        assert.equal(movementWrites, 2)
+        assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-movement:10:1:101')), null)
         await t.page.getByLabel('Actual counted cash').fill('195')
         await t.page.getByRole('checkbox', { name: /I counted this shift/ }).check()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).isEnabled(), false)
