@@ -191,6 +191,13 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.Business", b =>
                 {
+                    b.Property<string>("DefaultInventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<bool>("AllowProductPriceEditing")
                         .HasColumnType("bit");
 
@@ -308,7 +315,11 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("CreatedByUserId", "CreationKey")
                         .IsUnique();
 
-                    b.ToTable("Businesses");
+                    b.ToTable("Businesses", t =>
+                        {
+                            t.HasCheckConstraint("CK_Businesses_DefaultInventoryMode",
+                                "[DefaultInventoryMode] IN ('StockManaged', 'Untracked')");
+                        });
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.BusinessLocation", b =>
@@ -1181,6 +1192,13 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailProduct", b =>
                 {
+                    b.Property<string>("InventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1260,6 +1278,8 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.ToTable("RetailProducts", t =>
                         {
+                            t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
+                                "[InventoryMode] IN ('StockManaged', 'Untracked')");
                             t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0");
                         });
@@ -2316,6 +2336,13 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashSaleLine", b =>
                 {
+                    b.Property<string>("InventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<decimal?>("AllocatedDiscount")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
@@ -2373,6 +2400,8 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.ToTable("RetailCashSaleLine", t =>
                         {
+                            t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
+                                "[InventoryMode] IN ('StockManaged', 'Untracked')");
                             t.HasCheckConstraint("CK_RetailCashSaleLine_Quantity",
                                 "[Quantity] >= 0.001 AND [Quantity] <= 1000000");
                         });

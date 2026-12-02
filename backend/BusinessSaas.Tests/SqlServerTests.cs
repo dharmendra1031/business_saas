@@ -134,6 +134,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(20, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 1 && x.IsActive));
             Assert.Equal(6, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 2 && x.IsActive));
             Assert.Contains("20261202090000_CompleteBusinessSubtypeCatalogue", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261202110000_InventoryModeFoundation", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(3, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS [Value] FROM sys.check_constraints WHERE name IN " +
+                "('CK_Businesses_DefaultInventoryMode','CK_RetailProducts_InventoryMode','CK_RetailCashSaleLine_InventoryMode') " +
+                "AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
             Assert.Equal(69, await db.BusinessSubtypes.CountAsync());
             Assert.Equal(15, await db.BusinessSubtypes.Select(x => x.BusinessTypeId).Distinct().CountAsync());
             Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 3 && x.IsActive));
@@ -1096,6 +1101,18 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var sale = await saleResponse.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(30m, sale.GetProperty("total").GetDecimal());
         Assert.Equal("SQL Retail Flow", sale.GetProperty("businessName").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal("StockManaged", await db.Businesses.Where(x => x.Id == businessId)
+                .Select(x => x.DefaultInventoryMode).SingleAsync());
+            Assert.Equal("StockManaged", await db.RetailProducts.Where(x => x.Id == productId && x.BusinessId == businessId)
+                .Select(x => x.InventoryMode).SingleAsync());
+            var postedId = sale.GetProperty("id").GetInt64();
+            Assert.Equal("StockManaged", await db.Set<RetailCashSaleLine>()
+                .Where(x => x.SaleId == postedId && x.ProductId == productId)
+                .Select(x => x.InventoryMode).SingleAsync());
+        }
         string RegisterSummary(long id) => prefix + "/cash-register/" + id + "/summary?locationId=" + locationId;
         var firstSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         Assert.Equal(100m, firstSummary.GetProperty("openingCash").GetDecimal());

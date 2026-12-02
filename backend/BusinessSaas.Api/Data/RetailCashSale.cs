@@ -38,6 +38,8 @@ public sealed class RetailCashSaleLine
     public long Id { get; set; }
     public long SaleId { get; set; }
     public long ProductId { get; set; }
+    // Historical behavior of this posted line, independent of future product edits.
+    public string InventoryMode { get; set; } = "StockManaged";
     public string ProductName { get; set; } = "";
     public string? ProductSku { get; set; }
     public string? UnitCode { get; set; }

@@ -88,6 +88,8 @@ public sealed class Business
     public bool CashSalesEnabled { get; set; } = true;
     public bool CreditSalesEnabled { get; set; }
     public int BillingSettingsRevision { get; set; }
+    // Default for future product creation; never changes existing products implicitly.
+    public string DefaultInventoryMode { get; set; } = "StockManaged";
     public bool AllowProductPriceEditing { get; set; }
     public bool PreventSellingBelowCost { get; set; }
     public bool EnableDiscount { get; set; }
@@ -301,6 +303,7 @@ public sealed class RetailProduct
     public string? Barcode { get; set; }
     public string? ImageUrl { get; set; }
     public decimal SalePrice { get; set; }
+    public string InventoryMode { get; set; } = "StockManaged";
     public decimal? ReorderLevel { get; set; }
     public string TaxClassification { get; set; } = "";
     public bool IsActive { get; set; } = true;
@@ -731,6 +734,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<Business>(entity =>
         {
+            entity.Property(x => x.DefaultInventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_Businesses_DefaultInventoryMode",
+                "[DefaultInventoryMode] IN ('StockManaged', 'Untracked')"));
             entity.Property(x => x.DiscountType).HasMaxLength(24).HasDefaultValue("FixedAmount");
             entity.Property(x => x.MaximumDiscountLimit).HasPrecision(18, 2);
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
@@ -1060,6 +1066,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailProduct>(entity =>
         {
+            entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
+                "[InventoryMode] IN ('StockManaged', 'Untracked')"));
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0"));
             entity.Property(x => x.ReorderLevel).HasPrecision(18, 3);
@@ -1183,6 +1192,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailCashSaleLine>(entity =>
         {
+            entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
+                "[InventoryMode] IN ('StockManaged', 'Untracked')"));
             entity.Property(x => x.ProductSku).HasMaxLength(50);
             entity.Property(x => x.UnitCode).HasMaxLength(12);
             entity.Property(x => x.BaseUnitCode).HasMaxLength(12);
