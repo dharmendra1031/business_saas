@@ -3641,7 +3641,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
-            unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId && x.Code == "PCS").Select(x => x.Id).FirstAsync();
+            unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId && x.Code == "ITEM").Select(x => x.Id).SingleAsync();
         }
         var prefix = $"/api/businesses/{businessId}";
         var product = await Post(owner, prefix + "/products", new { name = "Register optional test", sku = "REGISTER-OFF-ITEM",
