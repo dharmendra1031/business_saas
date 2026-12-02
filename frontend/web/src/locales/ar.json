@@ -222,5 +222,7 @@
   "dashboard.stockAlertQuantity": "المتبقي {quantity} · التنبيه عند {level}",
   "dashboard.recentCashSales": "أحدث المبيعات النقدية المسجلة",
   "dashboard.cashReceipt": "إيصال نقدي رقم {id}",
-  "dashboard.noCashSales": "لا توجد مبيعات نقدية مسجلة بعد."
+  "dashboard.noCashSales": "لا توجد مبيعات نقدية مسجلة بعد.",
+  "inventory.refundOnly": "تسوية مالية فقط — دون إعادة إلى المخزون",
+  "inventory.withoutStock": "بدون إدارة المخزون"
 }

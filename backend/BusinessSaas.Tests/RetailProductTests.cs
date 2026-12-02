@@ -752,6 +752,21 @@ public sealed class RetailProductTests
         Assert.Equal(HttpStatusCode.OK, returnedRetry.StatusCode);
 
         var exchangePath = path + "/business-receipts/" + receiptId + "/exchanges";
+        var exchangeEstimatePath = path + "/business-receipts/" + receiptId + "/exchange-estimate";
+        using var invalidRestock = await Post(owner, exchangeEstimatePath, new {
+            locationId,
+            returns = new[] { new { lineId = originalLineId, quantity = 1m, restock = true } },
+            replacements = new[] { Line(untrackedId, 1m, 20m) }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRestock.StatusCode);
+        using var staleReplacement = await Post(owner, exchangeEstimatePath, new {
+            locationId,
+            returns = new[] { new { lineId = originalLineId, quantity = 1m, restock = false } },
+            replacements = new[] { new { productId = untrackedId, quantity = 1m, expectedUnitPrice = 20m,
+                expectedInventoryMode = "StockManaged" } }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, staleReplacement.StatusCode);
+        Assert.Equal("CASH_SALE_BASKET_CHANGED", (await staleReplacement.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var exchange = new { locationId, requestKey = "untracked-exchange-009", reason = "Replace service",
             expectedSettlement = 0m, settlementConfirmed = true,
             returns = new[] { new { lineId = originalLineId, quantity = 1m, restock = false } },

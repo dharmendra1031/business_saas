@@ -222,5 +222,7 @@
   "dashboard.stockAlertQuantity": "{quantity} remaining · Alert at {level}",
   "dashboard.recentCashSales": "Recent recorded cash sales",
   "dashboard.cashReceipt": "Cash receipt #{id}",
-  "dashboard.noCashSales": "No recorded cash sales yet."
+  "dashboard.noCashSales": "No recorded cash sales yet.",
+  "inventory.refundOnly": "Financial adjustment only — no stock restoration",
+  "inventory.withoutStock": "Without stock"
 }

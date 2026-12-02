@@ -5,6 +5,8 @@ import LookupDialog from './LookupDialog'
 import CashRegisterOpening from './CashRegisterOpening'
 import { useLocalization } from './Localization'
 
+type InventoryMode = 'StockManaged' | 'Untracked'
+
 export interface Receipt {
   id: number
   businessId?: number
@@ -28,7 +30,7 @@ export interface Receipt {
   timeZoneId?: string | null
   lines: { id: number; productName: string; unitPrice: number; quantity: number;
     productSku?: string | null; unitCode?: string | null; lineTotal?: number | null;
-    conversionFactor?: number | null; baseUnitCode?: string | null;
+    conversionFactor?: number | null; baseUnitCode?: string | null; inventoryMode?: InventoryMode;
     returnedQuantity?: number | null; remainingQuantity?: number | null;
     returnedAmount?: number | null; remainingAmount?: number | null }[]
 }
@@ -49,7 +51,7 @@ interface PostedReturn {
   lines: { saleLineId: number; quantity: number; amount: number; restock: boolean }[]
 }
 interface ReturnPage { items: PostedReturn[]; hasMore: boolean }
-interface Estimate { total: number; currencyCode: string; canPost: boolean; lines: { lineId: number; amount: number }[] }
+interface Estimate { total: number; currencyCode: string; canPost: boolean; lines: { lineId: number; amount: number; canRestock?: boolean }[] }
 
 function returnStorageKey(options: ReturnOptions) {
   return `cash-return:${options.userId}:${options.locationId}:${options.path}`
@@ -128,6 +130,7 @@ function ReturnHistory({ receipt, options, timeZone }: {
 }
 
 function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: ReturnOptions }) {
+  const { t } = useLocalization()
   const key = returnStorageKey(options)
   const [restored] = useState(() => readPending(options))
   const [pending, setPending] = useState(restored.request)
@@ -215,8 +218,10 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       <button type="button" className="btn btn-primary" disabled={busy || !options.canOperate} onClick={() => void recordReturn(pending)}>Retry recording</button>
     </div>
   </section>
+  const canRestock = (line: Receipt['lines'][number]) =>
+    line.inventoryMode !== 'Untracked' && estimate?.lines.find(item => item.lineId === line.id)?.canRestock !== false
   const canRecord = !!estimate?.canPost && options.canOperate && valid && !busy && !restored.error &&
-    reason.trim().length >= 5 && confirmed && (!registerRequired || registerReady) && selected.every(line => !!dispositions[line.id])
+    reason.trim().length >= 5 && confirmed && (!registerRequired || registerReady) && selected.every(line => !canRestock(line) || !!dispositions[line.id])
   return <section className="border rounded p-2 mb-3" aria-label="Return estimate">
     <h3 className="h6">Return estimate</h3>
     <p className="small mb-2">{credit ? "Reduce unpaid customer credit only. Returns exceeding outstanding require separate refund settlement." : "Calculate the amount before confirming a cash refund. No money is transferred by the software."}</p>
@@ -243,7 +248,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
           <td><input type="number" className="form-control form-control-sm" min="0" max={available(line)} step="0.001"
             aria-label={`Return quantity for ${line.productName}`} disabled={busy || available(line) === 0} value={quantities[line.id] ?? ''}
             onChange={event => change({ ...quantities, [line.id]: event.target.value })} />
-            {line.conversionFactor != null && Number(quantities[line.id] ?? '') !== 0 &&
+            {line.inventoryMode !== 'Untracked' && line.conversionFactor != null && Number(quantities[line.id] ?? '') !== 0 &&
               <small className="d-block mt-1">{baseQuantity(Number(quantities[line.id]), line.conversionFactor) === null
                 ? 'Enter a quantity that converts exactly to three stock decimals.'
                 : `${baseQuantity(Number(quantities[line.id]), line.conversionFactor)} ${line.baseUnitCode ?? 'base units'} stock equivalent`}
@@ -261,7 +266,9 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
     {estimate && !estimate.canPost && <p className="small mt-2 mb-0">Preview only. Return posting is not enabled.</p>}
     {estimate?.canPost && options.canOperate && <div className="border-top mt-3 pt-2">
       {registerPanel}
-      {selected.map(line => <label key={line.id} className="d-block mb-2">Stock disposition — {line.productName}
+      {selected.map(line => !canRestock(line) ? <p key={line.id} className="small mb-2">
+        {line.productName} — {t('inventory.refundOnly')}
+      </p> : <label key={line.id} className="d-block mb-2">Stock disposition — {line.productName}
         <select className="form-select form-select-sm" disabled={busy} value={dispositions[line.id] ?? ''}
           onChange={event => { setDispositions({ ...dispositions, [line.id]: event.target.value }); setConfirmed(false) }}>
           <option value="">Choose condition</option><option value="restock">Sellable — restore stock</option>
@@ -280,7 +287,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
           if (!canRecord || !estimate) return
           void recordReturn({ locationId: options.locationId, requestKey: operationKey(), reason: reason.trim(),
             expectedRefund: estimate.total, cashRefundConfirmed: !credit, ...(credit ? { creditAdjustmentConfirmed: true } : {}), lines: selected.map(line => ({
-              lineId: line.id, quantity: Number(quantities[line.id]), restock: dispositions[line.id] === 'restock'
+              lineId: line.id, quantity: Number(quantities[line.id]), restock: canRestock(line) && dispositions[line.id] === 'restock'
             })) })
         }}>{credit ? "Record credit return" : "Record return"}</button>
     </div>}
@@ -288,7 +295,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
 }
 
 interface ExchangeProduct {
-  id: number; name: string; sku: string; unitCode: string | null; salePrice: number; available: number
+  id: number; name: string; sku: string; unitCode: string | null; salePrice: number; available: number; inventoryMode?: InventoryMode
   conversions: { unitId: number; unitCode: string; factor: number; salePrice: number }[]
 }
 interface ExchangeQuote {
@@ -301,7 +308,7 @@ interface ExchangeRequest {
   pricingRevision?: number; discountAmount?: number
   returns: ReturnRequest['lines']
   replacements: { productId: number; quantity: number; expectedUnitPrice: number;
-    expectedBaseUnitCode: string | null; unitId?: number; expectedFactor?: number; editedUnitPrice?: number }[]
+    expectedBaseUnitCode: string | null; expectedInventoryMode?: InventoryMode; unitId?: number; expectedFactor?: number; editedUnitPrice?: number }[]
 }
 interface PendingExchange { request: ExchangeRequest; currencyCode: string; returnTotal: number; replacementTotal: number }
 interface PostedExchange extends ExchangeQuote {
@@ -331,6 +338,7 @@ function readExchange(options: ReturnOptions): { pending: PendingExchange | null
       r.replacements.some(x => !Number.isSafeInteger(x.productId) || x.productId <= 0 || !quantity(x.quantity) ||
         !Number.isFinite(x.expectedUnitPrice) || x.expectedUnitPrice <= 0 ||
         (x.expectedBaseUnitCode !== null && typeof x.expectedBaseUnitCode !== 'string') ||
+        (x.expectedInventoryMode != null && x.expectedInventoryMode !== 'StockManaged' && x.expectedInventoryMode !== 'Untracked') ||
         (x.unitId != null && (!Number.isSafeInteger(x.unitId) || x.unitId <= 0 ||
           !Number.isFinite(x.expectedFactor) || x.expectedFactor! <= 0)) ||
         (x.unitId == null && x.expectedFactor != null)) ||
@@ -400,7 +408,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
   const valid = selected.length > 0 && selected.every(line =>
     Number(returns[line.id].quantity) <= (line.remainingQuantity ?? 0) &&
     baseQuantity(Number(returns[line.id].quantity), line.conversionFactor ?? 1) !== null &&
-    !!returns[line.id].condition) && replacements.length > 0 && replacements.every(line =>
+    (line.inventoryMode === 'Untracked' || !!returns[line.id].condition)) && replacements.length > 0 && replacements.every(line =>
     baseQuantity(Number(line.quantity), unit(line)?.factor ?? 1) !== null &&
     Number(line.quantity) <= 1000000)
   const money = (amount: number) => receipt.currencyCode + ' ' + amount.toFixed(2)
@@ -410,13 +418,14 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
       locationId: options.locationId,
       discountAmount: Number(discount || 0),
       returns: selected.map(line => ({ lineId: line.id, quantity: Number(returns[line.id].quantity),
-        restock: returns[line.id].condition === 'restock' })),
+        restock: line.inventoryMode !== 'Untracked' && returns[line.id].condition === 'restock' })),
       replacements: replacements.map(line => {
         const chosen = unit(line)
         return { productId: line.product.id, quantity: Number(line.quantity),
           expectedUnitPrice: chosen?.salePrice ?? line.product.salePrice,
           editedUnitPrice: line.editedPrice ? Number(line.editedPrice) : undefined,
           expectedBaseUnitCode: line.product.unitCode,
+          expectedInventoryMode: line.product.inventoryMode ?? 'StockManaged',
           ...(chosen ? { unitId: chosen.unitId, expectedFactor: chosen.factor } : {}) }
       })
     }
@@ -495,17 +504,19 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
           <td><input className="form-control form-control-sm" type="number" min="0" max={line.remainingQuantity ?? 0}
             step="0.001" aria-label={'Exchange quantity for ' + line.productName} disabled={busy}
             value={returns[line.id]?.quantity ?? ''} onChange={e => changeReturn(line.id, 'quantity', e.target.value)} /></td>
-          <td><select className="form-select form-select-sm" aria-label={'Exchange condition for ' + line.productName}
+          <td>{line.inventoryMode === 'Untracked' ? <span className="small">{t('inventory.refundOnly')}</span> :
+            <select className="form-select form-select-sm" aria-label={'Exchange condition for ' + line.productName}
             disabled={busy} value={returns[line.id]?.condition ?? ''} onChange={e => changeReturn(line.id, 'condition', e.target.value)}>
             <option value="">Choose condition</option><option value="restock">Sellable</option><option value="no-stock">Damaged / not sellable</option>
-          </select></td>
+          </select>}</td>
         </tr>)}</tbody>
       </table></div>
       <h4 className="h6">Replacement items</h4>
       {replacements.length > 0 && <div className="table-responsive"><table className="table table-sm align-middle">
         <thead><tr><th scope="col">Product</th><th scope="col">Unit</th><th scope="col">Qty</th><th scope="col">Rate</th><th scope="col">Action</th></tr></thead>
         <tbody>{replacements.map(line => <tr key={line.product.id}>
-          <td>{line.product.name}<small className="d-block">{line.product.sku}</small></td>
+          <td>{line.product.name}<small className="d-block">{line.product.sku}</small>
+            {line.product.inventoryMode === 'Untracked' && <small className="d-block">{t('inventory.withoutStock')}</small>}</td>
           <td><select className="form-select form-select-sm" aria-label={'Replacement unit for ' + line.product.name} disabled={busy}
             value={line.unitId} onChange={e => { const id = Number(e.target.value); setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, unitId: id, quantity: '1', editedPrice: undefined } : x)); invalidate() }}>
             <option value={0}>{line.product.unitCode ?? 'Base unit'}</option>
@@ -566,7 +577,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
     </div>}
     {lookup && <LookupDialog title="Replacement products" searchId="exchange-product-search" search={search}
       placeholder="Search product, SKU or barcode" columns={['SKU', 'Product', 'Available stock', 'Rate']}
-      rows={products.map(product => ({ id: product.id, cells: [product.sku, product.name, String(product.available), money(product.salePrice)],
+      rows={products.map(product => ({ id: product.id, cells: [product.sku, product.name, product.inventoryMode === 'Untracked' ? t('inventory.withoutStock') : String(product.available), money(product.salePrice)],
         disabled: replacements.some(line => line.product.id === product.id) }))}
       status={status} context={receipt.locationName ?? undefined} onSearch={value => { setProducts([]); setSearch(value) }}
       onSelect={id => { const product = products.find(x => x.id === id); if (product) { setReplacements(items => [...items, { product, quantity: '1', unitId: 0 }]); invalidate() } setLookup(false) }}
