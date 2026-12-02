@@ -17,6 +17,7 @@ public static class RetailCashRegister
         var group = app.MapGroup("/api/businesses/{businessId:long}/cash-register").RequireAuthorization();
         group.MapGet("", List);
         group.MapGet("/current", Current);
+        group.MapGet("/opening", FindOpening);
         group.MapPost("/{sessionId:long}/close", Close);
         group.MapPost("/open", Open);
         group.MapGet("/{sessionId:long}/summary", Summary);
@@ -100,6 +101,22 @@ public static class RetailCashRegister
         var session = await Active(db, businessId, locationId, actor).SingleOrDefaultAsync(cancellationToken);
         return Results.Ok(new { business.CurrencyCode, CanOpen = session is null &&
             await CanOpen(db, businessId, config, cancellationToken), Session = session is null ? null : Detail(session) });
+    }
+
+    // Read-only recovery must never create a new shift when another shift is active.
+    private static async Task<IResult> FindOpening(long businessId, long locationId, string requestKey,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await RetailCashSales.Shop(db, businessId, actor, locationId,
+                cancellationToken: cancellationToken, allowManager: false) is null)
+            return Results.NotFound();
+        if (string.IsNullOrWhiteSpace(requestKey) || requestKey.Length is < 12 or > 80)
+            return Results.BadRequest();
+        var session = await db.RetailCashRegisterSessions.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.BusinessId == businessId && x.LocationId == locationId && x.ActorUserId == actor &&
+            x.RequestKey == requestKey, cancellationToken);
+        return session is null ? Results.NotFound() : Results.Ok(Detail(session));
     }
 
     private static object MovementDetail(RetailCashRegisterMovement movement) => new

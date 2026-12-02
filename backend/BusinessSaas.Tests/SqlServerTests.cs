@@ -3532,6 +3532,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, path + "/open", opening)).StatusCode);
 
         var registerId = opened.GetProperty("id").GetInt64();
+        var openingLookup = path + "/opening?locationId=" + locationId + "&requestKey=" + winner.requestKey;
+        Assert.Equal(registerId, (await owner.GetFromJsonAsync<JsonElement>(openingLookup)).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(path + "/opening?locationId=" + locationId +
+            "&requestKey=sql-unrecorded-opening")).StatusCode);
         var movementPath = path + "/" + registerId + "/movements";
         var movement = new { locationId, isCashIn = true, amount = 500m, reason = "Add change float",
             requestKey = "sql-register-movement-cash-in" };
@@ -3781,6 +3788,16 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open",
             opening with { requestKey = "sql-register-after-closing" })).StatusCode);
+        var historicalOpening = await owner.GetFromJsonAsync<JsonElement>(openingLookup);
+        Assert.Equal(registerId, historicalOpening.GetProperty("id").GetInt64());
+        Assert.NotEqual(JsonValueKind.Null, historicalOpening.GetProperty("closedAtUtc").ValueKind);
+        var newActive = await owner.GetFromJsonAsync<JsonElement>(current);
+        Assert.NotEqual(registerId, newActive.GetProperty("session").GetProperty("id").GetInt64());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(3, await db.RetailCashRegisterSessions.CountAsync(x => x.BusinessId == businessId));
+        }
     }
 
     [Fact]

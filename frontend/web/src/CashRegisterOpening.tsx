@@ -51,14 +51,29 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
       return () => controller.abort()
     }
     api<CurrentRegister>(base + '/current?' + new URLSearchParams({ locationId: String(locationId) }),
-      { signal: controller.signal }).then(value => {
+      { signal: controller.signal }).then(async value => {
       if (controller.signal.aborted) return
       setCurrent(value)
       if (saved && value.session && value.session.closedAtUtc === null && matchesOpening(value.session, saved, userId, value.currencyCode)) {
         try { sessionStorage.removeItem(key); setPending(null) }
         catch { setError('The opening was verified, but recovery storage could not be cleared.') }
       } else if (saved && value.session) {
-        setError('A different shift is already open. Reconcile it before retrying the saved opening.')
+        try {
+          // A different shift is active: verify only, never POST a new opening.
+          const original = await api<RegisterSession>(base + '/opening?' + new URLSearchParams({
+            locationId: String(locationId), requestKey: saved.requestKey
+          }), { signal: controller.signal })
+          if (controller.signal.aborted) return
+          if (!matchesOpening(original, saved, userId, value.currencyCode) ||
+            original.closedAtUtc === null || original.id === value.session.id)
+            throw new Error('Original opening could not be reconciled.')
+          sessionStorage.removeItem(key)
+          setPending(null)
+          setNotice('Saved opening verified in closed shift #' + original.id + '. The current shift is separate.')
+        } catch {
+          if (!controller.signal.aborted)
+            setError('A different shift is already open. The original opening could not be verified. Review it with the owner; no new opening was sent.')
+        }
       }
     }).catch(() => {
       if (!controller.signal.aborted) setError('Unable to verify the current register. Check status again.')

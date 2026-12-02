@@ -1589,6 +1589,53 @@ try {
   }
 
   {
+    const t = await scenario('pos-register-opening-different-shift-recovery', { role: 'Cashier', hasProducts: true })
+    let original = null
+    let newer = null
+    let writes = 0
+    let lookupAvailable = false
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Cashier', true, 0, 1, 1, false, false, false), cashRegisterOpeningEnabled: true
+    }))
+    await t.page.route('**/api/businesses/1/cash-register/current?*', route =>
+      response(route, 200, { currencyCode: 'INR', canOpen: !newer, session: newer }))
+    await t.page.route('**/api/businesses/1/cash-register/open', route => {
+      writes++
+      original = route.request().postDataJSON()
+      newer = { ...original, requestKey: 'f'.repeat(32), openingCash: 3000, id: 96,
+        actorUserId: 10, currencyCode: 'INR', openedAtUtc: '2026-11-26T12:00:00Z', closedAtUtc: null }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-register/opening?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      assert.equal(params.get('locationId'), '1')
+      assert.equal(params.get('requestKey'), original.requestKey)
+      if (!lookupAvailable) return response(route, 404, { message: 'Not recorded' })
+      return response(route, 200, { ...original, id: 95, actorUserId: 10, currencyCode: 'INR',
+        openedAtUtc: '2026-11-26T09:00:00Z', closedAtUtc: '2026-11-26T11:00:00Z' })
+    })
+    await t.login()
+    const register = t.page.getByRole('region', { name: 'Cash register' })
+    await register.getByLabel('Opening cash (INR)', { exact: true }).fill('2000')
+    await register.getByRole('button', { name: 'Open Shift' }).click()
+    await register.getByRole('alert').waitFor()
+    await t.page.reload()
+    await register.getByText(/The original opening could not be verified/).waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).isDisabled(), true)
+    assert.ok(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')))
+    lookupAvailable = true
+    await register.getByRole('button', { name: 'Check shift status' }).click()
+    await register.getByText('Saved opening verified in closed shift #95. The current shift is separate.').waitFor()
+    await register.getByText('Shift #96 open · Opening cash INR 3000.00').waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).count(), 0)
+    assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')), null)
+    assert.equal(writes, 1, 'Historical reconciliation must never post a new opening')
+    await t.check()
+    await t.context.close()
+    console.log('PASS historical opening recovery with another active shift uses read-only verification')
+  }
+
+  {
     const t = await scenario('pos-register-required-recovery', { role: 'Cashier', hasProducts: true })
     let session = null
     let openingWrites = 0
