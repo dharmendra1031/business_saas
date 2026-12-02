@@ -119,6 +119,36 @@ try {
   await add('BROWSER-MIX-SERVICE', 'Browser Nonstock Service')
   await add('MIX-0', 'Mixed item 0')
   await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-cart.png', output)), fullPage: true })
+  // Holding a mixed basket must not post cash or inventory.
+  const heldPath = prefix + '/held-bills'
+  const holdPosted = page.waitForResponse(r => r.url().endsWith(heldPath) && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Hold bill', exact: true }).click()
+  const holdResponse = await holdPosted
+  assert.equal(holdResponse.status(), 200)
+  const held = await holdResponse.json()
+  assert.deepEqual(holdResponse.request().postDataJSON().items.map(x => x.expectedInventoryMode).sort(),
+    ['StockManaged', 'Untracked'])
+  await page.getByText('Your basket is empty', { exact: true }).waitFor()
+  assert.equal(await cash(), startingCash + 10)
+  assert.equal(await trackedStock(), startingStock)
+  await noStock()
+  await page.getByRole('button', { name: 'Held bills', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Held bills' }).getByRole('button', { name: 'Resume #' + held.id }).click()
+  await page.getByRole('spinbutton', { name: 'Quantity of Browser Nonstock Service' }).waitFor()
+  await page.getByRole('spinbutton', { name: 'Quantity of Mixed item 0' }).waitFor()
+  await page.reload()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
+  for (const name of ['Browser Nonstock Service', 'Mixed item 0']) {
+    const qty = page.getByRole('spinbutton', { name: 'Quantity of ' + name })
+    await qty.waitFor()
+    assert.equal(await qty.inputValue(), '1')
+  }
+  assert.equal((await get(heldPath + '?locationId=' + locationId)).some(x => x.id === held.id), false)
+  assert.equal(await cash(), startingCash + 10)
+  assert.equal(await trackedStock(), startingStock)
+  await noStock()
+  await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-resumed-cart.png', output)), fullPage: true })
+  console.log('PASS mixed held bill resume and reload without stock or cash posting')
   const mixed = await checkout(20)
   assert.deepEqual(mixed.lines.map(x => x.inventoryMode).sort(), ['StockManaged', 'Untracked'])
   assert.equal(await trackedStock(), startingStock - 1)

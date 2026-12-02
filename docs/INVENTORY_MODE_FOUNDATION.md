@@ -62,3 +62,7 @@ The INV-07D1 commit used an earlier base tree and inadvertently reverted five IN
 ## INV-07D5 — single-branch browser acceptance correction
 
 The corrected 3eae545 run passed SQL Server 11/11, Auth Browser QA, the existing production-mode browser scenarios and encrypted session restart. The mixed browser fixture passed authentication and product creation but timed out on the branch picker: a single-location tenant intentionally renders the branch name rather than a dropdown. The test now verifies automatic selection for one location, retains the existing multi-location selection path and asserts both outgoing and posted checkout location IDs. Runtime POS behavior is unchanged. The full mixed browser result remains pending.
+
+## INV-07D6 — mixed checkout baseline and held-bill browser coverage
+
+Build 46836478004 on 91dada1 passed all four jobs, including 11/11 SQL tests, the real mixed inventory browser and backup/restore rehearsal. Add held-bill creation, both inventory-mode expectations, resume and reload recovery to the existing mixed checkout browser scenario. Assert no cash or stock posting before checkout and preserve the existing posted invoice and refund assertions. The added hold/resume coverage requires a new successful CI run. No runtime logic or production gate is changed.
