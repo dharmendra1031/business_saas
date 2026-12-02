@@ -32,7 +32,7 @@ function StateBadge({ state }: { state: ReleaseState }) {
 }
 
 type TypeControl = { id: number; code: string; name: string; isSupported: boolean;
-  releaseState: ReleaseState; releaseRevision: number; canProvision: boolean }
+  releaseState: ReleaseState; releaseRevision: number; canProvision: boolean; canRelease?: boolean; releaseScope?: string | null }
 
 function BusinessTypePreview() {
   const [types, setTypes] = useState<TypeControl[]>([])
@@ -138,12 +138,12 @@ function BusinessTypePreview() {
         <div className="release-panel-heading"><h3>Release Policy</h3><span>Server enforced</span></div>
         {current ? <>
           <div className="release-selected"><strong>{current.name}</strong>
-            <small>{current.code} · v{current.releaseRevision}</small></div>
+            <small>{current.code} · v{current.releaseRevision}{current.releaseScope ? ' · ' + current.releaseScope : ''}</small></div>
           <label className="form-label" htmlFor="release-type-status">New business availability</label>
           <select id="release-type-status" className="form-select" value={desiredStatus}
             disabled={saving || loading || loadFailed} onChange={event => setDesiredStatus(event.target.value as ReleaseState)}>
             {releaseStates.map(entry => <option key={entry.state} value={entry.state}
-              disabled={entry.state === 'Available' && (!current.isSupported || current.code !== 'RETAIL')}>
+              disabled={entry.state === 'Available' && !(current.canRelease ?? (current.isSupported && current.code === 'RETAIL'))}>
               {entry.state}</option>)}
           </select>
           <div className="release-preview-card">

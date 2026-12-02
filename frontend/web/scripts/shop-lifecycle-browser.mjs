@@ -1,6 +1,6 @@
 // Actual HTTPS browser + isolated SQL only. Accounts/businesses are created by the
 // platform provisioning API in Platform_customer_to_first_sale_shop_lifecycle_and_food_release_boundary.
-// The second tenant is explicitly a RETAIL non-stock control, not released Food & Restaurant.
+// The second tenant is a real FOOD-01 business using the existing counter engine.
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -14,7 +14,7 @@ const sessions = []
 try {
   for (const fixture of [
     { email: 'sql-shop-kirana@example.test', business: 'QA Kirana', nonstock: false, key: 'kirana' },
-    { email: 'sql-shop-snacks@example.test', business: 'QA Nonstock Retail Control', nonstock: true, key: 'snacks-control' }
+    { email: 'sql-shop-snacks@example.test', business: 'QA Food & Snacks Shop', nonstock: true, key: 'food-snacks' }
   ]) {
     const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 780 } })
     const page = await context.newPage()
@@ -42,10 +42,12 @@ try {
     const business = businesses[0]
     assert.equal(business.name, fixture.business)
     assert.equal(business.roleCode, 'Owner')
-    assert.equal(business.typeCode, 'RETAIL')
+    assert.equal(business.typeCode, fixture.nonstock ? 'RESTAURANT' : 'RETAIL')
+    if (fixture.nonstock) assert.equal(business.businessSubtypeId, 101)
     sessions.push({ context, businessId: business.id })
     const prefix = '/businesses/' + business.id
     const dashboard = await get(prefix + '/dashboard')
+    assert.equal(dashboard.business.retailWorkspace, true)
     assert.equal(dashboard.locations.length, 1)
     const locationId = dashboard.locations[0].id
     const account = await get('/auth/me')

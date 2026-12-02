@@ -45,6 +45,8 @@ export interface RetailDashboard {
     name: string
     typeCode: string
     typeName: string
+    retailWorkspace?: boolean
+    businessSubtypeId?: number | null
     currencyCode: string
     countryCode: string
     timeZoneId: string

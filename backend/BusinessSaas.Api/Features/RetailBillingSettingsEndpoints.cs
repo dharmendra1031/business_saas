@@ -342,12 +342,10 @@ public static class RetailBillingSettingsEndpoints
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
             return null;
         return await (from membership in db.BusinessUsers.AsNoTracking()
-                      join business in db.Businesses.AsNoTracking()
+                      join business in RetailModule.Workspaces(db)
                           on membership.BusinessId equals business.Id
-                      join type in db.BusinessTypes.AsNoTracking()
-                          on business.BusinessTypeId equals type.Id
                       where membership.BusinessId == businessId && membership.UserId == actor &&
-                            membership.RoleCode == "Owner" && type.Code == "RETAIL"
+                            membership.RoleCode == "Owner"
                       select (long?)membership.UserId).SingleOrDefaultAsync(cancellationToken);
     }
 

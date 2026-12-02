@@ -22,15 +22,17 @@ public static class PlatformBusinessProvisioning
         {
             if (!PlatformOwner.IsOwner(actor, config)) return Results.Forbid();
 
-            var types = await BusinessEndpoints.ProvisionableTypes(db)
+            var types = await BusinessEndpoints.ProvisionableTypes(db, RetailModule.FoodSnacksProvisioningEnabled(environment, config))
                 .Select(x => new { x.Id, x.Code, x.Name }).ToListAsync();
             var trialDays = GetTrialDays(config);
             var block = trialDays is null ? TrialUnavailable :
                 types.Count == 0 ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
             if (block is not null) types.Clear();
             var typeIds = types.Select(x => x.Id).ToArray();
+            var foodTypeIds = types.Where(x => x.Code == RetailModule.FoodTypeCode).Select(x => x.Id).ToArray();
             var subtypes = await db.BusinessSubtypes.AsNoTracking()
-                .Where(x => x.IsActive && typeIds.Contains(x.BusinessTypeId))
+                .Where(x => x.IsActive && typeIds.Contains(x.BusinessTypeId) &&
+                    (!foodTypeIds.Contains(x.BusinessTypeId) || x.Id == RetailModule.FoodSnacksSubtypeId))
                 .OrderBy(x => x.Name).ThenBy(x => x.Id)
                 .Select(x => new { x.Id, x.BusinessTypeId, x.Code, x.Name }).ToListAsync();
             return Results.Ok(new { types, subtypes, block, trialDays });
@@ -194,11 +196,14 @@ public static class PlatformBusinessProvisioning
 
                 // Recheck eligibility after entering the provisioning transaction:
                 // a stale wizard selection cannot bypass a freshly paused business type.
-                var typeCode = await BusinessEndpoints.ProvisionableTypes(db)
+                var typeCode = await BusinessEndpoints.ProvisionableTypes(db, RetailModule.FoodSnacksProvisioningEnabled(environment, config))
                     .Where(x => x.Id == request.BusinessTypeId)
                     .Select(x => x.Code).SingleOrDefaultAsync();
                 var block = typeCode is null ? TypeUnavailable : await GetPlatformBlock(db, environment, config);
                 if (block is not null) return Results.Conflict(block);
+                if (typeCode == RetailModule.FoodTypeCode && request.BusinessSubtypeId != RetailModule.FoodSnacksSubtypeId)
+                    return Results.Conflict(new ProvisioningBlock("BUSINESS_SUBTYPE_NOT_AVAILABLE",
+                        "Only Food & Snacks Shop is available under Food & Restaurant."));
                 if (request.BusinessSubtypeId is long subtypeId && !await db.BusinessSubtypes.AnyAsync(x =>
                     x.Id == subtypeId && x.BusinessTypeId == request.BusinessTypeId && x.IsActive))
                     return Results.Conflict(new ProvisioningBlock("BUSINESS_SUBTYPE_NOT_AVAILABLE",
@@ -234,7 +239,8 @@ public static class PlatformBusinessProvisioning
                     BusinessId = business.Id, PlanCode = plan, Status = "Trial",
                     TrialEndsAtUtc = trialEndsAtUtc
                 });
-                if (typeCode == "RETAIL") RetailModule.AddBusinessDefaults(db, business.Id);
+                if (typeCode == "RETAIL" || typeCode == RetailModule.FoodTypeCode)
+                    RetailModule.AddBusinessDefaults(db, business.Id);
                 db.PlatformAuditEvents.Add(new PlatformAuditEvent
                 {
                     ActorUserId = actorId,

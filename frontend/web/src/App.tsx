@@ -15,6 +15,9 @@ import { useActionFeedback } from './ActionFeedback'
 type Page = 'loading' | 'unavailable' | 'login' | 'register' | 'mfa-setup' | 'businesses' | 'retail' | 'platform'
 
 type RetailPage = RetailSection | 'cash' | 'overview' | 'team' | BusinessPreviewModule
+function canOpenRetailWorkspace(details: RetailDashboard) {
+  return details.business.typeCode === 'RETAIL' || details.business.retailWorkspace === true
+}
 function isRetailSection(value: RetailPage): value is RetailSection {
   return value === 'products' || value === 'masters' || value === 'stock' ||
     value === 'purchases' || value === 'suppliers' || value === 'customers'
@@ -175,7 +178,7 @@ export default function App() {
       const details = await api<RetailDashboard>(`/businesses/${id}/dashboard`)
       if (session !== sessionVersion.current || listRequest !== businessesVersion.current ||
           request !== openVersion.current) return
-      if (details.business.typeCode !== 'RETAIL') {
+      if (!canOpenRetailWorkspace(details)) {
         setDashboard(null)
         setPage('businesses')
         setError(`${details.business.typeName} workspace is not available yet.`)
@@ -216,7 +219,7 @@ export default function App() {
       const details = await api<RetailDashboard>(`/businesses/${businessId}/dashboard`)
       if (session !== sessionVersion.current || listRequest !== businessesVersion.current ||
           request !== dashboardRefreshVersion.current) return
-      if (details.business.id !== businessId || details.business.typeCode !== 'RETAIL') {
+      if (details.business.id !== businessId || !canOpenRetailWorkspace(details)) {
         void loadBusinesses()
         return
       }

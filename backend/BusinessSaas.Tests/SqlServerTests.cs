@@ -3926,7 +3926,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         const string snacksEmail = "sql-shop-snacks@example.test";
         await CreateAccount(kiranaEmail);
         await CreateAccount(snacksEmail);
-        object Provision(string name, string email, long type, long subtype, string key) => new {
+        object Provision(string name, string email, long type, long? subtype, string key) => new {
             name, ownerEmail = email, businessTypeId = type, businessSubtypeId = subtype,
             countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
             locationName = "Main Shop", planCode = "STARTER", requestKey = key
@@ -3936,10 +3936,33 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var food = await ExpectPost(admin, "/api/platform/businesses",
             Provision("QA Samosa", snacksEmail, 2, 101, "shop-lifecycle-food"), HttpStatusCode.Conflict);
         Assert.Equal("BUSINESS_TYPE_NOT_AVAILABLE", food.GetProperty("code").GetString());
-        // Test the existing release boundary honestly: the food business is not provisionable.
-        // The separate RETAIL control below validates the non-stock counter engine only.
+        // Release only the installed FOOD-01 counter workflow. The parent is not a full restaurant engine.
+        const string foodControls = "/api/platform/business-type-controls";
+        var foodControl = (await admin.GetFromJsonAsync<JsonElement>(foodControls)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "RESTAURANT");
+        Assert.True(foodControl.GetProperty("canRelease").GetBoolean());
+        Assert.False(foodControl.GetProperty("canProvision").GetBoolean());
+        var foodRevision = foodControl.GetProperty("releaseRevision").GetInt32();
+        await ExpectPost(admin, foodControls + "/RESTAURANT/release", new {
+            state = "Available", expectedRevision = foodRevision, reason = "Isolated FOOD-01 lifecycle acceptance"
+        }, HttpStatusCode.OK);
+        var eligibility = await admin.GetFromJsonAsync<JsonElement>("/api/platform/provisioning-eligibility");
+        var foodSubtypes = eligibility.GetProperty("subtypes").EnumerateArray()
+            .Where(x => x.GetProperty("businessTypeId").GetInt64() == 2);
+        Assert.Equal(101L, Assert.Single(foodSubtypes).GetProperty("id").GetInt64());
+        foreach (long? unsupported in new long?[] { null, 102, 103, 104, 105, 106 })
+        {
+            var rejected = await ExpectPost(admin, "/api/platform/businesses",
+                Provision("Unsupported Food", snacksEmail, 2, unsupported, "food-rejected-" + (unsupported?.ToString() ?? "none")),
+                HttpStatusCode.Conflict);
+            Assert.Equal("BUSINESS_SUBTYPE_NOT_AVAILABLE", rejected.GetProperty("code").GetString());
+        }
         var snacksId = await Create(admin, "/api/platform/businesses",
-            Provision("QA Nonstock Retail Control", snacksEmail, 1, 20, "shop-lifecycle-retail-control"));
+            Provision("QA Food & Snacks Shop", snacksEmail, 2, 101, "shop-lifecycle-food"));
+        // Pause new provisioning after the fixture is created; existing tenant access must continue.
+        await ExpectPost(admin, foodControls + "/RESTAURANT/release", new {
+            state = "Coming Soon", expectedRevision = foodRevision + 1, reason = "Restore isolated provisioning baseline"
+        }, HttpStatusCode.OK);
         foreach (var (client, email, id, nonstock) in new[] {
             (kirana, kiranaEmail, kiranaId, false), (snacks, snacksEmail, snacksId, true)
         })
@@ -3961,6 +3984,9 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
             var dashboard = await client.GetFromJsonAsync<JsonElement>(prefix + "/dashboard");
             Assert.Equal("Owner", dashboard.GetProperty("roleCode").GetString());
+            Assert.True(dashboard.GetProperty("business").GetProperty("retailWorkspace").GetBoolean());
+            Assert.Equal(nonstock ? "RESTAURANT" : "RETAIL", dashboard.GetProperty("business").GetProperty("typeCode").GetString());
+            if (nonstock) Assert.Equal(101L, dashboard.GetProperty("business").GetProperty("businessSubtypeId").GetInt64());
             var locationId = Assert.Single(dashboard.GetProperty("locations").EnumerateArray()).GetProperty("id").GetInt64();
             var options = await client.GetFromJsonAsync<JsonElement>(prefix + "/products/options");
             var categoryId = Assert.Single(options.GetProperty("categories").EnumerateArray()).GetProperty("id").GetInt64();
@@ -4022,7 +4048,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == id && x.ProductId == saleProductId));
             }
             Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == id));
-            output.WriteLine(nonstock ? "PASS nonstock RETAIL control, no ingredient consumption" : "PASS admin-provisioned Kirana first sale and register closing");
+            output.WriteLine(nonstock ? "PASS FOOD-01 lifecycle, no ingredient consumption" : "PASS admin-provisioned Kirana first sale and register closing");
         }
         Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync("/api/businesses/" + snacksId + "/dashboard")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await snacks.GetAsync("/api/businesses/" + kiranaId + "/dashboard")).StatusCode);

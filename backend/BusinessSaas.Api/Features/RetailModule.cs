@@ -8,6 +8,21 @@ namespace BusinessSaas.Api.Features;
 // own module without changing Retail endpoints or Retail tables.
 public static class RetailModule
 {
+    // FOOD-01 has a permanent seeded identity and an immutable parent/code.
+    internal const long FoodSnacksSubtypeId = 101;
+    internal const string FoodTypeCode = "RESTAURANT";
+
+    // Existing tenants retain workspace access when new provisioning is paused.
+    internal static IQueryable<Business> Workspaces(AppDbContext db) =>
+        from business in db.Businesses.AsNoTracking()
+        join type in db.BusinessTypes.AsNoTracking() on business.BusinessTypeId equals type.Id
+        where type.Code == "RETAIL" ||
+            (type.Code == FoodTypeCode && business.BusinessSubtypeId == FoodSnacksSubtypeId)
+        select business;
+
+    internal static bool FoodSnacksProvisioningEnabled(IWebHostEnvironment environment, IConfiguration config) =>
+        ReleaseEnabled(environment, config) && InventoryPolicy.UntrackedEnabled(config);
+
     // Explicit host release; the isolated acceptance environment retains its separate startup guard.
     // Set RetailRelease:Enabled before startup and restart the host when changing it.
     internal static bool ReleaseEnabled(IWebHostEnvironment environment, IConfiguration config) =>

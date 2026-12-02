@@ -235,7 +235,7 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
   const availableSubtypes = subtypes.filter(x => x.businessTypeId === typeId)
   const currentSubtype = availableSubtypes.find(x => x.id === subtypeId)
   const canProceedDetails = name.trim().length >= 2 && name.trim().length <= 150 &&
-    types.some(x => x.id === typeId) && (subtypeId === null || !!currentSubtype) &&
+    types.some(x => x.id === typeId) && (currentType?.code === 'RESTAURANT' ? !!currentSubtype : (subtypeId === null || !!currentSubtype)) &&
     !!market && market.currencies.includes(currency) &&
     market.timeZones.includes(timeZone)
   const validLocation = location.trim().length >= 2 && location.trim().length <= 100
@@ -335,10 +335,10 @@ export default function PlatformCreateBusiness({ userId, onCancel, onCreated }: 
                   }} />
               </div>
               <div>
-                <label className="form-label" htmlFor="provision-subtype">Business Subtype (optional)</label>
+                <label className="form-label" htmlFor="provision-subtype">Business Subtype {currentType?.code === 'RESTAURANT' ? '*' : '(optional)'}</label>
                 <select id="provision-subtype" className="form-select" value={subtypeId ?? ''} disabled={!currentType}
                   onChange={event => { setSubtypeId(event.target.value ? Number(event.target.value) : null); setConfirmed(false) }}>
-                  <option value="">Not specified</option>
+                  <option value="" disabled={currentType?.code === 'RESTAURANT'}>{currentType?.code === 'RESTAURANT' ? 'Select Food & Snacks Shop' : 'Not specified'}</option>
                   {subtypeId !== null && !currentSubtype && <option value={subtypeId} disabled>Previously selected subtype unavailable</option>}
                   {availableSubtypes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>

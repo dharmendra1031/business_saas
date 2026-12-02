@@ -54,11 +54,10 @@ public static class RetailCashSales
     internal static async Task<Business?> Shop(AppDbContext db, long businessId, long actor, long locationId,
         bool ownerOnly = false, CancellationToken cancellationToken = default, bool allowManager = true)
     {
-        return await (from b in db.Businesses.AsNoTracking()
-                      join t in db.BusinessTypes on b.BusinessTypeId equals t.Id
+        return await (from b in RetailModule.Workspaces(db)
                       join m in db.BusinessUsers on b.Id equals m.BusinessId
                       join loc in db.BusinessLocations on b.Id equals loc.BusinessId
-                      where b.Id == businessId && t.Code == "RETAIL" && m.UserId == actor &&
+                      where b.Id == businessId && m.UserId == actor &&
                           loc.Id == locationId && (m.RoleCode == "Owner" ||
                           (!ownerOnly && (m.RoleCode == "Cashier" || allowManager && m.RoleCode == "Manager") &&
                            db.BusinessUserLocations.Any(grant => grant.BusinessUserId == m.Id && grant.LocationId == loc.Id)))
