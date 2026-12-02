@@ -650,7 +650,7 @@ namespace BusinessSaas.Api.Data.Migrations
                         new { Id = 18L, BusinessTypeId = 1L, Code = "RET-18", Name = "Dairy Shop", IsActive = true },
                         new { Id = 19L, BusinessTypeId = 1L, Code = "RET-19", Name = "General Store", IsActive = true },
                         new { Id = 20L, BusinessTypeId = 1L, Code = "RET-20", Name = "Other Retail Shop", IsActive = true },
-                        new { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Samosa & Snacks Shop", IsActive = true },
+                        new { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Food & Snacks Shop", IsActive = true },
                         new { Id = 102L, BusinessTypeId = 2L, Code = "FOOD-02", Name = "Sweet & Namkeen Shop", IsActive = true },
                         new { Id = 103L, BusinessTypeId = 2L, Code = "FOOD-03", Name = "Bakery", IsActive = true },
                         new { Id = 104L, BusinessTypeId = 2L, Code = "FOOD-04", Name = "Cafe", IsActive = true },

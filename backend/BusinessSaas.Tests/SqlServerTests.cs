@@ -155,7 +155,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 14 && x.IsActive));
             Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 15 && x.IsActive));
             Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 1 && x.Code == "RET-01"));
-            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 101 && x.Code == "FOOD-01"));
+            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 101 && x.BusinessTypeId == 2 && x.Code == "FOOD-01" && x.Name == "Food & Snacks Shop"));
             Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS [Value] FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('Businesses') " +
                 "AND name = 'FK_Businesses_BusinessSubtypes_BusinessSubtypeId_BusinessTypeId' AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
