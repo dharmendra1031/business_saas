@@ -73,7 +73,7 @@ try {
       await page.getByRole('button', { name: 'Add Product' }).click()
       await page.locator('#product-name').fill(name)
       await page.locator('#product-sku').fill(sku)
-      await page.locator('#product-price').fill(String(price))
+      await page.locator('#product-price').fill(price === 0 ? '' : String(price))
       await page.locator('#product-inventory-mode').selectOption(mode)
       if (cost !== undefined) await page.locator('#product-configured-cost').fill(String(cost))
       const pending = responseFor(prefix + '/products')
@@ -90,7 +90,7 @@ try {
     }
     const purchasedName = fixture.nonstock ? 'Browser Cooking Oil' : 'Browser Rice Pack'
     const purchasedSku = 'SHOP-BROWSER-STOCK'
-    const purchasedId = await addProduct(purchasedName, purchasedSku, 50, 'StockManaged')
+    const purchasedId = await addProduct(purchasedName, purchasedSku, fixture.nonstock ? 0 : 50, 'StockManaged')
     const saleName = fixture.nonstock ? 'Browser Samosa' : purchasedName
     const saleSku = fixture.nonstock ? 'SHOP-BROWSER-SAMOSA' : purchasedSku
     const saleId = fixture.nonstock ? await addProduct(saleName, saleSku, 15, 'Untracked', 8) : purchasedId

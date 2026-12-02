@@ -576,9 +576,15 @@ public sealed class RetailProductTests
             globalServiceId = serviceGlobal.Id;
         }
         var globalPath = $"/api/businesses/{businessId}/global-products/";
-        var purchaseAdoption = new { salePrice = 10m, expectedRevision = 1, requireStockManaged = true };
+        var purchaseAdoption = new { salePrice = (decimal?)null, expectedRevision = 1, requireStockManaged = true };
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, globalPath + globalStockId + "/adopt", purchaseAdoption)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, globalPath + globalStockId + "/adopt",
+            new { salePrice = -1m, expectedRevision = 1, requireStockManaged = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, globalPath + globalStockId + "/adopt",
+            new { salePrice = 1.001m, expectedRevision = 1, requireStockManaged = true })).StatusCode);
         var ingredientId = await CreateId(owner, globalPath + globalStockId + "/adopt", purchaseAdoption);
+        Assert.Equal(0m, (await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + ingredientId))
+            .GetProperty("salePrice").GetDecimal());
         Assert.Equal("StockManaged", (await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + ingredientId))
             .GetProperty("inventoryMode").GetString());
         var serviceId = await CreateId(owner, globalPath + globalServiceId + "/adopt", new { salePrice = 10m, expectedRevision = 1 });
@@ -660,6 +666,9 @@ public sealed class RetailProductTests
             new { productId = untrackedId, quantity = 1m, expectedUnitPrice = 20m, expectedInventoryMode = "StockManaged" }));
         Assert.Equal(HttpStatusCode.BadRequest, staleMode.StatusCode);
         Assert.Equal("CASH_SALE_BASKET_CHANGED", (await staleMode.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        var unpricedSale = await Post(owner, path, Bill("unpriced-ingredient-reject-001", 10m, Line(ingredientId, 1m, 10m)));
+        Assert.Equal(HttpStatusCode.BadRequest, unpricedSale.StatusCode);
+        Assert.Equal("CASH_SALE_BASKET_CHANGED", (await unpricedSale.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var service = Bill("untracked-sale-fixture-001", 60m, Line(untrackedId, 3m, 20m));
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, path, service)).StatusCode);
         using var first = await Post(owner, path, service);

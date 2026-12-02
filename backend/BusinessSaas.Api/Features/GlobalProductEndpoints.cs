@@ -120,10 +120,9 @@ public static class GlobalProductEndpoints
             if (denied is not null) return denied;
             var rows = request.Items;
             if (rows is null || rows.Length is < 1 or > MaxBulkRows ||
-                rows.Any(x => x is null || x.GlobalProductId <= 0 || x.ExpectedRevision < 0 || x.SalePrice is null or <= 0 or > 9999999999.99m ||
-                    decimal.Round(x.SalePrice.Value, 2) != x.SalePrice.Value) ||
+                rows.Any(x => x is null || x.GlobalProductId <= 0 || x.ExpectedRevision < 0 || !ValidOptionalPrice(x.SalePrice)) ||
                 rows.Select(x => x!.GlobalProductId).Distinct().Count() != rows.Length)
-                return Results.BadRequest(new { message = "Select 1–50 distinct products with valid positive selling prices." });
+                return Results.BadRequest(new { message = "Select 1–50 distinct products with valid optional selling prices." });
 
             var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
             var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
@@ -165,9 +164,8 @@ public static class GlobalProductEndpoints
                 return Results.Conflict(new AdoptionError("This catalogue product is already linked as a non-stock product. It cannot be purchased."));
             return Results.Ok(new AdoptedRow(existing.Id, existing.IsActive, existing.SalePrice));
         }
-        if (request.SalePrice is null or <= 0 or > 9999999999.99m ||
-            decimal.Round(request.SalePrice.Value, 2) != request.SalePrice.Value)
-            return Results.BadRequest(new AdoptionError("Enter a positive selling price with at most two decimals."));
+        if (!ValidOptionalPrice(request.SalePrice))
+            return Results.BadRequest(new AdoptionError("Enter a non-negative selling price with at most two decimals, or leave it unset."));
         var global = await db.GlobalProducts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == globalId && x.IsActive, ct);
         if (global is null) return Results.NotFound();
         if (request.ExpectedRevision != global.Revision)
@@ -285,7 +283,7 @@ public static class GlobalProductEndpoints
             BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
             ImageUrl = global.ImageUrl,
             Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
-            BrandId = brand?.Id, SalePrice = request.SalePrice.Value, InventoryMode = defaultMode
+            BrandId = brand?.Id, SalePrice = request.SalePrice ?? 0m, InventoryMode = defaultMode
         };
         db.RetailProducts.Add(product);
         await db.SaveChangesAsync(ct);
@@ -302,6 +300,10 @@ public static class GlobalProductEndpoints
             canonical[..(14 - length)].All(ch => ch == '0'))
             .Select(length => canonical[(14 - length)..]).ToArray();
     }
+
+    private static bool ValidOptionalPrice(decimal? price) =>
+        price is null || (price.Value >= 0m && price.Value <= 9999999999.99m &&
+            decimal.Round(price.Value, 2) == price.Value);
 
     private sealed record AdoptionRequest(decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false, bool RequireStockManaged = false);
 

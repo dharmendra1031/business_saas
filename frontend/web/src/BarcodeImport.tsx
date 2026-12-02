@@ -43,7 +43,7 @@ function parseCsv(text: string): Input[] {
   if (!records.length || records.length > fileLimit) throw new Error('Import 1–5,000 rows per file.')
   return records.map((values, i) => {
     if (values.length !== 2 || !values[0] || values[0].length > 32 ||
-        !/^\d+(?:\.\d{1,2})?$/.test(values[1]) || !(moneyCents(values[1]) > 0 && moneyCents(values[1]) <= 999999999999))
+        (values[1] !== '' && (!/^\d+(?:\.\d{1,2})?$/.test(values[1]) || !(moneyCents(values[1]) >= 0 && moneyCents(values[1]) <= 999999999999))))
       throw new Error('Invalid barcode or selling price at CSV row ' + (i + 2) + '.')
     return { barcode: values[0], price: values[1] }
   })
@@ -125,7 +125,7 @@ export default function BarcodeImport({ base, selected, remaining, disabled, onA
     <label className="form-label" htmlFor="catalogue-csv">Excel CSV import</label>
     <input id="catalogue-csv" type="file" accept=".csv,text/csv" className="form-control" disabled={disabled || busy}
       onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void load(file) }}/>
-    <p className="small mt-2">Save Excel as UTF-8 CSV with headers Barcode,SellingPrice. Keep barcode cells as text. Maximum 5,000 rows; matched in groups of 50.</p>
+    <p className="small mt-2">Save Excel as UTF-8 CSV with headers Barcode,SellingPrice. Keep barcode cells as text. SellingPrice may be blank. Maximum 5,000 rows; matched in groups of 50.</p>
     {busy && <p role="status">Matching catalogue…</p>}
     {message && <p role="status">{message}</p>}
     {preview.length > 0 && <>

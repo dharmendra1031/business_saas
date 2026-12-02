@@ -1007,7 +1007,7 @@ try {
   const setupDialog = page.getByRole('dialog', { name: 'Quick product setup' })
   await setupDialog.getByRole('button', { name: /Browser Kirana Starter/ }).click()
   await setupDialog.getByRole('button', { name: 'Select 2 available products' }).click()
-  await setupDialog.getByLabel('Selling price for Browser Bulk Product One', { exact: true }).fill('13.25')
+  await setupDialog.getByLabel('Selling price for Browser Bulk Product One', { exact: true }).fill('')
   await setupDialog.getByLabel('Selling price for Browser Bulk Product Two', { exact: true }).fill('26')
   const bulkResponsePromise = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
   await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
@@ -1015,6 +1015,7 @@ try {
   assert.equal(bulkResponse.status(), 200)
   const bulkResult = await bulkResponse.json()
   assert.equal(bulkResult.created, 2)
+  assert.deepEqual(bulkResult.items.map(item => item.salePrice).sort((a, b) => a - b), [0, 26])
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
   for (const item of bulkResult.items) {
     const detail = await get(prefix + '/products/' + item.id)
@@ -1033,12 +1034,12 @@ try {
   assert.equal(await scannedPrice.inputValue(), '18')
   await setupDialog.locator('#catalogue-csv').setInputFiles({
     name: 'catalogue.csv', mimeType: 'text/csv',
-    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457","19.50"\r\n"4006381333931","99"\r\n"invalid","10"\r\n')
+    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457",""\r\n"4006381333931","99"\r\n"invalid","10"\r\n')
   })
   await setupDialog.getByText('Invalid GTIN', { exact: false }).waitFor()
   await setupDialog.getByText('Already selected · 99', { exact: true }).waitFor()
   await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
-  assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '19.50')
+  assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '')
   await setupDialog.getByText('Selected products (2/5000)', { exact: true }).waitFor()
   assert.equal(await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).inputValue(), '18')
   const scanButton = setupDialog.getByRole('button', { name: 'Add selected products', exact: true })
@@ -1061,7 +1062,9 @@ try {
     throw error
   })
   assert.equal(scanResponse.status(), 200)
-  assert.equal((await scanResponse.json()).created, 2)
+  const scanResult = await scanResponse.json()
+  assert.equal(scanResult.created, 2)
+  assert.deepEqual(scanResult.items.map(item => item.salePrice).sort((a, b) => a - b), [0, 18])
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
   console.log('PASS real barcode scan and CSV matching preview with bulk adoption')
   const csvRows = Array.from({ length: 100 }, (_, index) => {

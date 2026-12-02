@@ -482,10 +482,11 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onChange={event => changeForm('name', event.target.value)} />
           </div>
           <div>
-            <label className="form-label" htmlFor="product-price">Sale price ({currencyCode}) *</label>
+            <label className="form-label" htmlFor="product-price">Sale price ({currencyCode}, optional)</label>
             <input id="product-price" className="form-control" type="number" min={0}
-              max={9999999999.99} step="0.01" inputMode="decimal" required
+              max={9999999999.99} step="0.01" inputMode="decimal"
               value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
+            <small className="text-muted">Leave blank if not for sale yet. Set a positive price before billing.</small>
           </div>
           {options.inventoryModesAvailable && <div className="form-wide">
             <label className="form-label" htmlFor="product-inventory-mode">{t('inventory.title')}</label>

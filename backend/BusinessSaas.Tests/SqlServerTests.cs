@@ -616,7 +616,9 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             db.PublishedPlanVersions.Remove(await db.PublishedPlanVersions.SingleAsync(x => x.Id == quotaPlanId));
             await db.SaveChangesAsync();
         }
-        var batch = await Post(owner, bulkUrl, BulkPayload(1));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, bulkUrl, BulkPayload(1, -1m))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, bulkUrl, BulkPayload(1, 1.001m))).StatusCode);
+        var batch = await Post(owner, bulkUrl, BulkPayload(1, 0m));
         Assert.Equal(HttpStatusCode.OK, batch.StatusCode);
         var batchBody = await batch.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, batchBody.GetProperty("created").GetInt32());
@@ -631,7 +633,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var localBatch = await db.RetailProducts.Where(x => x.BusinessId == ids[0] &&
                 (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)).ToListAsync();
             Assert.Equal(2, localBatch.Count);
-            Assert.Equal(11m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
+            Assert.Equal(0m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
             Assert.Equal(22m, localBatch.Single(x => x.GlobalProductId == bulkBId).SalePrice);
             Assert.Single(localBatch.Select(x => x.CategoryId).Distinct());
             Assert.Single(localBatch.Select(x => x.BrandId).Distinct());

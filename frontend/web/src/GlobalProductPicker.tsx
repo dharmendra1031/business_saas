@@ -28,7 +28,7 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     return () => { element?.close() }
   }, [])
   const base = '/businesses/' + businessId
-  const validPrice = price !== '' && moneyCents(price) > 0 && moneyCents(price) <= 999999999999
+  const validPrice = price === '' || (moneyCents(price) >= 0 && moneyCents(price) <= 999999999999)
   async function search(event?: FormEvent, afterId?: number) {
     event?.preventDefault()
     if (lock.current || !term.trim()) return
@@ -85,15 +85,15 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     </> : <form onSubmit={event => void adopt(event)}>
       <p><strong>{selected.name}</strong><span className="d-block small">{[selected.brand, selected.packSize, selected.unit, selected.barcode].filter(Boolean).join(' · ')}</span></p>
       <fieldset disabled={busy || savedId !== null}>
-        <label htmlFor="catalogue-price" className="form-label">Selling price ({currencyCode}) *</label>
-        <input id="catalogue-price" type="number" min="0.01" max="9999999999.99" step="0.01" required className="form-control"
+        <label htmlFor="catalogue-price" className="form-label">Selling price ({currencyCode}, optional)</label>
+        <input id="catalogue-price" type="number" min="0" max="9999999999.99" step="0.01" className="form-control"
           value={price} onChange={event => setPrice(event.target.value)} />
         {selected.barcode && <label className="d-flex gap-2 mt-2">
           <input type="checkbox" checked={linkExisting} onChange={event => setLinkExisting(event.target.checked)} />
           <span>Link an existing active product with matching barcode and unit; retain its price.</span>
         </label>}
       </fieldset>
-      <p className="small mt-2">Stock does not change. Previously linked products keep their price.</p>
+      <p className="small mt-2">Stock does not change. Previously linked products keep their price. Set a positive price before billing.</p>
       <div className="d-flex gap-2">
         <button type="button" className="btn btn-outline-secondary" disabled={busy || savedId !== null} onClick={() => { setSelected(null); setError('') }}>Back</button>
         <ActionButton busy={busy} disabled={!validPrice}>{savedId !== null ? 'Verify saved product' : 'Add to My Products'}</ActionButton>
