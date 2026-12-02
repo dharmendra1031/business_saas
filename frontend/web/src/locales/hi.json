@@ -222,5 +222,7 @@
   "dashboard.stockAlertQuantity": "{quantity} शेष · {level} पर अलर्ट",
   "dashboard.recentCashSales": "हाल की दर्ज नकद बिक्री",
   "dashboard.cashReceipt": "नकद रसीद #{id}",
-  "dashboard.noCashSales": "अभी कोई नकद बिक्री दर्ज नहीं है।"
+  "dashboard.noCashSales": "अभी कोई नकद बिक्री दर्ज नहीं है।",
+  "inventory.refundOnly": "केवल वित्तीय समायोजन — स्टॉक वापस नहीं होगा",
+  "inventory.withoutStock": "बिना स्टॉक प्रबंधन"
 }

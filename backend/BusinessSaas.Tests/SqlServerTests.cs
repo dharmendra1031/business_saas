@@ -3745,6 +3745,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         const string email = "sql-mixed-inventory-owner@example.test";
         await RegisterAndLogin(owner, email);
         await RegisterAndLogin(stranger, "sql-mixed-inventory-stranger@example.test");
+        // The same isolated fixture signs in later on a non-Development HTTPS host.
+        // Confirm the test account only; do not weaken the application's email policy.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<AppUser>>();
+            var account = await users.FindByEmailAsync(email);
+            Assert.NotNull(account);
+            var confirmed = await users.ConfirmEmailAsync(account, await users.GenerateEmailConfirmationTokenAsync(account));
+            Assert.True(confirmed.Succeeded, string.Join("; ", confirmed.Errors.Select(e => e.Description)));
+            Assert.True(await users.IsEmailConfirmedAsync(account));
+        }
         Assert.Equal(HttpStatusCode.NoContent, (await Post(secondOwner, "/api/auth/login",
             new { email, password = "TestPassword123!" })).StatusCode);
         var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,

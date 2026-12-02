@@ -54,3 +54,7 @@ The SQL Server suite now includes a 100-line mixed invoice (50 tracked and 50 no
 ## INV-07D2 — real mixed inventory browser acceptance
 
 The CI browser workflow retains its existing Production-mode suite and persistent encrypted-session restart check, then starts an explicitly isolated RetailAcceptance host using the existing non-stock test switch. A dedicated local-only browser script uses the SQL mixed-inventory fixture and verifies inherited non-stock product creation through the real UI, standalone and mixed cash checkout, mixed refund dispositions, actual stock and cash-register reconciliation, and absence of non-stock inventory rows. No API interception is used. This is test coverage, not a production release. Full exchange, credit/held, multilingual and Windows RDLC mixed-mode acceptance remain required.
+
+## INV-07D3 — acceptance corrections
+
+The INV-07D1 commit used an earlier base tree and inadvertently reverted five INV-07C3 files. Restore their exact reviewed versions (receipt UI, regression tests and three locale packs) without undoing subsequent SQL or browser coverage. The SQL mixed-inventory fixture now confirms its dedicated test owner's email through Identity, because the subsequent RetailAcceptance HTTPS host requires confirmed email. No application login policy, production activation setting or test assertion is relaxed. The SQL Server run on 133f473 passed 11/11 tests; full corrected browser acceptance remains pending.
