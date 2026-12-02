@@ -11,8 +11,9 @@ export interface CurrentRegister { currencyCode: string; canOpen: boolean; sessi
 function matchesOpening(session: RegisterSession, request: OpeningRequest, userId: number, currencyCode: string) {
   return Number.isSafeInteger(session.id) && session.id > 0 && session.actorUserId === userId &&
     session.locationId === request.locationId && session.requestKey === request.requestKey &&
-    session.openingCash === request.openingCash && session.closedAtUtc === null &&
-    session.currencyCode === currencyCode
+    session.openingCash === request.openingCash &&
+    (session.closedAtUtc === null || (typeof session.closedAtUtc === 'string' &&
+      Number.isFinite(Date.parse(session.closedAtUtc)))) && session.currencyCode === currencyCode
 }
 
 export default function CashRegisterOpening({ userId, businessId, locationId, canOperate, disabled, required, currencyCode, onReady, compact = false }: {
@@ -25,6 +26,7 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
   const [pending, setPending] = useState<OpeningRequest | null>(null)
   const [amount, setAmount] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [storageError, setStorageError] = useState(false)
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
@@ -52,7 +54,7 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
       { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return
       setCurrent(value)
-      if (saved && value.session && matchesOpening(value.session, saved, userId, value.currencyCode)) {
+      if (saved && value.session && value.session.closedAtUtc === null && matchesOpening(value.session, saved, userId, value.currencyCode)) {
         try { sessionStorage.removeItem(key); setPending(null) }
         catch { setError('The opening was verified, but recovery storage could not be cleared.') }
       } else if (saved && value.session) {
@@ -75,7 +77,7 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
 
   async function open(request: OpeningRequest) {
     if (lock.current || disabled || !canOperate || !current?.canOpen || current.session || storageError) return
-    lock.current = true; setBusy(true); setError('')
+    lock.current = true; setBusy(true); setError(''); setNotice('')
     try {
       // Preserve the exact opening before any write; no new key on retry.
       sessionStorage.setItem(key, JSON.stringify(request))
@@ -85,7 +87,16 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
         throw new Error('Register opening response could not be verified.')
       sessionStorage.removeItem(key)
       setPending(null)
-      setCurrent({ ...current, canOpen: false, session: result })
+      if (result.closedAtUtc !== null) {
+        // The original opening committed and was later closed by the owner.
+        // Never treat that historical shift as an active register or create a new opening on retry.
+        setCurrent(null)
+        setAmount('')
+        setNotice('The saved opening belongs to closed shift #' + result.id + '. Check the new shift status before opening again.')
+        setReload(x => x + 1)
+      } else {
+        setCurrent({ ...current, canOpen: false, session: result })
+      }
     } catch (cause) {
       setError((cause instanceof Error ? cause.message : 'Unable to open register.') +
         ' Check status before retrying. Do not count the opening cash twice.')
@@ -100,6 +111,7 @@ export default function CashRegisterOpening({ userId, businessId, locationId, ca
       <small>{required ? 'Open shift required for cash' : 'Opening pilot · billing is not linked'}</small>
     </div>}
     {error && <p role="alert" className="small text-danger mb-1">{error}</p>}
+    {notice && <p role="status" className="small mb-1">{notice}</p>}
     {active && currencyCode && active.currencyCode !== currencyCode && <p role="alert" className="small text-danger">Register currency does not match this invoice.</p>}
     {current?.session && <div className="d-flex flex-wrap align-items-center gap-2 mb-1">
       <p role="status" className="small mb-0">Shift #{current.session.id} open · Opening cash {current.session.currencyCode} {current.session.openingCash.toFixed(2)}</p>

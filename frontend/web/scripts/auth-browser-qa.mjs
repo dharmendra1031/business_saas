@@ -1493,6 +1493,44 @@ try {
   }
 
   {
+    const t = await scenario('pos-register-opening-closed-recovery', { role: 'Cashier', hasProducts: true })
+    let original = null
+    let writes = 0
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Cashier', true, 0, 1, 1, false, false, false), cashRegisterOpeningEnabled: true
+    }))
+    await t.page.route('**/api/businesses/1/cash-register/current?*', route =>
+      response(route, 200, { currencyCode: 'INR', canOpen: true, session: null }))
+    await t.page.route('**/api/businesses/1/cash-register/open', route => {
+      const request = route.request().postDataJSON()
+      writes++
+      if (writes === 1) {
+        original = request
+        return route.abort()
+      }
+      assert.deepEqual(request, original)
+      return response(route, 200, { ...original, id: 94, actorUserId: 10, currencyCode: 'INR',
+        openedAtUtc: '2026-11-26T09:00:00Z', closedAtUtc: '2026-11-26T11:00:00Z' })
+    })
+    await t.login()
+    const register = t.page.getByRole('region', { name: 'Cash register' })
+    await register.getByLabel('Opening cash (INR)', { exact: true }).fill('2000')
+    await register.getByRole('button', { name: 'Open Shift' }).click()
+    await register.getByRole('alert').waitFor()
+    await t.page.reload()
+    await register.getByRole('button', { name: 'Retry same opening' }).click()
+    await register.getByText('The saved opening belongs to closed shift #94.', { exact: false }).waitFor()
+    await register.getByRole('button', { name: 'Open Shift' }).waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Open Shift' }).isDisabled(), true)
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).count(), 0)
+    assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')), null)
+    assert.equal(writes, 2, 'Only the original opening may be replayed')
+    await t.check()
+    await t.context.close()
+    console.log('PASS lost opening confirmation after shift closure clears only verified original recovery')
+  }
+
+  {
     const t = await scenario('pos-register-required-recovery', { role: 'Cashier', hasProducts: true })
     let session = null
     let openingWrites = 0
