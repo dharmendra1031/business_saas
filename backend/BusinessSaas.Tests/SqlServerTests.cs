@@ -3875,6 +3875,155 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    [Trait("Database", "SqlServer")]
+    public async Task Platform_customer_to_first_sale_shop_lifecycle_and_food_release_boundary()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var admin = factory.CreateClient();
+        using var kirana = factory.CreateClient();
+        using var snacks = factory.CreateClient();
+        await BusinessFlowTests.SignInProvisioningAdmin(factory.Services, admin,
+            "sql-shop-lifecycle-admin@example.test");
+
+        async Task<JsonElement> ExpectPost(HttpClient client, string path, object body, HttpStatusCode expected)
+        {
+            using var response = await Post(client, path, body);
+            Assert.True(response.StatusCode == expected,
+                path + ": " + response.StatusCode + " " + await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        async Task<long> Create(HttpClient client, string path, object body) =>
+            (await ExpectPost(client, path, body, HttpStatusCode.Created)).GetProperty("id").GetInt64();
+        async Task CreateAccount(string email)
+        {
+            var id = await Create(admin, "/api/platform/owner-accounts", new {
+                email, password = "TestPassword123!", reason = "Isolated shop lifecycle acceptance", confirmed = true
+            });
+            var customers = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers?search=" + Uri.EscapeDataString(email));
+            var customer = Assert.Single(customers.GetProperty("items").EnumerateArray());
+            Assert.Equal(id, customer.GetProperty("id").GetInt64());
+            Assert.Equal(0, customer.GetProperty("ownedBusinessCount").GetInt32());
+        }
+        const string kiranaEmail = "sql-shop-kirana@example.test";
+        const string snacksEmail = "sql-shop-snacks@example.test";
+        await CreateAccount(kiranaEmail);
+        await CreateAccount(snacksEmail);
+        object Provision(string name, string email, long type, long subtype, string key) => new {
+            name, ownerEmail = email, businessTypeId = type, businessSubtypeId = subtype,
+            countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
+            locationName = "Main Shop", planCode = "STARTER", requestKey = key
+        };
+        var kiranaId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Kirana", kiranaEmail, 1, 1, "shop-lifecycle-kirana"));
+        var food = await ExpectPost(admin, "/api/platform/businesses",
+            Provision("QA Samosa", snacksEmail, 2, 101, "shop-lifecycle-food"), HttpStatusCode.Conflict);
+        Assert.Equal("BUSINESS_TYPE_NOT_AVAILABLE", food.GetProperty("code").GetString());
+        // Test the existing release boundary honestly: the food business is not provisionable.
+        // The separate RETAIL control below validates the non-stock counter engine only.
+        var snacksId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Nonstock Retail Control", snacksEmail, 1, 20, "shop-lifecycle-retail-control"));
+        foreach (var (client, email, id, nonstock) in new[] {
+            (kirana, kiranaEmail, kiranaId, false), (snacks, snacksEmail, snacksId, true)
+        })
+        {
+            using var login = await Post(client, "/api/auth/login", new { email, password = "TestPassword123!" });
+            Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+            var memberships = await client.GetFromJsonAsync<JsonElement>("/api/businesses");
+            Assert.Equal(id, Assert.Single(memberships.EnumerateArray()).GetProperty("id").GetInt64());
+            var prefix = "/api/businesses/" + id;
+            Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(prefix + "/billing-settings")).StatusCode);
+            var settings = await client.GetFromJsonAsync<JsonElement>(prefix + "/billing-settings");
+            var configured = new {
+                cashSalesEnabled = true, creditSalesEnabled = false,
+                defaultInventoryMode = nonstock ? "Untracked" : "StockManaged",
+                expectedRevision = settings.GetProperty("revision").GetInt32(),
+                reason = "Owner shop setup acceptance", preventSellingBelowCost = true
+            };
+            using var saved = await Put(client, prefix + "/billing-settings", configured);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var dashboard = await client.GetFromJsonAsync<JsonElement>(prefix + "/dashboard");
+            Assert.Equal("Owner", dashboard.GetProperty("roleCode").GetString());
+            var locationId = Assert.Single(dashboard.GetProperty("locations").EnumerateArray()).GetProperty("id").GetInt64();
+            var options = await client.GetFromJsonAsync<JsonElement>(prefix + "/products/options");
+            var categoryId = Assert.Single(options.GetProperty("categories").EnumerateArray()).GetProperty("id").GetInt64();
+            var unitId = Assert.Single(options.GetProperty("units").EnumerateArray()).GetProperty("id").GetInt64();
+            var purchasedId = await Create(client, prefix + "/products", new {
+                name = nonstock ? "QA Cooking Oil" : "QA Rice Pack", sku = "QA-INGREDIENT",
+                categoryId, unitId, salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
+            });
+            var supplierId = await Create(client, prefix + "/suppliers", new { name = "QA Wholesale Supplier" });
+            var orderId = await Create(client, prefix + "/purchase-orders", new {
+                locationId, supplierId, requestKey = "shop-lifecycle-purchase",
+                lines = new[] { new { productId = purchasedId, quantity = 10m, unitCost = 30m } }
+            });
+            var orderPath = prefix + "/purchase-orders/" + orderId;
+            await ExpectPost(client, orderPath + "/approve", new { }, HttpStatusCode.OK);
+            var order = await client.GetFromJsonAsync<JsonElement>(orderPath);
+            var lineId = order.GetProperty("lines")[0].GetProperty("id").GetInt64();
+            var receivingId = await Create(client, orderPath + "/receivings", new {
+                requestKey = "shop-lifecycle-receive",
+                lines = new[] { new { purchaseOrderLineId = lineId, quantity = 10m } }
+            });
+            await ExpectPost(client, orderPath + "/receivings/" + receivingId + "/post", new { }, HttpStatusCode.OK);
+            var stockPath = prefix + "/stock/locations/" + locationId + "?search=QA-INGREDIENT";
+            async Task<decimal> Quantity() =>
+                (await client.GetFromJsonAsync<JsonElement>(stockPath)).GetProperty("items")[0].GetProperty("quantity").GetDecimal();
+            Assert.Equal(10m, await Quantity());
+            var saleProductId = nonstock ? await Create(client, prefix + "/products", new {
+                name = "QA Samosa", sku = "QA-SAMOSA", categoryId, unitId,
+                salePrice = 15m, untrackedUnitCost = 8m, taxClassification = ""
+            }) : purchasedId;
+            var unitPrice = nonstock ? 15m : 50m;
+            var total = 2m * unitPrice;
+            var register = await ExpectPost(client, prefix + "/cash-register/open",
+                new { locationId, openingCash = 100m, requestKey = "shop-lifecycle-register" }, HttpStatusCode.OK);
+            var registerId = register.GetProperty("id").GetInt64();
+            var sale = await ExpectPost(client, prefix + "/cash-sales", new {
+                locationId, requestKey = "shop-lifecycle-first-sale", tendered = total,
+                lines = new[] { new { productId = saleProductId, quantity = 2m, expectedUnitPrice = unitPrice,
+                    expectedInventoryMode = nonstock ? "Untracked" : "StockManaged",
+                    expectedBaseUnitCode = "ITEM" } },
+                pricingRevision = (await client.GetFromJsonAsync<JsonElement>(prefix + "/billing-settings")).GetProperty("revision").GetInt32()
+            }, HttpStatusCode.OK);
+            Assert.Equal(total, sale.GetProperty("total").GetDecimal());
+            Assert.Equal(nonstock ? "Untracked" : "StockManaged", sale.GetProperty("lines")[0].GetProperty("inventoryMode").GetString());
+            Assert.Equal(nonstock ? 10m : 8m, await Quantity());
+            var summary = await client.GetFromJsonAsync<JsonElement>(prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId);
+            Assert.Equal(100m + total, summary.GetProperty("expectedCash").GetDecimal());
+            var close = await ExpectPost(client, prefix + "/cash-register/" + registerId + "/close",
+                new { locationId, expectedCash = 100m + total, actualCash = 100m + total,
+                    requestKey = "shop-lifecycle-close", reason = "" }, HttpStatusCode.OK);
+            Assert.Equal(0m, close.GetProperty("variance").GetDecimal());
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (nonstock)
+            {
+                Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == id && x.ProductId == saleProductId));
+                Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == id && x.ProductId == saleProductId));
+            }
+            Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == id));
+            output.WriteLine(nonstock ? "PASS nonstock RETAIL control, no ingredient consumption" : "PASS admin-provisioned Kirana first sale and register closing");
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync("/api/businesses/" + snacksId + "/dashboard")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await snacks.GetAsync("/api/businesses/" + kiranaId + "/dashboard")).StatusCode);
+    }
+
     private static async Task RegisterAndLogin(HttpClient client, string email)
     {
         Assert.Equal(HttpStatusCode.OK, (await Post(client, "/api/auth/register",
