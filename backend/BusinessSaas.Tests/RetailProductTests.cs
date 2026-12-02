@@ -526,6 +526,36 @@ public sealed class RetailProductTests
             untrackedId = untracked.Id;
             trackedId = tracked.Id;
         }
+        var stockPath = $"/api/businesses/{businessId}/stock/locations/{locationId}";
+        var stockList = await owner.GetFromJsonAsync<JsonElement>(stockPath);
+        Assert.DoesNotContain(stockList.GetProperty("items").EnumerateArray(),
+            row => row.GetProperty("id").GetInt64() == untrackedId);
+        Assert.Contains(stockList.GetProperty("items").EnumerateArray(),
+            row => row.GetProperty("id").GetInt64() == trackedId);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, stockPath + "/opening",
+            new { productId = untrackedId, quantity = 2m, openingUnitCost = 4m })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, stockPath + "/opening/bulk",
+            new { items = new[] { new { productId = trackedId, quantity = 2m, openingUnitCost = 4m },
+                new { productId = untrackedId, quantity = 2m, openingUnitCost = 4m } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, stockPath + "/adjustments",
+            new { productId = untrackedId, systemQuantity = 0m, countedQuantity = 1m, reason = "Physical Count" })).StatusCode);
+        var supplierId = await CreateId(owner, $"/api/businesses/{businessId}/suppliers",
+            new { name = "Inventory test supplier", phone = "9999999983", email = "" });
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, $"/api/businesses/{businessId}/purchase-orders",
+            new { locationId, supplierId, requestKey = "untracked-purchase-reject-001",
+                lines = new[] { new { productId = untrackedId, quantity = 1m, unitCost = 4m } } })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var actorId = await db.BusinessUsers.Where(x => x.BusinessId == businessId && x.RoleCode == "Owner")
+                .Select(x => x.UserId).SingleAsync();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            Assert.Null(await BusinessSaas.Api.Features.StockPosting.ApplyAsync(db, businessId, locationId,
+                untrackedId, 1m, "Adjustment", 1, actorId, incomingValue: 4m));
+            await tx.CommitAsync();
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId));
+        }
         var path = $"/api/businesses/{businessId}/cash-sales";
         object Line(long id, decimal qty, decimal price) => new { productId = id, quantity = qty, expectedUnitPrice = price };
         object Bill(string key, decimal tendered, params object[] lines) => new { locationId, requestKey = key, tendered, lines };

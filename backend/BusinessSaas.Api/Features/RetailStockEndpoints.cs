@@ -29,7 +29,7 @@ public static class RetailStockEndpoints
                 return Results.BadRequest(new { message = "Invalid page or search." });
 
             var products = db.RetailProducts.AsNoTracking()
-                .Where(x => x.BusinessId == businessId);
+                .Where(x => x.BusinessId == businessId && x.InventoryMode == "StockManaged");
             if (term.Length > 0)
                 products = products.Where(x => x.Name.ToUpper().Contains(term) ||
                     x.Sku.Contains(term) || x.Barcode != null && x.Barcode.Contains(term));
@@ -190,8 +190,12 @@ public static class RetailStockEndpoints
         {
             var rows = requests.Select(x => x!).OrderBy(x => x.ProductId).ToArray();
             var ids = rows.Select(x => x.ProductId).ToArray();
-            var activeIds = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId &&
-                x.IsActive && ids.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
+            var activeProducts = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.IsActive && ids.Contains(x.Id)).Select(x => new { x.Id, x.InventoryMode }).ToListAsync(ct);
+            if (activeProducts.Count != ids.Length) return Results.NotFound();
+            if (activeProducts.Any(x => x.InventoryMode != "StockManaged"))
+                return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                    message = "Opening stock requires stock-managed products. No rows were posted." });
             var initialized = await db.RetailStockBalances.AsNoTracking().Where(x => x.BusinessId == businessId &&
                 x.LocationId == locationId && ids.Contains(x.ProductId)).Select(x => x.ProductId).ToListAsync(ct);
             var previous = await db.RetailStockMovements.AsNoTracking().Where(x => x.BusinessId == businessId &&
@@ -201,7 +205,6 @@ public static class RetailStockEndpoints
             var created = 0;
             foreach (var row in rows)
             {
-                if (!activeIds.Contains(row.ProductId)) return Results.NotFound();
                 if (initialized.Contains(row.ProductId) || previous.ContainsKey(row.ProductId))
                 {
                     // A replay confirms the original opening, not the current stock balance.

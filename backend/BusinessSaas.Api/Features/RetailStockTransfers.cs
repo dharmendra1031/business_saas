@@ -183,8 +183,11 @@ internal static class RetailStockTransfers
                                   join unit in db.RetailUnits.AsNoTracking() on product.UnitId equals unit.Id
                                   where product.BusinessId == businessId && unit.BusinessId == businessId &&
                                     product.IsActive && ids.Contains(product.Id)
-                                  select new { product.Id, unit.Code }).ToDictionaryAsync(x => x.Id, ct);
+                                  select new { product.Id, unit.Code, product.InventoryMode }).ToDictionaryAsync(x => x.Id, ct);
             if (products.Count != ids.Length) return Results.NotFound();
+            if (products.Values.Any(x => x.InventoryMode != "StockManaged"))
+                return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                    message = "Stock transfers require stock-managed products." });
             var transfer = new RetailStockTransfer { BusinessId = businessId, FromLocationId = request.FromLocationId,
                 ToLocationId = request.ToLocationId, RequestedByUserId = actor, Reason = reason, RequestKey = key,
                 Status = request.SaveDraft ? "Draft" : "Requested", RequestedAtUtc = DateTime.UtcNow };
@@ -216,7 +219,7 @@ internal static class RetailStockTransfers
         {
             if (!await (from p in db.RetailProducts join u in db.RetailUnits on p.UnitId equals u.Id
                 where p.BusinessId == transfer.BusinessId && p.Id == line.ProductId && p.IsActive &&
-                      u.BusinessId == transfer.BusinessId && u.Code == line.UnitCode select p.Id).AnyAsync(ct))
+                      p.InventoryMode == "StockManaged" && u.BusinessId == transfer.BusinessId && u.Code == line.UnitCode select p.Id).AnyAsync(ct))
                 return Results.Conflict(new { message = "Product or base unit changed. Review transfer." });
             if (await StockPosting.ApplyAsync(db, transfer.BusinessId, transfer.FromLocationId, line.ProductId,
                 -line.Quantity, "TransferDispatch", line.Id, actor, reason: transfer.Reason) is null)
@@ -322,8 +325,8 @@ internal static class RetailStockTransfers
             if (line.Quantity - settled != request.ExpectedRemaining || request.Quantity > line.Quantity - settled)
                 return Results.Conflict(new { message = "Receiving quantity exceeds remaining stock or changed. Refresh." });
             if (!await (from p in db.RetailProducts join u in db.RetailUnits on p.UnitId equals u.Id
-                where p.BusinessId == businessId && p.Id == line.ProductId && u.BusinessId == businessId &&
-                    u.Code == line.UnitCode select p.Id).AnyAsync(ct))
+                where p.BusinessId == businessId && p.Id == line.ProductId && p.InventoryMode == "StockManaged" &&
+                    u.BusinessId == businessId && u.Code == line.UnitCode select p.Id).AnyAsync(ct))
                 return Results.Conflict(new { message = "Product base unit requires reconciliation." });
             decimal? allocatedValue = dispatch.MovementValue.HasValue
                 ? StockPosting.Allocate(-dispatch.MovementValue.Value, line.Quantity, settled + request.Quantity)

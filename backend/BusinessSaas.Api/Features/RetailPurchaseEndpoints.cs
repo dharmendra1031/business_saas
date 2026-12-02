@@ -106,6 +106,10 @@ public static class RetailPurchaseEndpoints
                 if (products.Count != ids.Length)
                     return Results.BadRequest(new { message = "Select active products from this business." });
 
+                if (products.Values.Any(x => x.InventoryMode != "StockManaged"))
+                    return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                        message = "Stock purchase orders require stock-managed products." });
+
                 var baseUnitIds = products.Values.Select(x => x.UnitId).Distinct().ToArray();
                 var baseUnits = await db.RetailUnits.AsNoTracking()
                     .Where(x => x.BusinessId == businessId && baseUnitIds.Contains(x.Id))
@@ -261,8 +265,8 @@ public static class RetailPurchaseEndpoints
                 .Where(x => x.PurchaseOrderId == orderId)
                 .Select(x => x.ProductId).ToArrayAsync();
             if (productIds.Length == 0 || await db.RetailProducts.AsNoTracking().CountAsync(x =>
-                    x.BusinessId == businessId && x.IsActive && productIds.Contains(x.Id)) != productIds.Length)
-                return Results.Conflict(new { message = "An ordered product is no longer active." });
+                    x.BusinessId == businessId && x.IsActive && x.InventoryMode == "StockManaged" && productIds.Contains(x.Id)) != productIds.Length)
+                return Results.Conflict(new { message = "An ordered product is no longer active or stock-managed." });
 
             var updated = await db.RetailPurchaseOrders
                 .Where(x => x.Id == orderId && x.BusinessId == businessId && x.Status == "Draft")
@@ -314,6 +318,10 @@ public static class RetailPurchaseEndpoints
             {
                 if (!lines.TryGetValue(line.PurchaseOrderLineId, out var ordered))
                     return Results.BadRequest(new { message = "Invalid purchase order line." });
+                if (!await db.RetailProducts.AsNoTracking().AnyAsync(x => x.BusinessId == businessId &&
+                    x.Id == ordered.ProductId && x.InventoryMode == "StockManaged"))
+                    return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                        message = "Receiving requires stock-managed products." });
                 if (!StockPosting.ValidBaseQuantity(line.Quantity, ordered.ConversionFactor ?? 1m))
                     return Results.BadRequest(new { message = "Receiving quantity cannot be represented exactly in the base stock unit." });
                 if (line.Quantity > ordered.OrderedQuantity - received.GetValueOrDefault(ordered.Id))
@@ -395,8 +403,8 @@ public static class RetailPurchaseEndpoints
                         !StockPosting.ValidBaseQuantity(line.Quantity, ordered.ConversionFactor ?? 1m) ||
                         line.Quantity > ordered.OrderedQuantity - received.GetValueOrDefault(ordered.Id) ||
                         !await db.RetailProducts.AsNoTracking().AnyAsync(x =>
-                            x.Id == ordered.ProductId && x.BusinessId == businessId && x.IsActive))
-                        return Results.Conflict(new { message = "Receiving exceeds the remaining order or the product is inactive." });
+                            x.Id == ordered.ProductId && x.BusinessId == businessId && x.IsActive && x.InventoryMode == "StockManaged"))
+                        return Results.Conflict(new { message = "Receiving exceeds the remaining order or the product is inactive or not stock-managed." });
                 }
 
                 foreach (var line in receiptLines.OrderBy(x => allLines[x.PurchaseOrderLineId].ProductId))

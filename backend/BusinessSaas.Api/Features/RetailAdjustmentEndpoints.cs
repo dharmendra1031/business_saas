@@ -77,9 +77,12 @@ public static class RetailAdjustmentEndpoints
             if (request.SystemQuantity == request.CountedQuantity)
                 return Results.BadRequest(new { message = "No difference found in the stock count." });
 
-            if (!await db.RetailProducts.AnyAsync(x => x.Id == request.ProductId &&
-                x.BusinessId == businessId && x.IsActive))
-                return Results.NotFound();
+            var mode = await db.RetailProducts.AsNoTracking().Where(x => x.Id == request.ProductId &&
+                x.BusinessId == businessId && x.IsActive).Select(x => x.InventoryMode).SingleOrDefaultAsync();
+            if (mode is null) return Results.NotFound();
+            if (mode != "StockManaged")
+                return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                    message = "Stock adjustments require a stock-managed product." });
 
             var current = await db.RetailStockBalances.AsNoTracking()
                 .Where(x => x.BusinessId == businessId && x.LocationId == locationId
@@ -159,8 +162,8 @@ public static class RetailAdjustmentEndpoints
                     return Results.Conflict(new { message = "Approve this adjustment before posting." });
 
                 if (!await db.RetailProducts.AsNoTracking().AnyAsync(x =>
-                    x.Id == adjustment.ProductId && x.BusinessId == businessId && x.IsActive))
-                    return Results.Conflict(new { message = "This product is no longer active." });
+                    x.Id == adjustment.ProductId && x.BusinessId == businessId && x.IsActive && x.InventoryMode == "StockManaged"))
+                    return Results.Conflict(new { message = "This product is no longer active or stock-managed." });
 
                 var postedAt = DateTime.UtcNow;
                 var change = adjustment.CountedQuantity - adjustment.SystemQuantity;
