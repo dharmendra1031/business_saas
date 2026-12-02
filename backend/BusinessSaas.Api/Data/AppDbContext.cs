@@ -76,6 +76,8 @@ public sealed class Business
 {
     public long Id { get; set; }
     public long BusinessTypeId { get; set; }
+    // Optional classification only; it does not enable a module or alter billing.
+    public long? BusinessSubtypeId { get; set; }
     public long CreatedByUserId { get; set; }
     public string CreationKey { get; set; } = "";
     public string Name { get; set; } = "";
@@ -527,6 +529,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<PlatformMaintenanceWindow> PlatformMaintenanceWindows => Set<PlatformMaintenanceWindow>();
     public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
     public DbSet<BusinessType> BusinessTypes => Set<BusinessType>();
+    public DbSet<BusinessSubtype> BusinessSubtypes => Set<BusinessSubtype>();
     public DbSet<Business> Businesses => Set<Business>();
     public DbSet<BusinessUser> BusinessUsers => Set<BusinessUser>();
     public DbSet<BusinessUserLocation> BusinessUserLocations => Set<BusinessUserLocation>();
@@ -646,6 +649,43 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             new BusinessType { Id = 15, Code = "TAILORING", Name = "Tailoring & Boutique", IsSupported = false, ReleaseState = "Coming Soon" });
         });
 
+        builder.Entity<BusinessSubtype>(entity =>
+        {
+            entity.Property(x => x.Code).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            entity.HasAlternateKey(x => new { x.Id, x.BusinessTypeId });
+            entity.HasIndex(x => new { x.BusinessTypeId, x.Code }).IsUnique();
+            entity.HasOne<BusinessType>().WithMany()
+                .HasForeignKey(x => x.BusinessTypeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasData(
+                new BusinessSubtype { Id = 1L, BusinessTypeId = 1L, Code = "RET-01", Name = "Kirana / Grocery Store", IsActive = true },
+                new BusinessSubtype { Id = 2L, BusinessTypeId = 1L, Code = "RET-02", Name = "Supermarket", IsActive = true },
+                new BusinessSubtype { Id = 3L, BusinessTypeId = 1L, Code = "RET-03", Name = "Departmental Store", IsActive = true },
+                new BusinessSubtype { Id = 4L, BusinessTypeId = 1L, Code = "RET-04", Name = "Garments & Clothing", IsActive = true },
+                new BusinessSubtype { Id = 5L, BusinessTypeId = 1L, Code = "RET-05", Name = "Footwear Shop", IsActive = true },
+                new BusinessSubtype { Id = 6L, BusinessTypeId = 1L, Code = "RET-06", Name = "Electronics Shop", IsActive = true },
+                new BusinessSubtype { Id = 7L, BusinessTypeId = 1L, Code = "RET-07", Name = "Mobile & Accessories", IsActive = true },
+                new BusinessSubtype { Id = 8L, BusinessTypeId = 1L, Code = "RET-08", Name = "Hardware Shop", IsActive = true },
+                new BusinessSubtype { Id = 9L, BusinessTypeId = 1L, Code = "RET-09", Name = "Electrical Shop", IsActive = true },
+                new BusinessSubtype { Id = 10L, BusinessTypeId = 1L, Code = "RET-10", Name = "Cosmetics Shop", IsActive = true },
+                new BusinessSubtype { Id = 11L, BusinessTypeId = 1L, Code = "RET-11", Name = "Stationery & Book Shop", IsActive = true },
+                new BusinessSubtype { Id = 12L, BusinessTypeId = 1L, Code = "RET-12", Name = "Automobile Spare Parts", IsActive = true },
+                new BusinessSubtype { Id = 13L, BusinessTypeId = 1L, Code = "RET-13", Name = "Furniture Shop", IsActive = true },
+                new BusinessSubtype { Id = 14L, BusinessTypeId = 1L, Code = "RET-14", Name = "Jewellery Shop", IsActive = true },
+                new BusinessSubtype { Id = 15L, BusinessTypeId = 1L, Code = "RET-15", Name = "Sports & Toys Shop", IsActive = true },
+                new BusinessSubtype { Id = 16L, BusinessTypeId = 1L, Code = "RET-16", Name = "Gift Shop", IsActive = true },
+                new BusinessSubtype { Id = 17L, BusinessTypeId = 1L, Code = "RET-17", Name = "Fruits & Vegetables", IsActive = true },
+                new BusinessSubtype { Id = 18L, BusinessTypeId = 1L, Code = "RET-18", Name = "Dairy Shop", IsActive = true },
+                new BusinessSubtype { Id = 19L, BusinessTypeId = 1L, Code = "RET-19", Name = "General Store", IsActive = true },
+                new BusinessSubtype { Id = 20L, BusinessTypeId = 1L, Code = "RET-20", Name = "Other Retail Shop", IsActive = true },
+                new BusinessSubtype { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Samosa & Snacks Shop", IsActive = true },
+                new BusinessSubtype { Id = 102L, BusinessTypeId = 2L, Code = "FOOD-02", Name = "Sweet & Namkeen Shop", IsActive = true },
+                new BusinessSubtype { Id = 103L, BusinessTypeId = 2L, Code = "FOOD-03", Name = "Bakery", IsActive = true },
+                new BusinessSubtype { Id = 104L, BusinessTypeId = 2L, Code = "FOOD-04", Name = "Cafe", IsActive = true },
+                new BusinessSubtype { Id = 105L, BusinessTypeId = 2L, Code = "FOOD-05", Name = "Restaurant", IsActive = true },
+                new BusinessSubtype { Id = 106L, BusinessTypeId = 2L, Code = "FOOD-06", Name = "Food Stall", IsActive = true });
+        });
+
         builder.Entity<Business>(entity =>
         {
             entity.Property(x => x.DiscountType).HasMaxLength(24).HasDefaultValue("FixedAmount");
@@ -665,6 +705,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.HasIndex(x => new { x.CreatedByUserId, x.CreationKey }).IsUnique();
             entity.HasOne<BusinessType>().WithMany()
                 .HasForeignKey(x => x.BusinessTypeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<BusinessSubtype>().WithMany()
+                .HasForeignKey(x => new { x.BusinessSubtypeId, x.BusinessTypeId })
+                .HasPrincipalKey(x => new { x.Id, x.BusinessTypeId }).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<AppUser>().WithMany()
                 .HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         });

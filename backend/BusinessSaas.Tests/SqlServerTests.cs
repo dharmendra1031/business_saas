@@ -130,6 +130,12 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.True(await db.BusinessTypes.AnyAsync(x => x.Id == 1 && x.Code == "RETAIL" && x.IsSupported));
             Assert.Equal(15, await db.BusinessTypes.CountAsync());
             Assert.Equal(14, await db.BusinessTypes.CountAsync(x => !x.IsSupported && x.ReleaseState == "Coming Soon"));
+            Assert.Contains("20261202080000_BusinessSubtypeFoundation", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(20, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 1 && x.IsActive));
+            Assert.Equal(6, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 2 && x.IsActive));
+            Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS [Value] FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('Businesses') " +
+                "AND name = 'FK_Businesses_BusinessSubtypes_BusinessSubtypeId_BusinessTypeId' AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
         }
 
         // Simulate a newer schema history in the disposable CI database only.
@@ -277,6 +283,22 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Equal(1, await db.Businesses.CountAsync(x => x.Id == ids[0]));
+            Assert.Null(await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+            // Test assignment and rejection in a disposable transaction, leaving the existing workflow untouched.
+            await using (var subtypeTransaction = await db.Database.BeginTransactionAsync())
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE [Businesses] SET [BusinessSubtypeId] = {1L} WHERE [Id] = {ids[0]}");
+                Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+                var wrongType = await Assert.ThrowsAsync<SqlException>(async () =>
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE [Businesses] SET [BusinessSubtypeId] = {101L} WHERE [Id] = {ids[0]}");
+                });
+                Assert.Equal(547, wrongType.Number);
+                await subtypeTransaction.RollbackAsync();
+            }
+            Assert.Null(await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
             Assert.Equal(1, await db.BusinessUsers.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessLocations.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessSubscriptions.CountAsync(x => x.BusinessId == ids[0]));

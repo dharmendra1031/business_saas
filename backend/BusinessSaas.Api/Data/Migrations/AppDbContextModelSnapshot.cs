@@ -217,6 +217,9 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("BusinessSubtypeId")
+                        .HasColumnType("bigint");
+
                     b.Property<long>("BusinessTypeId")
                         .HasColumnType("bigint");
 
@@ -297,6 +300,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<int>("ReceiptSettingsRevision").HasColumnType("int");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("BusinessSubtypeId", "BusinessTypeId");
 
                     b.HasIndex("BusinessTypeId");
 
@@ -594,6 +599,52 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("PlanCode").IsUnique();
                     b.HasIndex("UpdatedByUserId");
                     b.ToTable("SubscriptionPlanDrafts");
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessSubtype", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("BusinessTypeId").HasColumnType("bigint");
+                    b.Property<string>("Code").IsRequired().HasMaxLength(40).HasColumnType("nvarchar(40)");
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+                    b.HasAlternateKey("Id", "BusinessTypeId");
+                    b.HasIndex("BusinessTypeId", "Code").IsUnique();
+                    b.ToTable("BusinessSubtypes");
+                    b.HasData(
+                        new { Id = 1L, BusinessTypeId = 1L, Code = "RET-01", Name = "Kirana / Grocery Store", IsActive = true },
+                        new { Id = 2L, BusinessTypeId = 1L, Code = "RET-02", Name = "Supermarket", IsActive = true },
+                        new { Id = 3L, BusinessTypeId = 1L, Code = "RET-03", Name = "Departmental Store", IsActive = true },
+                        new { Id = 4L, BusinessTypeId = 1L, Code = "RET-04", Name = "Garments & Clothing", IsActive = true },
+                        new { Id = 5L, BusinessTypeId = 1L, Code = "RET-05", Name = "Footwear Shop", IsActive = true },
+                        new { Id = 6L, BusinessTypeId = 1L, Code = "RET-06", Name = "Electronics Shop", IsActive = true },
+                        new { Id = 7L, BusinessTypeId = 1L, Code = "RET-07", Name = "Mobile & Accessories", IsActive = true },
+                        new { Id = 8L, BusinessTypeId = 1L, Code = "RET-08", Name = "Hardware Shop", IsActive = true },
+                        new { Id = 9L, BusinessTypeId = 1L, Code = "RET-09", Name = "Electrical Shop", IsActive = true },
+                        new { Id = 10L, BusinessTypeId = 1L, Code = "RET-10", Name = "Cosmetics Shop", IsActive = true },
+                        new { Id = 11L, BusinessTypeId = 1L, Code = "RET-11", Name = "Stationery & Book Shop", IsActive = true },
+                        new { Id = 12L, BusinessTypeId = 1L, Code = "RET-12", Name = "Automobile Spare Parts", IsActive = true },
+                        new { Id = 13L, BusinessTypeId = 1L, Code = "RET-13", Name = "Furniture Shop", IsActive = true },
+                        new { Id = 14L, BusinessTypeId = 1L, Code = "RET-14", Name = "Jewellery Shop", IsActive = true },
+                        new { Id = 15L, BusinessTypeId = 1L, Code = "RET-15", Name = "Sports & Toys Shop", IsActive = true },
+                        new { Id = 16L, BusinessTypeId = 1L, Code = "RET-16", Name = "Gift Shop", IsActive = true },
+                        new { Id = 17L, BusinessTypeId = 1L, Code = "RET-17", Name = "Fruits & Vegetables", IsActive = true },
+                        new { Id = 18L, BusinessTypeId = 1L, Code = "RET-18", Name = "Dairy Shop", IsActive = true },
+                        new { Id = 19L, BusinessTypeId = 1L, Code = "RET-19", Name = "General Store", IsActive = true },
+                        new { Id = 20L, BusinessTypeId = 1L, Code = "RET-20", Name = "Other Retail Shop", IsActive = true },
+                        new { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Samosa & Snacks Shop", IsActive = true },
+                        new { Id = 102L, BusinessTypeId = 2L, Code = "FOOD-02", Name = "Sweet & Namkeen Shop", IsActive = true },
+                        new { Id = 103L, BusinessTypeId = 2L, Code = "FOOD-03", Name = "Bakery", IsActive = true },
+                        new { Id = 104L, BusinessTypeId = 2L, Code = "FOOD-04", Name = "Cafe", IsActive = true },
+                        new { Id = 105L, BusinessTypeId = 2L, Code = "FOOD-05", Name = "Restaurant", IsActive = true },
+                        new { Id = 106L, BusinessTypeId = 2L, Code = "FOOD-06", Name = "Food Stall", IsActive = true });
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.BusinessType", b =>
@@ -1669,6 +1720,12 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.Business", b =>
                 {
+                    b.HasOne("BusinessSaas.Api.Data.BusinessSubtype", null)
+                        .WithMany()
+                        .HasForeignKey("BusinessSubtypeId", "BusinessTypeId")
+                        .HasPrincipalKey("Id", "BusinessTypeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("BusinessSaas.Api.Data.BusinessType", null)
                         .WithMany()
                         .HasForeignKey("BusinessTypeId")
@@ -1678,6 +1735,15 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasOne("BusinessSaas.Api.Data.AppUser", null)
                         .WithMany()
                         .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessSubtype", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.BusinessType", null)
+                        .WithMany()
+                        .HasForeignKey("BusinessTypeId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
