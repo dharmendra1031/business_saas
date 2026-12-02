@@ -1104,6 +1104,8 @@ public static class RetailCashSales
         long businessId, long locationId, IConfiguration config, CancellationToken cancellationToken)
     {
         var allowAlternates = config.GetValue<bool>("RetailSales:AlternateUnitsEnabled");
+        if (!config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+            matches = matches.Where(x => x.InventoryMode == "StockManaged");
         var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.InventoryMode,
                 UnitCode = db.RetailUnits.Where(unit =>
                     unit.Id == x.UnitId && unit.BusinessId == businessId)
@@ -1146,19 +1148,20 @@ public static class RetailCashSales
 
     public sealed record Item(long ProductId, decimal Quantity, decimal ExpectedUnitPrice,
         long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null,
-        decimal? EditedUnitPrice = null);
+        decimal? EditedUnitPrice = null, string? ExpectedInventoryMode = null);
 
     private static decimal SaleUnitPrice(decimal basePrice, decimal factor, decimal? overridePrice = null) =>
         overridePrice ?? decimal.Round(basePrice * factor, 2, MidpointRounding.AwayFromZero);
 
     private static IEnumerable<Item> RequestedItems(IEnumerable<Item> items) => items.OrderBy(x => x.ProductId)
         .Select(x => x with { ExpectedBaseUnitCode = null,
+            ExpectedInventoryMode = x.ExpectedInventoryMode ?? "StockManaged",
             EditedUnitPrice = x.EditedUnitPrice == x.ExpectedUnitPrice ? null : x.EditedUnitPrice });
 
     private static IEnumerable<Item> RecordedItems(RetailCashSale sale) => sale.Lines.OrderBy(x => x.ProductId)
         .Select(x => new Item(x.ProductId, x.Quantity, x.OriginalUnitPrice ?? x.UnitPrice,
             x.SelectedUnitId, x.ConversionFactor, EditedUnitPrice: x.OriginalUnitPrice == x.UnitPrice ||
-                !x.OriginalUnitPrice.HasValue ? null : x.UnitPrice));
+                !x.OriginalUnitPrice.HasValue ? null : x.UnitPrice, ExpectedInventoryMode: x.InventoryMode));
 
     public sealed record PricingQuoteRequest(long LocationId, List<Item>? Lines, int? PricingRevision = null,
         decimal DiscountAmount = 0m);
@@ -1310,6 +1313,7 @@ public static class RetailCashSales
         !(items.Count is < 1 or > 100 || items.Any(x => x is null || x.ProductId <= 0 || x.Quantity is < 0.001m or > 1000000m ||
             decimal.Round(x.Quantity, 3) != x.Quantity || x.UnitId is <= 0 ||
             x.ExpectedBaseUnitCode is { Length: < 1 or > 12 } ||
+            x.ExpectedInventoryMode is not (null or "StockManaged" or "Untracked") ||
             (x.UnitId is null) != (x.ExpectedFactor is null) ||
             x.ExpectedFactor is < 0.001m or > 9999999.999m ||
             x.ExpectedFactor.HasValue && decimal.Round(x.ExpectedFactor.Value, 3) != x.ExpectedFactor.Value) ||
@@ -1345,6 +1349,9 @@ public static class RetailCashSales
             if (product.InventoryMode != "StockManaged" &&
                 (product.InventoryMode != "Untracked" || !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)))
                 return InventoryPolicy.PendingWorkflow();
+            if ((item.ExpectedInventoryMode ?? "StockManaged") != product.InventoryMode)
+                return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,
+                    message = "Inventory mode changed. Remove and select the affected item again." });
             var baseCode = unitCode;
             if (item.ExpectedBaseUnitCode is not null && item.ExpectedBaseUnitCode != baseCode)
                 return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,

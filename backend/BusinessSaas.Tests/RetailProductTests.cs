@@ -581,8 +581,13 @@ public sealed class RetailProductTests
             Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId));
         }
         var path = $"/api/businesses/{businessId}/cash-sales";
-        object Line(long id, decimal qty, decimal price) => new { productId = id, quantity = qty, expectedUnitPrice = price };
+        object Line(long id, decimal qty, decimal price) => new { productId = id, quantity = qty, expectedUnitPrice = price,
+            expectedInventoryMode = id == untrackedId ? "Untracked" : "StockManaged" };
         object Bill(string key, decimal tendered, params object[] lines) => new { locationId, requestKey = key, tendered, lines };
+        using var staleMode = await Post(owner, path, Bill("stale-inventory-mode-001", 20m,
+            new { productId = untrackedId, quantity = 1m, expectedUnitPrice = 20m, expectedInventoryMode = "StockManaged" }));
+        Assert.Equal(HttpStatusCode.BadRequest, staleMode.StatusCode);
+        Assert.Equal("CASH_SALE_BASKET_CHANGED", (await staleMode.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var service = Bill("untracked-sale-fixture-001", 60m, Line(untrackedId, 3m, 20m));
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, path, service)).StatusCode);
         using var first = await Post(owner, path, service);

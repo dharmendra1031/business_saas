@@ -11,10 +11,12 @@ import { ActionButton } from './ActionFeedback'
 import { useLocalization } from './Localization'
 import { api, ApiResponseError, operationKey, post, SessionExpiredError, UncertainWriteError, type RetailDashboard } from './api'
 
+type InventoryMode = 'StockManaged' | 'Untracked'
 interface SaleUnit { unitId: number; unitCode: string; factor: number; salePrice: number }
 interface Product {
   id: number; name: string; sku: string; barcode: string | null; salePrice: number; available: number;
   imageUrl?: string | null
+  inventoryMode?: InventoryMode
   unitCode?: string | null
   conversions?: SaleUnit[]
 }
@@ -22,6 +24,7 @@ interface Line { productId: number; name: string; quantity: number; expectedUnit
   unitCode?: string | null; available?: number
   unitId?: number; expectedFactor?: number; baseUnitCode?: string | null; basePrice?: number;
   expectedBaseUnitCode?: string | null;
+  expectedInventoryMode?: InventoryMode;
   editedUnitPrice?: number;
   conversions?: SaleUnit[] }
 interface PricingInput { pricingRevision?: number; discountAmount?: number }
@@ -32,6 +35,7 @@ interface HeldItem {
   productId: number; quantity: number; expectedUnitPrice: number
   unitId?: number | null; expectedFactor?: number | null; expectedBaseUnitCode?: string | null
   editedUnitPrice?: number | null
+  expectedInventoryMode?: InventoryMode | null
 }
 interface HeldSummary { id: number; locationId: number; customerId: number | null; total: number; createdAtUtc: string; status: string }
 interface HeldResult extends HeldSummary, PricingInput {
@@ -239,8 +243,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   // BuildSaleLines checks the original catalogue amount before applying price edits.
   const hasZeroValueLine = basket.some(line => lineAmountCents({ ...line, editedUnitPrice: undefined }) === 0)
   const quoteKey = JSON.stringify({ locationId, pricingRevision: pricing?.pricingRevision,
-    lines: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
-      ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice })) })
+    lines: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, expectedInventoryMode, editedUnitPrice }) =>
+      ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, expectedInventoryMode, editedUnitPrice })) })
   const currentQuote = quote?.key === quoteKey ? quote : null
   const invalidDiscount = !Number.isFinite(discountCents) ||
     (discountCents > 0 && (!pricing?.enableDiscount || !currentQuote || discountCents > moneyCents(currentQuote.maximumDiscount)))
@@ -515,7 +519,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
             quantity: item.quantity, expectedUnitPrice: item.expectedUnitPrice,
             editedUnitPrice: item.editedUnitPrice ?? undefined,
             expectedFactor: item.expectedFactor ?? undefined, unitId: item.unitId ?? undefined,
-            expectedBaseUnitCode: item.expectedBaseUnitCode, unitCode: unit?.unitCode ?? p?.unitCode,
+            expectedBaseUnitCode: item.expectedBaseUnitCode, expectedInventoryMode: item.expectedInventoryMode ?? 'StockManaged',
+            unitCode: unit?.unitCode ?? p?.unitCode,
             baseUnitCode: p?.unitCode, basePrice: p?.salePrice, available: p?.available ?? 0, conversions: p?.conversions }
         })
         const changed = lines.filter(line => {
@@ -523,7 +528,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           const unit = product?.conversions?.find(x => x.unitId === line.unitId)
           return !product || (line.unitId != null && (!unit || unit.factor !== line.expectedFactor)) ||
             (unit?.salePrice ?? product.salePrice) !== line.expectedUnitPrice ||
-            (line.expectedBaseUnitCode != null && product.unitCode !== line.expectedBaseUnitCode)
+            (line.expectedBaseUnitCode != null && product.unitCode !== line.expectedBaseUnitCode) ||
+            (line.expectedInventoryMode ?? 'StockManaged') !== (product.inventoryMode ?? 'StockManaged')
         })
         const selectedCustomer = result.customer ?? null
         sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId: result.locationId, basket: lines,
@@ -567,8 +573,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
         !Number.isFinite(total) || total <= 0) return
     void executeHeld({ kind: 'hold', locationId, requestKey: operationKey(), customerId: customer?.id ?? null,
       pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
-      items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice }) =>
-        ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, editedUnitPrice })) })
+      items: basket.map(({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, expectedInventoryMode, editedUnitPrice }) =>
+        ({ productId, quantity, expectedUnitPrice, unitId, expectedFactor, expectedBaseUnitCode, expectedInventoryMode, editedUnitPrice })) })
   }
 
   function addProduct(item: Product, fromScan = false) {
@@ -583,13 +589,20 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       setError('This product uses an alternate sale unit. Adjust its basket quantity or switch to the base unit before scanning again.')
       return
     }
-    if (item.available - (existing?.quantity ?? 0) < 0.001 - 0.0000001) {
+    const untracked = item.inventoryMode === 'Untracked'
+    if (existing && (existing.expectedInventoryMode ?? 'StockManaged') !== (item.inventoryMode ?? 'StockManaged')) {
+      setReviewProductIds(ids => [...new Set([...ids, item.id])])
+      setError('Inventory mode changed. Remove the affected item and select it again.')
+      return
+    }
+    const remaining = (untracked ? 1000000 : item.available) - (existing?.quantity ?? 0)
+    if (remaining < 0.001 - 0.0000001) {
       setError('Insufficient available stock for this product.')
       return
     }
     const nextQty = Number(((existing?.quantity ?? 0) +
-      Math.min(1, item.available - (existing?.quantity ?? 0))).toFixed(3))
-    if (!validQuantity(nextQty) || nextQty > item.available) {
+      Math.min(1, remaining)).toFixed(3))
+    if (!validQuantity(nextQty) || (!untracked && nextQty > item.available)) {
       setError('Insufficient available stock for this product.')
       return
     }
@@ -607,6 +620,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       editedUnitPrice: existing?.editedUnitPrice,
       expectedUnitPrice: item.salePrice, unitCode: item.unitCode, available: item.available,
       baseUnitCode: item.unitCode, expectedBaseUnitCode: item.unitCode,
+      expectedInventoryMode: item.inventoryMode ?? 'StockManaged' as InventoryMode,
       basePrice: item.salePrice, conversions: item.conversions }
     setBasket(existing ? basket.map(previous => previous.productId === item.id ? line : previous) : [...basket, line])
     setCash('')
@@ -642,11 +656,14 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   // A filtered product search must not erase the stock limit for items in the basket.
   // The server still rechecks the real balance atomically when posting a sale.
   function availableStock(line: Line): number | undefined {
+    if (line.expectedInventoryMode === 'Untracked') return undefined
     return products.find(x => x.id === line.productId)?.available ?? line.available
   }
 
   function fitsStock(line: Line, quantity = line.quantity) {
     const converted = stockQuantity(line, quantity)
+    const current = products.find(x => x.id === line.productId)
+    if (current && (current.inventoryMode ?? 'StockManaged') !== (line.expectedInventoryMode ?? 'StockManaged')) return false
     const knownStock = availableStock(line)
     return converted !== null && (knownStock === undefined || converted <= knownStock)
   }
@@ -970,9 +987,10 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           context={locations.find(location => location.id === locationId)?.name}
           rows={products.map(item => {
             const line = basket.find(entry => entry.productId === item.id)
-            const remaining = item.available - (line ? stockQuantity(line) ?? 0 : 0)
+            const untracked = item.inventoryMode === 'Untracked'
+            const remaining = untracked ? 1000000 - (line?.quantity ?? 0) : item.available - (line ? stockQuantity(line) ?? 0 : 0)
             return { id: item.id, cells: [item.sku, item.name, item.unitCode ?? '—',
-              new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(item.available), money(item.salePrice)],
+              untracked ? 'Without stock' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(item.available), money(item.salePrice)],
               disabled: remaining < 0.001 || line?.unitId != null || (!line && basket.length >= 100) }
           })}
           status={productsLoading ? 'Searching…' : hint}
@@ -1029,10 +1047,11 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
               const basketLine = basket.find(line => line.productId === item.id)
               const inBasket = basketLine ? stockQuantity(basketLine) ?? 0 : 0
               const canAdd = dashboard.canOperate && saleAvailable && !busy && !scanBusy &&
-                basketLine?.unitId == null && item.available - inBasket >= 0.001 &&
+                basketLine?.unitId == null && (item.inventoryMode === 'Untracked'
+                  ? (basketLine?.quantity ?? 0) < 1000000 : item.available - inBasket >= 0.001) &&
                 (inBasket > 0 || basket.length < 100)
               return <button key={item.id} type="button" className="pos-product-card" disabled={!canAdd}
-                aria-label={`Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
+                aria-label={item.inventoryMode === 'Untracked' ? `Add ${item.name}, ${money(item.salePrice)}, without stock` : `Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
                 onClick={() => addProduct(item)}>
                 <span className="pos-product-picture" aria-hidden="true">
                   <Package size={24} />
@@ -1044,7 +1063,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
                   <strong>{item.name}</strong>
                   <small>{item.sku}</small>
                   <span className="pos-product-bottom"><b>{money(item.salePrice)}</b>
-                    <span className={item.available > 0 ? 'pos-stock-available' : 'pos-stock-empty'}>{item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
+                    <span className={item.inventoryMode === 'Untracked' || item.available > 0 ? 'pos-stock-available' : 'pos-stock-empty'}>{item.inventoryMode === 'Untracked' ? 'Without stock' : item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
                 </span>
                 <span className="pos-product-plus" aria-hidden="true"><Plus size={15} /></span>
               </button>
@@ -1163,6 +1182,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           <li key={line.productId} className="pos-basket-line">
             <div className="pos-line-description">
               <strong>{line.name}</strong>
+              {line.expectedInventoryMode === 'Untracked' && <small>Without stock</small>}
               {reviewProductIds.includes(line.productId) && <span className="text-danger">
                 Review required. Remove this item and select it again.
               </span>}
@@ -1176,7 +1196,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
                   {unit.unitCode} · {unit.factor} {line.baseUnitCode}
                 </option>)}
               </select> : <span>{line.unitCode ?? '—'}</span>}
-              {line.unitId != null && <small>{stockQuantity(line)} {line.baseUnitCode} stock</small>}
+              {line.unitId != null && line.expectedInventoryMode !== 'Untracked' && <small>{stockQuantity(line)} {line.baseUnitCode} stock</small>}
             </div>
             <div className="pos-quantity-control" aria-label={`Quantity of ${line.name}`}>
               <button type="button" aria-label={`Decrease quantity of ${line.name}`}
