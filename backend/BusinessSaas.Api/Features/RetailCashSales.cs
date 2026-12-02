@@ -163,7 +163,7 @@ public static class RetailCashSales
             first.ProductId, first.ProductName, first.UnitPrice, first.Quantity,
             Lines = lines.Select(line => new { line.Id, line.SaleId, line.ProductId,
                 line.ProductName, line.ProductSku, line.UnitCode, line.Quantity, line.UnitPrice,
-                line.OriginalUnitPrice, line.AllocatedDiscount,
+                line.InventoryMode, line.OriginalUnitPrice, line.AllocatedDiscount,
                 line.SelectedUnitId, line.ConversionFactor, line.BaseUnitCode,
                 BaseQuantity = line.Quantity * (line.ConversionFactor ?? 1m),
                 LineTotal = OriginalAmount(line),
@@ -285,6 +285,7 @@ public static class RetailCashSales
         if (sale is null) return Results.NotFound();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
+        if (InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
         var requested = request.Lines;
         if (requested is null || requested.Count is < 1 or > 100 ||
             requested.Any(x => x is null || x.LineId <= 0 || x.Quantity <= 0 ||
@@ -433,6 +434,7 @@ public static class RetailCashSales
                     x.CashierId == actor && x.RequestKey == posting.RequestKey))
                     return Results.Conflict(new { message = "Exchange key belongs to an existing sale." });
             }
+            if (InventoryPolicy.HasUntrackedLines(original)) return InventoryPolicy.PendingWorkflow();
             // Returns of replacement invoices are a separate settlement policy.
             if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
                 return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
@@ -470,6 +472,7 @@ public static class RetailCashSales
             var replacement = new RetailCashSale();
             var invalid = await BuildSaleLines(db, businessId, replacements, replacement, config);
             if (invalid is not null) return invalid;
+            if (InventoryPolicy.HasUntrackedLines(replacement)) return InventoryPolicy.PendingWorkflow();
 
             var ids = replacement.Lines.Select(x => x.ProductId).Concat(restocks.Keys).Distinct().ToArray();
             var stock = await db.RetailStockBalances.AsNoTracking().Where(x =>
@@ -776,6 +779,7 @@ public static class RetailCashSales
                     return Results.Conflict(new { message = "Return key belongs to a different transaction." });
                 return Results.Ok(prior);
             }
+            if (InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
             if (!ReturnEnabled(config, credit))
                 return Results.Conflict(new { message = "Return posting is not enabled on this development host." });
             if (credit)
@@ -1090,7 +1094,7 @@ public static class RetailCashSales
         long businessId, long locationId, IConfiguration config, CancellationToken cancellationToken)
     {
         var allowAlternates = config.GetValue<bool>("RetailSales:AlternateUnitsEnabled");
-        var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice,
+        var products = await matches.Select(x => new { x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.InventoryMode,
                 UnitCode = db.RetailUnits.Where(unit =>
                     unit.Id == x.UnitId && unit.BusinessId == businessId)
                     .Select(unit => unit.Code).FirstOrDefault(),
@@ -1105,7 +1109,7 @@ public static class RetailCashSales
                             .Select(unit => unit.Code).FirstOrDefault() }).ToList()
             }).ToListAsync(cancellationToken);
         return products.Select(x => new {
-            x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.UnitCode, x.Available,
+            x.Id, x.Name, x.Sku, x.Barcode, x.ImageUrl, x.SalePrice, x.UnitCode, x.Available, x.InventoryMode,
             Conversions = x.Conversions.Select(unit => new { unit.UnitId, unit.Factor, unit.UnitCode,
                 SalePrice = SaleUnitPrice(x.SalePrice, unit.Factor, unit.SalePrice) })
                 .Where(unit => unit.SalePrice > 0 && unit.SalePrice <= 9999999999999999.99m)
@@ -1190,6 +1194,10 @@ public static class RetailCashSales
 
         var originalTotal = sale.Total;
         var needsCost = shop.PreventSellingBelowCost || (shop.EnableDiscount && shop.DiscountType == "GrossProfitPercentage");
+        // Untracked items have no verified stock-derived cost. Never substitute zero cost.
+        if (needsCost && InventoryPolicy.HasUntrackedLines(sale))
+            return (Results.Conflict(new { code = "INVENTORY_COST_UNKNOWN",
+                message = "Cost-based pricing for non-stock products is not yet available." }), 0m);
         var ids = items.Select(x => x.ProductId).ToArray();
         var balances = needsCost ? await db.RetailStockBalances.AsNoTracking().Where(x =>
             x.BusinessId == shop.Id && x.LocationId == locationId && ids.Contains(x.ProductId))
@@ -1320,6 +1328,9 @@ public static class RetailCashSales
                 !units.TryGetValue(product.UnitId, out var unitCode))
                 return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,
                     message = "Product or price changed. Remove and select the affected item again." });
+            if (product.InventoryMode != "StockManaged" &&
+                (product.InventoryMode != "Untracked" || !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting)))
+                return InventoryPolicy.PendingWorkflow();
             var baseCode = unitCode;
             if (item.ExpectedBaseUnitCode is not null && item.ExpectedBaseUnitCode != baseCode)
                 return Results.BadRequest(new { code = "CASH_SALE_BASKET_CHANGED", item.ProductId,
@@ -1351,7 +1362,7 @@ public static class RetailCashSales
             if (lineTotal > 9999999999999999.99m - sale.Total)
                 return Results.BadRequest(new { message = "Invoice exceeds the supported amount." });
             sale.Lines.Add(new RetailCashSaleLine { ProductId = product.Id, ProductName = product.Name,
-                Quantity = item.Quantity, UnitPrice = unitPrice,
+                InventoryMode = product.InventoryMode, Quantity = item.Quantity, UnitPrice = unitPrice,
                 SelectedUnitId = item.UnitId, ConversionFactor = factor,
                 BaseUnitCode = factor.HasValue ? baseCode : null,
                 ProductSku = product.Sku, UnitCode = unitCode, LineTotal = lineTotal });
@@ -1436,6 +1447,8 @@ public static class RetailCashSales
             };
             var invalidBasket = await BuildSaleLines(db, businessId, items, sale, config);
             if (invalidBasket is not null) return invalidBasket;
+            // Credit release is a separate acceptance boundary.
+            if (isCredit && InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
             var (pricingError, _) = await ApplyPricing(db, shop, request.LocationId, sale, items,
                 request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;
@@ -1474,7 +1487,7 @@ public static class RetailCashSales
             db.RetailCashSales.Add(sale);
             await db.SaveChangesAsync();
             var saved = Stopwatch.GetTimestamp();
-            foreach (var line in sale.Lines.OrderBy(x => x.ProductId))
+            foreach (var line in sale.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId))
             {
                 if (await StockPosting.ApplyAsync(db, businessId, sale.LocationId, line.ProductId,
                         -line.Quantity * (line.ConversionFactor ?? 1m), isCredit ? "CreditSaleLine" : "CashSaleLine", line.Id, actor) is null)

@@ -5,6 +5,16 @@ namespace BusinessSaas.Api.Features;
 
 internal static class InventoryPolicy
 {
+    internal const string CheckoutTestSetting = "RetailInventory:UntrackedCheckoutTestEnabled";
+
+    internal static bool HasUntrackedLines(RetailCashSale sale) =>
+        sale.Lines.Any(line => line.InventoryMode != "StockManaged");
+
+    internal static IResult PendingWorkflow() => Results.Conflict(new {
+        code = "INVENTORY_MODE_WORKFLOW_NOT_RELEASED",
+        message = "This inventory mode is not yet available for this workflow."
+    });
+
     internal static Task<string> ReadDefault(AppDbContext db, long businessId, CancellationToken ct = default) =>
         db.Businesses.AsNoTracking().Where(x => x.Id == businessId)
             .Select(x => x.DefaultInventoryMode).SingleAsync(ct);

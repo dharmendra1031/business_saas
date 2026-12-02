@@ -79,6 +79,7 @@ internal static class RetailHeldBills
             var basket = new RetailCashSale();
             var invalid = await RetailCashSales.BuildSaleLines(db, businessId, request.Items, basket, config);
             if (invalid is not null) return invalid;
+            if (InventoryPolicy.HasUntrackedLines(basket)) return InventoryPolicy.PendingWorkflow();
             var (pricingError, _) = await RetailCashSales.ApplyPricing(db, shop, request.LocationId,
                 basket, request.Items, request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;

@@ -481,6 +481,102 @@ public sealed class RetailProductTests
         Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path)).StatusCode);
     }
 
+    [Fact]
+    public async Task Isolated_untracked_cash_checkout_posts_financial_history_without_stock_and_preserves_atomicity()
+    {
+        using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "false");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(connection));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        await Register(owner, "inventory-checkout-owner@example.test");
+        await Register(stranger, "inventory-checkout-stranger@example.test");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "Inventory acceptance", "inventory-checkout-fixture");
+        long locationId, untrackedId, trackedId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            // Fixture only: public product APIs must still refuse to activate Untracked.
+            var untracked = new RetailProduct { BusinessId = businessId, Name = "Service", Sku = "SERVICE-1",
+                CategoryId = categoryId, UnitId = unitId, SalePrice = 20m, InventoryMode = "Untracked" };
+            var tracked = new RetailProduct { BusinessId = businessId, Name = "Product", Sku = "STOCK-1",
+                CategoryId = categoryId, UnitId = unitId, SalePrice = 10m };
+            db.RetailProducts.AddRange(untracked, tracked);
+            await db.SaveChangesAsync();
+            untrackedId = untracked.Id;
+            trackedId = tracked.Id;
+        }
+        var path = $"/api/businesses/{businessId}/cash-sales";
+        object Line(long id, decimal qty, decimal price) => new { productId = id, quantity = qty, expectedUnitPrice = price };
+        object Bill(string key, decimal tendered, params object[] lines) => new { locationId, requestKey = key, tendered, lines };
+        var service = Bill("untracked-sale-fixture-001", 60m, Line(untrackedId, 3m, 20m));
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, path, service)).StatusCode);
+        using var first = await Post(owner, path, service);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var receipt = await first.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(60m, receipt.GetProperty("total").GetDecimal());
+        Assert.Equal("Untracked", receipt.GetProperty("lines")[0].GetProperty("inventoryMode").GetString());
+        using var replay = await Post(owner, path, service);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(receipt.GetProperty("id").GetInt64(),
+            (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+
+        var mixed = Bill("mixed-sale-fixture-002", 30m, Line(untrackedId, 1m, 20m), Line(trackedId, 1m, 10m));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, path, mixed)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId));
+            Assert.Equal("Untracked", await db.Set<RetailCashSaleLine>().Select(x => x.InventoryMode).SingleAsync());
+            db.RetailStockBalances.Add(new RetailStockBalance { BusinessId = businessId, LocationId = locationId,
+                ProductId = trackedId, Quantity = 2m, InventoryValue = 8m });
+            await db.SaveChangesAsync();
+        }
+        using var mixedResponse = await Post(owner, path, mixed);
+        Assert.Equal(HttpStatusCode.OK, mixedResponse.StatusCode);
+        Assert.Equal(30m, (await mixedResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("total").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.ProductId == untrackedId));
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == untrackedId));
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.ProductId == trackedId).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.ProductId == trackedId));
+            var shop = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            shop.PreventSellingBelowCost = true;
+            await db.SaveChangesAsync();
+        }
+        using var unknownCost = await Post(owner, path, new {
+            locationId, requestKey = "untracked-cost-fixture-003", tendered = 20m, pricingRevision = 0,
+            lines = new[] { Line(untrackedId, 1m, 20m) }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, unknownCost.StatusCode);
+        Assert.Equal("INVENTORY_COST_UNKNOWN", (await unknownCost.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        var receiptId = receipt.GetProperty("id").GetInt64();
+        using var estimate = await Post(owner, path + "/business-receipts/" + receiptId + "/return-estimate",
+            new { locationId, lines = new[] { new { lineId = receipt.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m } } });
+        Assert.Equal(HttpStatusCode.Conflict, estimate.StatusCode);
+    }
+
     private static async Task Register(HttpClient client, string email)
     {
         Assert.Equal(HttpStatusCode.OK,
