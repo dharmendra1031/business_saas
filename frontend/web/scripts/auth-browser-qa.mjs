@@ -3929,6 +3929,7 @@ try {
         let registerCashOut = 5
         let movementWrites = 0
         let savedMovement
+        const movementRows = []
         const shift = { id: 101, actorUserId: 7, currencyCode: 'INR', locationId: 1,
           openingCash: 100, openedAtUtc: '2026-11-23T06:00:00Z', closedAtUtc: null,
           closingExpectedCash: null, closingActualCash: null, variance: null, closingReason: null,
@@ -3939,6 +3940,12 @@ try {
           response(route, 200, { sessionId: 101, currencyCode: 'INR', openingCash: 100,
             cashSales: registerSales, cashRefunds: 5, netExchangeSettlement: 0, creditCollections: 10,
             cashIn: registerCashIn, cashOut: registerCashOut, expectedCash: 105 + registerSales + registerCashIn - registerCashOut }))
+        await t.page.route('**/api/businesses/1/cash-register/101/movements?*', route => {
+          const params = new URL(route.request().url()).searchParams
+          assert.equal(params.get('locationId'), '1')
+          return response(route, 200, { sessionId: 101, currencyCode: 'INR', page: Number(params.get('page')),
+            hasMore: false, items: [...movementRows].reverse() })
+        })
         await t.page.route('**/api/businesses/1/cash-register/101/movements', route => {
           const request = route.request().postDataJSON()
           assert.equal(request.locationId, 1)
@@ -3949,6 +3956,8 @@ try {
               savedMovement = request
               registerCashIn += 10
               movementWrites++
+              movementRows.push({ id: 501, actorUserId: 10, isCashIn: true, amount: request.amount,
+                reason: request.reason, postedAtUtc: '2026-11-23T07:00:00Z' })
               return route.abort()
             }
             assert.deepEqual(request, savedMovement)
@@ -3956,6 +3965,8 @@ try {
             assert.notEqual(request.requestKey, savedMovement.requestKey)
             registerCashOut += 10
             movementWrites++
+            movementRows.push({ id: 502, actorUserId: 10, isCashIn: false, amount: request.amount,
+              reason: request.reason, postedAtUtc: '2026-11-23T07:05:00Z' })
           }
           return response(route, 200, { ...request, id: request.isCashIn ? 501 : 502,
             registerSessionId: 101, actorUserId: 10, postedAtUtc: '2026-11-23T07:00:00Z' })
@@ -4008,6 +4019,12 @@ try {
         await t.page.getByText('INR 200.00', { exact: true }).waitFor()
         assert.equal(movementWrites, 2)
         assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-movement:10:1:101')), null)
+        await t.page.getByRole('button', { name: 'View cash movements' }).click()
+        const movementHistory = t.page.getByRole('region', { name: 'Cash movement history' })
+        await movementHistory.getByRole('row').filter({ hasText: '#501' }).getByText('Change float added').waitFor()
+        await movementHistory.getByRole('row').filter({ hasText: '#502' }).getByText('Change float removed').waitFor()
+        assert.equal(await movementHistory.getByRole('row').count(), 3)
+        await movementHistory.getByRole('button', { name: 'Hide cash movements' }).click()
         await t.page.getByLabel('Actual counted cash').fill('195')
         await t.page.getByRole('checkbox', { name: /I counted this shift/ }).check()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).isEnabled(), false)
@@ -4037,6 +4054,9 @@ try {
         assert.equal(await t.page.evaluate(key => sessionStorage.getItem(key), closingStorage), null)
         await t.page.getByText(/Expected INR 210.00 · Counted INR 205.00 · Variance INR -5.00/).waitFor()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).count(), 0)
+        await t.page.getByRole('button', { name: 'View cash movements' }).click()
+        await t.page.getByRole('region', { name: 'Cash movement history' }).getByText('Change float removed').waitFor()
+        assert.equal(await t.page.getByRole('button', { name: 'Cash In', exact: true }).count(), 0)
         assert.equal(closingWrites, 1)
         assert.equal(closingAttempts, 3)
         await t.page.getByRole('tab', { name: 'Sales', exact: true }).click()

@@ -3567,6 +3567,27 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(500m, summary.GetProperty("cashIn").GetDecimal());
         Assert.Equal(125m, summary.GetProperty("cashOut").GetDecimal());
         Assert.Equal(2375m, summary.GetProperty("expectedCash").GetDecimal());
+        var historyPath = movementPath + "?locationId=" + locationId;
+        var movementHistory = await owner.GetFromJsonAsync<JsonElement>(historyPath);
+        Assert.Equal(registerId, movementHistory.GetProperty("sessionId").GetInt64());
+        Assert.Equal("INR", movementHistory.GetProperty("currencyCode").GetString());
+        Assert.False(movementHistory.GetProperty("hasMore").GetBoolean());
+        var historyRows = movementHistory.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, historyRows.Length);
+        Assert.False(historyRows[0].GetProperty("isCashIn").GetBoolean());
+        Assert.Equal(125m, historyRows[0].GetProperty("amount").GetDecimal());
+        Assert.Equal("Cash transfer out", historyRows[0].GetProperty("reason").GetString());
+        Assert.True(historyRows[1].GetProperty("isCashIn").GetBoolean());
+        Assert.Equal(500m, historyRows[1].GetProperty("amount").GetDecimal());
+        Assert.Equal(opened.GetProperty("actorUserId").GetInt64(), historyRows[1].GetProperty("actorUserId").GetInt64());
+        Assert.True(historyRows[1].GetProperty("postedAtUtc").GetDateTime().Kind == DateTimeKind.Utc);
+        Assert.False(historyRows[1].TryGetProperty("requestKey", out _));
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(movementPath + "?locationId=" + foreignLocationId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.GetAsync(historyPath + "&page=0")).StatusCode);
+        Assert.Empty((await owner.GetFromJsonAsync<JsonElement>(historyPath + "&page=2")).GetProperty("items").EnumerateArray());
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -3646,6 +3667,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open", winner)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path + "/" + registerId + "/summary?locationId=" + locationId)).StatusCode);
         Assert.True((await stranger.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherBusiness}/billing-settings")).GetProperty("cashRegisterEnabled").GetBoolean());
+        var disabledHistory = await owner.GetFromJsonAsync<JsonElement>(historyPath);
+        Assert.Equal(movementHistory.GetProperty("items").GetRawText(), disabledHistory.GetProperty("items").GetRawText());
 
         // Real cash checkout with no register must still post exactly once and deduct stock.
         long categoryId, unitId;

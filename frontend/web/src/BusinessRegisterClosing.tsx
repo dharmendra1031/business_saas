@@ -21,6 +21,65 @@ interface Movement extends Omit<MovementRequest, 'locationId'> {
   id: number; registerSessionId: number; actorUserId: number; postedAtUtc: string
 }
 
+interface MovementHistoryPage {
+  sessionId: number; currencyCode: string; page: number; hasMore: boolean
+  items: Pick<Movement, 'id' | 'actorUserId' | 'isCashIn' | 'amount' | 'reason' | 'postedAtUtc'>[]
+}
+
+function CashMovementHistory({ session, base, timeZone, revision }: {
+  session: Session; base: string; timeZone: string; revision: number
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [page, setPage] = useState(1)
+  const [reload, setReload] = useState(0)
+  const [data, setData] = useState<MovementHistoryPage | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!expanded) return
+    const controller = new AbortController()
+    setData(null); setError('')
+    api<MovementHistoryPage>(base + '/' + session.id + '/movements?locationId=' + session.locationId + '&page=' + page,
+      { signal: controller.signal }).then(value => {
+      if (controller.signal.aborted) return
+      if (value.sessionId !== session.id || value.currencyCode !== session.currencyCode || value.page !== page)
+        throw new Error('Cash movement history did not match the selected shift.')
+      setData(value)
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Unable to load cash movements.')
+    })
+    return () => controller.abort()
+  }, [expanded, base, session.id, session.locationId, session.currencyCode, page, reload, revision])
+  return <section className="border rounded p-2 mt-3" aria-label="Cash movement history">
+    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <strong>Cash movement history</strong>
+      <button type="button" className="btn btn-sm btn-outline-secondary" aria-expanded={expanded}
+        onClick={() => setExpanded(value => !value)}>{expanded ? 'Hide cash movements' : 'View cash movements'}</button>
+    </div>
+    {expanded && <>
+      <p className="small text-body-secondary mb-2">Manual Cash In / Cash Out only. Sales, refunds and collections are shown in the shift summary.</p>
+      {error && <p role="alert" className="text-danger">{error}{' '}
+        <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setReload(n => n + 1)}>Retry history</button></p>}
+      {!data && !error && <p role="status">Loading cash movements…</p>}
+      {data && <>
+        {data.items.length ? <div className="table-responsive"><table className="table table-sm align-middle mb-2">
+          <thead><tr><th>Movement</th><th>Posted</th><th>Type</th><th className="text-end">Amount</th><th>Reason</th><th>Operator</th></tr></thead>
+          <tbody>{data.items.map(item => <tr key={item.id}>
+            <td>#{item.id}</td><td>{new Date(item.postedAtUtc).toLocaleString(undefined, { timeZone })}</td>
+            <td>{item.isCashIn ? 'Cash In' : 'Cash Out'}</td>
+            <td className="text-end text-nowrap">{item.isCashIn ? '+' : '−'}{session.currencyCode} {item.amount.toFixed(2)}</td>
+            <td>{item.reason}</td><td>#{item.actorUserId}</td>
+          </tr>)}</tbody></table></div> : <p className="small">No cash movements recorded on this page.</p>}
+        <div className="d-flex flex-wrap gap-2 align-items-center">
+          <button type="button" className="btn btn-sm btn-outline-secondary" disabled={page === 1} onClick={() => setPage(n => n - 1)}>Previous movements</button>
+          <small>Page {page}</small>
+          <button type="button" className="btn btn-sm btn-outline-secondary" disabled={!data.hasMore} onClick={() => setPage(n => n + 1)}>Next movements</button>
+          <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setPage(1); setReload(n => n + 1) }}>Refresh movements</button>
+        </div>
+      </>}
+    </>}
+  </section>
+}
+
 function matchesClosing(saved: Session, session: Session, request: CloseRequest, userId: number) {
   return saved.id === session.id && saved.locationId === request.locationId &&
     saved.currencyCode === session.currencyCode && saved.actorUserId === session.actorUserId &&
@@ -260,6 +319,7 @@ function ClosingDetail({ session, base, canClose, canMove, timeZone, userId, bus
         </button>
       </form> : <p>Register closing is unavailable: check subscription, release state or maintenance.</p>)}
     </>}
+    <CashMovementHistory session={session} base={base} timeZone={timeZone} revision={reload} />
   </section>
 }
 

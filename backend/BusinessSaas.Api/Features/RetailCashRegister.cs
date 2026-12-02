@@ -21,6 +21,7 @@ public static class RetailCashRegister
         group.MapPost("/{sessionId:long}/close", Close);
         group.MapPost("/open", Open);
         group.MapGet("/{sessionId:long}/summary", Summary);
+        group.MapGet("/{sessionId:long}/movements", MovementHistory);
         group.MapPost("/{sessionId:long}/movements", RecordMovement);
     }
 
@@ -125,6 +126,26 @@ public static class RetailCashRegister
         movement.Reason, movement.RequestKey,
         PostedAtUtc = DateTime.SpecifyKind(movement.PostedAtUtc, DateTimeKind.Utc)
     };
+
+    // Historical cash movements are read-only and remain visible after closing or disabling the register.
+    private static async Task<IResult> MovementHistory(long businessId, long sessionId, long locationId,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken, int page = 1)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await RetailCashSales.Shop(db, businessId, actor, locationId, ownerOnly: true,
+                cancellationToken: cancellationToken) is null) return Results.NotFound();
+        if (page is < 1 or > 100000) return Results.BadRequest();
+        var session = await db.RetailCashRegisterSessions.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.Id == sessionId && x.BusinessId == businessId && x.LocationId == locationId, cancellationToken);
+        if (session is null) return Results.NotFound();
+        var items = await db.RetailCashRegisterMovements.AsNoTracking().Where(x => x.RegisterSessionId == session.Id)
+            .OrderByDescending(x => x.Id).Skip((page - 1) * 20).Take(21)
+            .Select(x => new { x.Id, x.ActorUserId, x.IsCashIn, x.Amount, x.Reason, x.PostedAtUtc })
+            .ToListAsync(cancellationToken);
+        return Results.Ok(new { sessionId = session.Id, session.CurrencyCode, page, hasMore = items.Count > 20,
+            items = items.Take(20).Select(x => new { x.Id, x.ActorUserId, x.IsCashIn, x.Amount, x.Reason,
+                PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc) }) });
+    }
 
     private static async Task<IResult> RecordMovement(long businessId, long sessionId, MovementRequest request,
         ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken cancellationToken)
