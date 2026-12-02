@@ -220,7 +220,7 @@ public static class RetailProductEndpoints
         });
 
         group.MapPut("/{productId:long}", async (long businessId, long productId,
-            ProductRequest request, ClaimsPrincipal user, AppDbContext db) =>
+            ProductRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true);
             if (denied is not null) return denied;
@@ -236,22 +236,46 @@ public static class RetailProductEndpoints
                 if (error is not null || request.IsActive is null)
                     return Results.BadRequest(new { message = error ?? "Select a product status." });
 
+                if (request.ExpectedInventoryMode is not null && request.ExpectedInventoryMode != product.InventoryMode)
+                    return Results.Conflict(new { code = "INVENTORY_MODE_CHANGED",
+                        message = "Inventory mode changed. Reload the product before saving." });
+
                 if (request.InventoryMode is not null && request.InventoryMode != product.InventoryMode)
                 {
                     var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
                     if (ownerDenied is not null) return ownerDenied;
-                    var inventoryError = InventoryPolicy.ValidateReleasedMode(request.InventoryMode);
-                    if (inventoryError is not null) return inventoryError;
-                    // A transition requires its own stock and document safety checks.
-                    return Results.Conflict(new { code = "INVENTORY_MODE_CHANGE_NOT_RELEASED",
-                        message = "Changing an existing product's inventory mode is not yet available." });
+                    if (request.InventoryMode is not ("StockManaged" or "Untracked"))
+                        return Results.BadRequest(new { message = "Select a valid inventory mode." });
+                    if (!config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+                        return Results.Conflict(new { code = "INVENTORY_MODE_CHANGE_NOT_RELEASED",
+                            message = "Changing an existing product's inventory mode is not yet available." });
+                    if (request.ExpectedInventoryMode != product.InventoryMode)
+                        return Results.Conflict(new { code = "INVENTORY_MODE_CHANGED",
+                            message = "Inventory mode changed. Reload the product before saving." });
+                    var reason = request.InventoryChangeReason?.Trim();
+                    if (reason?.Length is not (>= 10 and <= 200))
+                        return Results.BadRequest(new { message = "Enter a 10–200 character inventory change reason." });
+                    if (await InventoryPolicy.HasTransactionHistory(db, businessId, productId))
+                        return Results.Conflict(new { code = "INVENTORY_MODE_HISTORY_EXISTS",
+                            message = "Products with stock or document history cannot change inventory mode. Keep this product for historical transactions." });
+                    if (request.InventoryMode == "Untracked" && request.ReorderLevel.HasValue)
+                        return Results.BadRequest(new { message = "Remove the reorder level before switching to non-stock mode." });
+                    if (request.InventoryMode == "StockManaged" && request.UntrackedUnitCost.HasValue)
+                        return Results.BadRequest(new { message = "Configured cost is only for non-stock products." });
+                    db.PlatformAuditEvents.Add(new PlatformAuditEvent {
+                        ActorUserId = long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!),
+                        Action = "Product.InventoryModeChanged", TargetType = "RetailProduct", TargetId = productId,
+                        PreviousValue = product.InventoryMode, NewValue = request.InventoryMode, Reason = reason
+                    });
+                    product.InventoryMode = request.InventoryMode;
+                    if (product.InventoryMode == "StockManaged") product.UntrackedUnitCost = null;
                 }
 
                 if (request.UntrackedUnitCost.HasValue || request.ClearUntrackedUnitCost)
                 {
                     var ownerDenied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
                     if (ownerDenied is not null) return ownerDenied;
-                    if (product.InventoryMode != "Untracked")
+                    if (product.InventoryMode != "Untracked" && !request.ClearUntrackedUnitCost)
                         return Results.BadRequest(new { message = "Configured cost is only for non-stock products." });
                     product.UntrackedUnitCost = request.ClearUntrackedUnitCost ? null : request.UntrackedUnitCost;
                 }
@@ -452,7 +476,8 @@ public static class RetailProductEndpoints
     private sealed record ProductRequest(string? Name, string? Sku, string? Barcode,
         long CategoryId, long UnitId, decimal SalePrice, string? TaxClassification, bool? IsActive,
         decimal? ReorderLevel = null, long? BrandId = null, List<ConversionRequest>? Conversions = null,
-        string? InventoryMode = null, decimal? UntrackedUnitCost = null, bool ClearUntrackedUnitCost = false);
+        string? InventoryMode = null, decimal? UntrackedUnitCost = null, bool ClearUntrackedUnitCost = false,
+        string? ExpectedInventoryMode = null, string? InventoryChangeReason = null);
 
     private sealed record ConversionRequest(long UnitId, decimal Factor, decimal? SalePrice = null);
 

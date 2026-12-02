@@ -526,6 +526,30 @@ public sealed class RetailProductTests
             untrackedId = untracked.Id;
             trackedId = tracked.Id;
         }
+        var productsPath = $"/api/businesses/{businessId}/products";
+        var productDetails = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + trackedId);
+        object ChangeMode(string mode, string expected, string reason = "Verify safe inventory transition") => new {
+            name = "Product", sku = "STOCK-1",
+            categoryId = productDetails.GetProperty("categoryId").GetInt64(),
+            unitId = productDetails.GetProperty("unitId").GetInt64(),
+            salePrice = 10m, isActive = true, taxClassification = "",
+            inventoryMode = mode, expectedInventoryMode = expected, inventoryChangeReason = reason
+        };
+        var editPath = productsPath + "/" + trackedId;
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(stranger, editPath, ChangeMode("Untracked", "StockManaged"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, editPath, ChangeMode("Untracked", "Untracked"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Put(owner, editPath, ChangeMode("Untracked", "StockManaged", "short"))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, editPath, ChangeMode("Untracked", "StockManaged"))).StatusCode);
+        Assert.Equal("Untracked", (await owner.GetFromJsonAsync<JsonElement>(editPath)).GetProperty("inventoryMode").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, editPath, ChangeMode("StockManaged", "Untracked"))).StatusCode);
+        Assert.Equal("StockManaged", (await owner.GetFromJsonAsync<JsonElement>(editPath)).GetProperty("inventoryMode").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2, await db.PlatformAuditEvents.CountAsync(x =>
+                x.Action == "Product.InventoryModeChanged" && x.TargetId == trackedId));
+        }
+
         var stockPath = $"/api/businesses/{businessId}/stock/locations/{locationId}";
         var stockList = await owner.GetFromJsonAsync<JsonElement>(stockPath);
         Assert.DoesNotContain(stockList.GetProperty("items").EnumerateArray(),
@@ -584,6 +608,11 @@ public sealed class RetailProductTests
                 ProductId = trackedId, Quantity = 2m, InventoryValue = 8m });
             await db.SaveChangesAsync();
         }
+        using var blockedTransition = await Put(owner, editPath, ChangeMode("Untracked", "StockManaged"));
+        Assert.Equal(HttpStatusCode.Conflict, blockedTransition.StatusCode);
+        Assert.Equal("INVENTORY_MODE_HISTORY_EXISTS", (await blockedTransition.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+
         using var mixedResponse = await Post(owner, path, mixed);
         Assert.Equal(HttpStatusCode.OK, mixedResponse.StatusCode);
         Assert.Equal(30m, (await mixedResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("total").GetDecimal());
