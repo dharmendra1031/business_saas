@@ -70,3 +70,7 @@ Build 46836478004 on 91dada1 passed all four jobs, including 11/11 SQL tests, th
 ## INV-07D7 — inventory language pack completion
 
 Move the inventory settings, product mode and configured-cost controls, mode-change guidance, and non-stock POS labels into the existing English, Hindi and Arabic localization packs. Keep the same English wording for controls and the existing inventory modes and API contract. Validate matching translation keys across packs. Real multilingual browser and RTL acceptance still required; the Hold Bill browser CI is independently pending.
+
+## INV-07D8 — real multilingual inventory settings acceptance
+
+Extend the isolated mixed browser scenario to switch the actual Owner language selector between English, Hindi and Arabic. Verify translated inventory default labels, selected persisted non-stock mode, document direction, no horizontal overflow at 360/768/1366 pixels, and screenshots. Restore English and verify settings were not changed by localization. This adds coverage, not a runtime feature. Product Master, POS and reversal screens still need dedicated multilingual acceptance; CI must validate the new assertions.

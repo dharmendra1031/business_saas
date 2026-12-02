@@ -185,6 +185,42 @@ try {
   await noStock()
   await page.getByText(/Return #\d+ recorded: INR 20\.00/).waitFor()
   await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-return.png', output)), fullPage: true })
+  // Exercise the real Owner language selector and persisted billing settings.
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Business Settings' }).click()
+  await page.getByRole('tab', { name: 'General', exact: true }).click()
+  const locales = [
+    { code: 'en', direction: 'ltr', general: 'General', billing: 'Billing & Payments',
+      language: 'Language', label: 'Default for new products', untracked: 'Without stock management' },
+    { code: 'hi', direction: 'ltr', general: 'सामान्य', billing: 'बिलिंग और भुगतान',
+      language: 'भाषा', label: 'नए उत्पादों के लिए डिफ़ॉल्ट', untracked: 'बिना स्टॉक प्रबंधन' },
+    { code: 'ar', direction: 'rtl', general: 'عام', billing: 'الفوترة والمدفوعات',
+      language: 'اللغة', label: 'الإعداد الافتراضي للمنتجات الجديدة', untracked: 'بدون إدارة المخزون' }
+  ]
+  let current = locales[0]
+  for (const locale of locales) {
+    await page.getByRole('combobox', { name: current.language, exact: true }).selectOption(locale.code)
+    await page.waitForFunction(({ code, direction }) =>
+      document.documentElement.lang === code && document.documentElement.dir === direction, locale)
+    await page.getByRole('tab', { name: locale.billing, exact: true }).click()
+    const field = page.getByLabel(locale.label, { exact: true })
+    await field.waitFor()
+    assert.equal(await field.inputValue(), 'Untracked')
+    assert.equal(await field.locator('option:checked').textContent(), locale.untracked)
+    for (const width of [360, 768, 1366]) {
+      await page.setViewportSize({ width, height: 780 })
+      await field.waitFor()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        'Inventory settings overflow: ' + locale.code + ' at ' + width)
+      await page.screenshot({ path: fileURLToPath(new URL('inventory-settings-' + locale.code + '-' + width + '.png', output)), fullPage: true })
+    }
+    await page.getByRole('tab', { name: locale.general, exact: true }).click()
+    current = locale
+  }
+  await page.getByRole('combobox', { name: current.language, exact: true }).selectOption('en')
+  await page.waitForFunction(() => document.documentElement.lang === 'en' && document.documentElement.dir === 'ltr')
+  assert.equal((await get(prefix + '/billing-settings')).defaultInventoryMode, 'Untracked')
+  console.log('PASS real Owner inventory settings in English Hindi Arabic, RTL and three viewport widths')
   assert.deepEqual(errors, [])
   console.log('PASS real isolated HTTPS/SQL browser: inherited nonstock creation, standalone/mixed checkout, mixed refund and cash/stock reconciliation')
   await context.close()
