@@ -104,7 +104,7 @@ export default function BusinessPreview({ module, dashboard, userId, onBillingUp
         postedSales ? <BusinessPostedSales dashboard={dashboard} userId={userId} initialScope={dashboardReportScope} /> :
         postedReturns ? <BusinessReturns dashboard={dashboard} /> :
         dailySales ? <BusinessDailySales dashboard={dashboard} initialScope={dashboardReportScope} /> :
-        module === 'reports' && tab === 2 && dashboard.roleCode === 'Owner' ? <BusinessRegisterClosing key={dashboard.business.id + ':' + userId} dashboard={dashboard} /> :
+        module === 'reports' && tab === 2 && dashboard.roleCode === 'Owner' ? <BusinessRegisterClosing key={dashboard.business.id + ':' + userId} dashboard={dashboard} userId={userId} /> :
         outstanding ? <BusinessOutstanding businessId={dashboard.business.id} /> : receiptSettings ?
           <BusinessReceiptSettings businessId={dashboard.business.id} canOperate={dashboard.canOperate}
             onSaved={() => onBillingUpdated?.()} /> :

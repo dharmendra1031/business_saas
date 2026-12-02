@@ -16,9 +16,20 @@ interface Summary {
 }
 interface CloseRequest { locationId: number; expectedCash: number; actualCash: number; reason: string; requestKey: string }
 
-function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: {
-  session: Session; base: string; canClose: boolean; timeZone: string; onClosed: () => void; onBack: () => void
+function matchesClosing(saved: Session, session: Session, request: CloseRequest, userId: number) {
+  return saved.id === session.id && saved.locationId === request.locationId &&
+    saved.currencyCode === session.currencyCode && saved.actorUserId === session.actorUserId &&
+    typeof saved.closedAtUtc === 'string' && Number.isFinite(Date.parse(saved.closedAtUtc)) &&
+    saved.closedByUserId === userId && saved.closingRequestKey === request.requestKey &&
+    saved.closingExpectedCash === request.expectedCash && saved.closingActualCash === request.actualCash &&
+    saved.closingReason === request.reason
+}
+
+function ClosingDetail({ session, base, canClose, timeZone, userId, businessId, onClosed, onBack }: {
+  session: Session; base: string; canClose: boolean; timeZone: string; userId: number; businessId: number
+  onClosed: () => void; onBack: () => void
 }) {
+  const storageKey = 'cash-register-closing:' + userId + ':' + businessId + ':' + session.id
   const [summary, setSummary] = useState<Summary | null>(null)
   const [actual, setActual] = useState('')
   const [reason, setReason] = useState('')
@@ -28,37 +39,88 @@ function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: 
   const [reload, setReload] = useState(0)
   const [pending, setPending] = useState<CloseRequest | null>(null)
   const [recount, setRecount] = useState(false)
+  const [storageReady, setStorageReady] = useState(false)
+  const [storageError, setStorageError] = useState('')
+  const [recovered, setRecovered] = useState(false)
   const lock = useRef(false)
   useEffect(() => {
     const controller = new AbortController()
     setSummary(null); setConfirmed(false); setError('')
     api<Summary>(base + '/' + session.id + '/summary?locationId=' + session.locationId, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setSummary(value) })
+      .then(value => {
+        if (controller.signal.aborted) return
+        if (value.sessionId !== session.id || value.currencyCode !== session.currencyCode)
+          throw new Error('Register summary did not match the selected shift.')
+        setSummary(value)
+      })
       .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Unable to reconcile register.') })
     return () => controller.abort()
-  }, [base, session.id, session.locationId, reload])
+  }, [base, session.id, session.locationId, session.currencyCode, reload])
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(storageKey)
+      if (raw) {
+        const saved = JSON.parse(raw) as CloseRequest
+        if (!saved || saved.locationId !== session.locationId ||
+          typeof saved.requestKey !== 'string' || !/^[0-9a-f]{32}$/.test(saved.requestKey) ||
+          typeof saved.expectedCash !== 'number' || !Number.isFinite(moneyCents(Math.abs(saved.expectedCash))) ||
+          typeof saved.actualCash !== 'number' || !Number.isFinite(moneyCents(saved.actualCash)) ||
+          typeof saved.reason !== 'string' || saved.reason.length > 200 ||
+          (saved.actualCash !== saved.expectedCash && saved.reason.trim().length < 5))
+          throw new Error('Invalid saved register closing.')
+        if (session.closedAtUtc) {
+          if (!matchesClosing(session, session, saved, userId)) {
+            setStorageError('This shift was closed with different details. Review the recorded closing; the saved request has not been cleared.')
+            return
+          }
+          sessionStorage.removeItem(storageKey)
+          setRecovered(true)
+        } else {
+          setPending(saved)
+          setActual(String(saved.actualCash))
+          setReason(saved.reason)
+        }
+      }
+      setStorageReady(true)
+    } catch {
+      setStorageError('Closing recovery storage is unavailable. Review shift history before attempting another closing.')
+    }
+  }, [storageKey, session, userId])
   const cents = moneyCents(actual)
   const variance = summary && Number.isFinite(cents) ? cents / 100 - summary.expectedCash : null
   const valid = summary && Number.isFinite(cents) && Number.isSafeInteger(Math.round(summary.expectedCash * 100)) &&
     (Math.round((variance ?? 0) * 100) === 0 || reason.trim().length >= 5) && confirmed
   const money = (n: number) => session.currencyCode + ' ' + n.toFixed(2)
   async function close() {
-    if (lock.current || !canClose || session.closedAtUtc || (!pending && !valid) || !summary) return
+    if (lock.current || !canClose || !storageReady || storageError || session.closedAtUtc || (!pending && !valid) || !summary) return
     const request = pending ?? { locationId: session.locationId, expectedCash: summary.expectedCash,
       actualCash: cents / 100, reason: reason.trim(), requestKey: operationKey() }
-    lock.current = true; setBusy(true); setError(''); setRecount(false); setPending(request)
+    lock.current = true; setBusy(true); setError(''); setRecount(false)
+    try {
+      // Never send an unpersisted financial request, even when storage is unavailable.
+      sessionStorage.setItem(storageKey, JSON.stringify(request))
+    } catch {
+      setStorageError('Closing not sent. Browser recovery storage is unavailable.')
+      lock.current = false; setBusy(false)
+      return
+    }
+    setPending(request)
     try {
       const saved = await post<Session>(base + '/' + session.id + '/close', request)
-      if (saved.id !== session.id || !saved.closedAtUtc || saved.closingRequestKey !== request.requestKey ||
-        saved.closingExpectedCash !== request.expectedCash || saved.closingActualCash !== request.actualCash ||
-        saved.closingReason !== request.reason) throw new Error('Closing confirmation did not match.')
+      if (!matchesClosing(saved, session, request, userId)) throw new Error('Closing confirmation did not match.')
+      sessionStorage.removeItem(storageKey)
       onClosed()
     } catch (cause) {
       if (cause instanceof ApiResponseError && cause.code === 'REGISTER_BALANCE_CHANGED') {
         // A definite server rejection of this request permits a fresh count. Unknown writes still use the original key.
-        setPending(null); setConfirmed(false); setActual(''); setReason('')
-        setReload(n => n + 1)
-        setRecount(true)
+        try {
+          sessionStorage.removeItem(storageKey)
+          setPending(null); setConfirmed(false); setActual(''); setReason('')
+          setReload(n => n + 1)
+          setRecount(true)
+        } catch {
+          setStorageError('Unable to clear the rejected closing request. Restore recovery storage before recounting.')
+        }
       } else {
         setError((cause instanceof Error ? cause.message : 'Unable to verify closing.') + ' Check register history before counting or recording again.')
       }
@@ -76,6 +138,8 @@ function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: 
         ? <p className="mb-0">Expected {money(session.closingExpectedCash)} · Counted {money(session.closingActualCash)} · Variance {money(session.variance)}<br />Closed by #{session.closedByUserId} · {session.closingReason || 'Balanced'}</p>
         : <p>Historical closure has no counted-cash snapshot.</p>}
     </div>}
+    {storageError && <p role="alert" className="text-danger">{storageError}</p>}
+    {recovered && <p role="status" className="text-success">Saved closing verified in shift history.</p>}
     {error && <p role="alert" className="text-danger">{error}</p>}
     {recount && <p role="status">Cash changed before closing. Review the refreshed summary and recount.</p>}
     {!summary && !error && <p role="status">Reconciling posted cash…</p>}
@@ -90,7 +154,7 @@ function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: 
         ] as const).map(([label, amount]) => <tr key={label}><th scope="row">{label}</th><td className="text-end">{money(amount)}</td></tr>)}</tbody>
       </table></div>
       {!session.closedAtUtc && (canClose ? <form onSubmit={event => { event.preventDefault(); void close() }}>
-        <fieldset disabled={busy || !!pending}>
+        <fieldset disabled={busy || !!pending || !storageReady || !!storageError}>
           <label className="form-label" htmlFor="register-actual">Actual counted cash</label>
           <input id="register-actual" className="form-control mb-2" required type="number" min="0" step="0.01"
             value={actual} onChange={event => { setActual(event.target.value); setConfirmed(false) }} />
@@ -102,7 +166,7 @@ function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: 
             onChange={event => setConfirmed(event.target.checked)} />I counted this shift's cash and confirm closing.</label>
         </fieldset>
         {pending && <p role="status">Unresolved closing request. Retry the same record or open shift history.</p>}
-        <button className="btn btn-primary" type="submit" disabled={busy || (!pending && !valid)}>
+        <button className="btn btn-primary" type="submit" disabled={busy || !storageReady || !!storageError || (!pending && !valid)}>
           {busy ? 'Closing…' : pending ? 'Retry same closing' : 'Close shift'}
         </button>
       </form> : <p>Register closing is unavailable: check subscription, release state or maintenance.</p>)}
@@ -110,7 +174,7 @@ function ClosingDetail({ session, base, canClose, timeZone, onClosed, onBack }: 
   </section>
 }
 
-export default function BusinessRegisterClosing({ dashboard }: { dashboard: RetailDashboard }) {
+export default function BusinessRegisterClosing({ dashboard, userId }: { dashboard: RetailDashboard; userId: number }) {
   const { business, locations } = dashboard
   const [locationId, setLocationId] = useState(locations[0]?.id ?? 0)
   const [openOnly, setOpenOnly] = useState(true)
@@ -132,7 +196,7 @@ export default function BusinessRegisterClosing({ dashboard }: { dashboard: Reta
   }, [base, locationId, openOnly, page, reload])
   function refresh() { setSelected(null); setReload(n => n + 1) }
   if (selected && data) return <ClosingDetail key={selected.id} session={selected} base={base} canClose={data.canClose}
-    timeZone={business.timeZoneId} onBack={refresh} onClosed={() => { setNotice('Shift #' + selected.id + ' closed successfully.'); setOpenOnly(false); setPage(1); refresh() }} />
+    timeZone={business.timeZoneId} userId={userId} businessId={business.id} onBack={refresh} onClosed={() => { setNotice('Shift #' + selected.id + ' closed successfully.'); setOpenOnly(false); setPage(1); refresh() }} />
   return <>
     <div className="d-flex flex-wrap align-items-end gap-2 mb-3">
       <div><label className="form-label" htmlFor="closing-location">Location</label>

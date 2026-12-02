@@ -3876,6 +3876,7 @@ try {
         let closingWrites = 0
         let closingAttempts = 0
         let firstClosingKey = ''
+        let savedClosing
         let registerSales = 80
         const shift = { id: 101, actorUserId: 7, currencyCode: 'INR', locationId: 1,
           openingCash: 100, openedAtUtc: '2026-11-23T06:00:00Z', closedAtUtc: null,
@@ -3902,11 +3903,16 @@ try {
           assert.equal(request.reason, 'Counted cash shortage')
           assert.equal(request.locationId, 1)
           assert.ok(request.requestKey.length >= 12)
+          if (closingAttempts === 2) {
+            savedClosing = request
+            return route.abort()
+          }
+          assert.deepEqual(request, savedClosing, 'Reopening must reuse the original closing request')
           closingWrites++
           closedShift = { ...shift, closedAtUtc: '2026-11-23T08:00:00Z', closingExpectedCash: 210,
-            closingActualCash: 205, variance: -5, closingReason: request.reason, closedByUserId: 7,
+            closingActualCash: 205, variance: -5, closingReason: request.reason, closedByUserId: 10,
             closingRequestKey: request.requestKey }
-          return response(route, 200, closedShift)
+          return route.abort()
         })
         await t.page.getByRole('tab', { name: 'Day Closing' }).click()
         await t.page.getByRole('button', { name: 'Review shift' }).click()
@@ -3923,14 +3929,26 @@ try {
         await t.page.getByLabel('Variance reason (required for differences)').fill('Counted cash shortage')
         await t.page.getByRole('checkbox', { name: /I counted this shift/ }).check()
         await t.page.getByRole('button', { name: 'Close shift', exact: true }).click()
-        await t.page.getByText('Shift #101 closed successfully.').waitFor()
+        await t.page.getByRole('button', { name: 'Retry same closing' }).waitFor()
+        await t.page.getByText(/Check register history before counting or recording again/).waitFor()
+        const closingStorage = 'cash-register-closing:10:1:101'
+        assert.deepEqual(await t.page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), closingStorage), savedClosing)
+        // Remount the detail screen, which must recover exactly the same persisted request.
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Retry same closing' }).click()
+        await t.page.getByText(/Check register history before counting or recording again/).waitFor()
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByLabel('Shifts', { exact: true }).selectOption('all')
         await t.page.getByRole('button', { name: 'View closing' }).click()
+        await t.page.getByText('Saved closing verified in shift history.').waitFor()
+        assert.equal(await t.page.evaluate(key => sessionStorage.getItem(key), closingStorage), null)
         await t.page.getByText(/Expected INR 210.00 · Counted INR 205.00 · Variance INR -5.00/).waitFor()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).count(), 0)
         assert.equal(closingWrites, 1)
-        assert.equal(closingAttempts, 2)
+        assert.equal(closingAttempts, 3)
         await t.page.getByRole('tab', { name: 'Sales', exact: true }).click()
-        console.log('PASS owner register closing verifies shortage reason, one write and immutable closing history')
+        console.log('PASS owner register closing verifies shortage, persisted same-key retry, lost confirmation and immutable history')
       }
       if (label === 'Business Settings') {
         let subscriptionReads = 0
