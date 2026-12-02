@@ -58,3 +58,7 @@ The CI browser workflow retains its existing Production-mode suite and persisten
 ## INV-07D3 — acceptance corrections
 
 The INV-07D1 commit used an earlier base tree and inadvertently reverted five INV-07C3 files. Restore their exact reviewed versions (receipt UI, regression tests and three locale packs) without undoing subsequent SQL or browser coverage. The SQL mixed-inventory fixture now confirms its dedicated test owner's email through Identity, because the subsequent RetailAcceptance HTTPS host requires confirmed email. No application login policy, production activation setting or test assertion is relaxed. The SQL Server run on 133f473 passed 11/11 tests; full corrected browser acceptance remains pending.
+
+## INV-07D5 — single-branch browser acceptance correction
+
+The corrected 3eae545 run passed SQL Server 11/11, Auth Browser QA, the existing production-mode browser scenarios and encrypted session restart. The mixed browser fixture passed authentication and product creation but timed out on the branch picker: a single-location tenant intentionally renders the branch name rather than a dropdown. The test now verifies automatic selection for one location, retains the existing multi-location selection path and asserts both outgoing and posted checkout location IDs. Runtime POS behavior is unchanged. The full mixed browser result remains pending.

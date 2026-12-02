@@ -78,8 +78,16 @@ try {
   await noStock()
   await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
   await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
-  await page.locator('#pos-location').click()
-  await page.locator('#pos-location-search-option-' + locationId).click()
+  // A single-location business auto-selects its only branch; the dropdown
+  // is intentionally rendered only when multiple branches are available.
+  if (dashboard.locations.length === 1) {
+    assert.equal(dashboard.locations[0].id, locationId)
+    await page.locator('.pos-location-field').getByText(location.name, { exact: true }).waitFor()
+    assert.equal(await page.locator('#pos-location').count(), 0)
+  } else {
+    await page.locator('#pos-location').click()
+    await page.locator('#pos-location-search-option-' + locationId).click()
+  }
 
   async function add(code, name) {
     await page.getByLabel('Search product or scan barcode').fill(code)
@@ -96,6 +104,8 @@ try {
     assert.equal(response.status(), 200)
     const receipt = await response.json()
     assert.equal(receipt.total, total)
+    assert.equal(receipt.locationId, locationId, 'Checkout must use the selected or automatic branch')
+    assert.equal(response.request().postDataJSON().locationId, locationId)
     await page.getByRole('button', { name: 'New sale' }).waitFor()
     return receipt
   }
