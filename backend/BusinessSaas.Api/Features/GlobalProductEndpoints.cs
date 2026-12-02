@@ -94,7 +94,10 @@ public static class GlobalProductEndpoints
             if (denied is not null) return denied;
             var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
             var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
-            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode, config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct);
+            var canOverrideDefault = !request.RequireStockManaged || defaultMode == "StockManaged" ||
+                await RetailMasterEndpoints.ReadRole(db, user, businessId, ct) == "Owner";
+            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode,
+                config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting), ct, canOverrideDefault);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -151,12 +154,17 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, int? remaining, string defaultMode, bool isolatedAcceptance, CancellationToken ct)
+        AppDbContext db, int? remaining, string defaultMode, bool isolatedAcceptance, CancellationToken ct,
+        bool canOverrideDefault = false)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
         if (existing is not null)
+        {
+            if (request.RequireStockManaged && existing.InventoryMode != "StockManaged")
+                return Results.Conflict(new AdoptionError("This catalogue product is already linked as a non-stock product. It cannot be purchased."));
             return Results.Ok(new AdoptedRow(existing.Id, existing.IsActive, existing.SalePrice));
+        }
         if (request.SalePrice is null or <= 0 or > 9999999999.99m ||
             decimal.Round(request.SalePrice.Value, 2) != request.SalePrice.Value)
             return Results.BadRequest(new AdoptionError("Enter a positive selling price with at most two decimals."));
@@ -178,10 +186,18 @@ public static class GlobalProductEndpoints
                 !await db.RetailUnits.AnyAsync(x => x.Id == local.UnitId && x.BusinessId == businessId &&
                     x.IsActive && x.Code == global.Unit, ct))
                 return Results.Conflict(new AdoptionError("Local code already exists. Review barcode and unit before linking."));
+            if (request.RequireStockManaged && local.InventoryMode != "StockManaged")
+                return Results.Conflict(new AdoptionError("The matching local product is non-stock. It cannot be purchased."));
             local.GlobalProductId = globalId;
             local.ImageUrl ??= global.ImageUrl;
             await db.SaveChangesAsync(ct);
             return Results.Ok(new AdoptedRow(local.Id, local.IsActive, local.SalePrice));
+        }
+        if (request.RequireStockManaged && defaultMode != "StockManaged")
+        {
+            if (!canOverrideDefault)
+                return Results.Conflict(new AdoptionError("Ask the Owner to create this stock-managed product before purchasing."));
+            defaultMode = "StockManaged";
         }
         if (InventoryPolicy.ValidateReleasedMode(defaultMode, isolatedAcceptance) is not null)
             return Results.Conflict(new AdoptionError("The business default inventory mode is not released."));
@@ -287,7 +303,7 @@ public static class GlobalProductEndpoints
             .Select(length => canonical[(14 - length)..]).ToArray();
     }
 
-    private sealed record AdoptionRequest(decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false);
+    private sealed record AdoptionRequest(decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false, bool RequireStockManaged = false);
 
     private static async Task<IResult> Save(AppDbContext db, long? id, ProductRequest request, long actorId, CancellationToken ct)
     {

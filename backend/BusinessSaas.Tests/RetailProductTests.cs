@@ -549,7 +549,47 @@ public sealed class RetailProductTests
         var inherited = await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + inheritedId);
         Assert.Equal("Untracked", inherited.GetProperty("inventoryMode").GetString());
         Assert.Equal(5m, inherited.GetProperty("untrackedUnitCost").GetDecimal());
+        // Purchase lookups must filter before pagination; the full product master is unchanged.
+        var purchaseItems = await owner.GetFromJsonAsync<JsonElement>(productsPath + "?status=active&stockManagedOnly=true");
+        Assert.Contains(purchaseItems.GetProperty("items").EnumerateArray(),
+            row => row.GetProperty("id").GetInt64() == trackedId);
+        Assert.All(purchaseItems.GetProperty("items").EnumerateArray(),
+            row => Assert.Equal("StockManaged", row.GetProperty("inventoryMode").GetString()));
+        var excluded = await owner.GetFromJsonAsync<JsonElement>(productsPath + "?code=DEFAULT-SERVICE&stockManagedOnly=true");
+        Assert.Equal(0, excluded.GetProperty("total").GetInt32());
+        var visible = await owner.GetFromJsonAsync<JsonElement>(productsPath + "?code=DEFAULT-SERVICE");
+        Assert.Equal(1, visible.GetProperty("total").GetInt32());
+        long globalStockId, globalServiceId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var unit = new GlobalUnit { Code = "ACCPUR", Name = "Acceptance purchase unit", NameKey = "ACCEPTANCE PURCHASE UNIT" };
+            db.GlobalUnits.Add(unit);
+            await db.SaveChangesAsync();
+            var stockGlobal = new GlobalProduct { Name = "Acceptance global ingredient", NameKey = "ACCEPTANCE GLOBAL INGREDIENT",
+                Unit = unit.Code, GlobalUnitId = unit.Id, Category = "", Brand = "", Revision = 1, CreatedAtUtc = DateTime.UtcNow };
+            var serviceGlobal = new GlobalProduct { Name = "Acceptance global service", NameKey = "ACCEPTANCE GLOBAL SERVICE",
+                Unit = unit.Code, GlobalUnitId = unit.Id, Category = "", Brand = "", Revision = 1, CreatedAtUtc = DateTime.UtcNow };
+            db.GlobalProducts.AddRange(stockGlobal, serviceGlobal);
+            await db.SaveChangesAsync();
+            globalStockId = stockGlobal.Id;
+            globalServiceId = serviceGlobal.Id;
+        }
+        var globalPath = $"/api/businesses/{businessId}/global-products/";
+        var purchaseAdoption = new { salePrice = 10m, expectedRevision = 1, requireStockManaged = true };
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, globalPath + globalStockId + "/adopt", purchaseAdoption)).StatusCode);
+        var ingredientId = await CreateId(owner, globalPath + globalStockId + "/adopt", purchaseAdoption);
+        Assert.Equal("StockManaged", (await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + ingredientId))
+            .GetProperty("inventoryMode").GetString());
+        var serviceId = await CreateId(owner, globalPath + globalServiceId + "/adopt", new { salePrice = 10m, expectedRevision = 1 });
+        Assert.Equal("Untracked", (await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + serviceId))
+            .GetProperty("inventoryMode").GetString());
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await Post(owner, globalPath + globalServiceId + "/adopt", purchaseAdoption)).StatusCode);
+        Assert.Equal("Untracked", (await owner.GetFromJsonAsync<JsonElement>(productsPath + "/" + serviceId))
+            .GetProperty("inventoryMode").GetString());
         var current = await owner.GetFromJsonAsync<JsonElement>(billingPath);
+        Assert.Equal("Untracked", current.GetProperty("defaultInventoryMode").GetString());
         Assert.Equal(HttpStatusCode.OK, (await Put(owner, billingPath, DefaultMode(current, "StockManaged"))).StatusCode);
         // Restore fixture pricing revision for the existing isolated checkout assertions.
         using (var scope = factory.Services.CreateScope())

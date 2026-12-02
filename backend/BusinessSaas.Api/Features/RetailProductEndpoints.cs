@@ -33,7 +33,7 @@ public static class RetailProductEndpoints
             .RequireAuthorization();
 
         group.MapGet("", async (long businessId, string? search, string? status,
-            long? categoryId, int? page, long? locationId, string? code, ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken) =>
+            long? categoryId, int? page, long? locationId, string? code, bool? stockManagedOnly, ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken) =>
         {
             var denied = locationId is > 0
                 ? await RetailStockEndpoints.CheckLocation(db, user, businessId, locationId.Value, false, cancellationToken)
@@ -51,6 +51,7 @@ public static class RetailProductEndpoints
                 return Results.BadRequest(new { message = "Invalid search or status filter." });
 
             var query = db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId);
+            if (stockManagedOnly == true) query = query.Where(x => x.InventoryMode == "StockManaged");
             if (exactCode.Length > 0)
             {
                 var forms = GlobalProductEndpoints.BarcodeForms(exactCode);

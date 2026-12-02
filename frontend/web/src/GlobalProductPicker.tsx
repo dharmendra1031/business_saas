@@ -5,10 +5,11 @@ import { moneyCents } from './posMoney'
 
 interface Item { id: number; name: string; barcode: string | null; brand: string; packSize: string; unit: string; revision: number; imageUrl?: string | null }
 interface Page { items: Item[]; nextAfterId: number | null }
-export interface AdoptedProduct { id: number; name: string; sku: string; unitCode: string; isActive: boolean; conversions?: { unitId: number; factor: number; unitCode?: string; isActive?: boolean }[] }
+export interface AdoptedProduct { id: number; name: string; sku: string; unitCode: string; isActive: boolean; inventoryMode?: string; conversions?: { unitId: number; factor: number; unitCode?: string; isActive?: boolean }[] }
 
-export default function GlobalProductPicker({ businessId, currencyCode, initialSearch = '', onClose, onSelect, onPrivateProduct }: {
+export default function GlobalProductPicker({ businessId, currencyCode, initialSearch = '', onClose, onSelect, onPrivateProduct, requireStockManaged = false }: {
   onPrivateProduct?: () => void
+  requireStockManaged?: boolean
   businessId: number; currencyCode: string; initialSearch?: string; onClose: () => void; onSelect: (product: AdoptedProduct) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -46,10 +47,13 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     lock.current = true; setBusy(true); setError('')
     try {
       const id = savedId ?? (await post<{ id: number }>(base + '/global-products/' + selected.id + '/adopt',
-        { salePrice: Number(price), expectedRevision: selected.revision, linkExisting })).id
+        { salePrice: Number(price), expectedRevision: selected.revision, linkExisting,
+          ...(requireStockManaged ? { requireStockManaged: true } : {}) })).id
       setSavedId(id)
       const product = await api<AdoptedProduct>(base + '/products/' + id)
       if (!product.isActive) throw new Error('Product is inactive. Review it in My Products.')
+      if (requireStockManaged && product.inventoryMode && product.inventoryMode !== 'StockManaged')
+        throw new Error('This product is not stock-managed and cannot be purchased.')
       onSelect(product)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to verify product. Retry the same selection.') }
     finally { lock.current = false; setBusy(false) }

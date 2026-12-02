@@ -26,6 +26,7 @@ interface Product {
   unitCode?: string
   conversions?: AlternateUnit[]
   availableStock?: number | null
+  inventoryMode?: string
   isActive: boolean
 }
 
@@ -255,6 +256,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
           setLookupPageSize(data.pageSize ?? 20)
         } else {
           query.set('status', 'active')
+          query.set('stockManagedOnly', 'true')
           query.set('locationId', String(locationId))
           const data = await api<Page<Product>>(`/businesses/${businessId}/products?${query}`, { signal: controller.signal })
           if (controller.signal.aborted) return
@@ -356,6 +358,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   }
 
   function addLine(product: Product) {
+    if (product.inventoryMode && product.inventoryMode !== 'StockManaged') {
+      setError('Only stock-managed products can be purchased.')
+      return
+    }
     if (lines.some(x => x.productId === product.id) || lines.length >= 50) return
     setLookup(null)
     focusQuantity.current = product.id
@@ -375,7 +381,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     setResolving(true)
     setError('')
     try {
-      const result = await api<Page<Product>>(`/businesses/${businessId}/products?code=${encodeURIComponent(code)}&status=active&page=1`)
+      const result = await api<Page<Product>>(`/businesses/${businessId}/products?code=${encodeURIComponent(code)}&status=active&stockManagedOnly=true&page=1`)
       // Exact lookup includes both SKU and barcode. Never pick an ambiguous match.
       const match = result.total === 1 ? result.items[0] : undefined
       if (match?.isActive) {
@@ -724,7 +730,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
           onClose={() => setLookup(null)} />}
       </form>}
 
-      {creating && catalogueOpen && canOperate && <GlobalProductPicker businessId={businessId} currencyCode={currencyCode} initialSearch={productSearch}
+      {creating && catalogueOpen && canOperate && <GlobalProductPicker businessId={businessId} currencyCode={currencyCode} initialSearch={productSearch} requireStockManaged
         onClose={() => setCatalogueOpen(false)} onPrivateProduct={() => { setCatalogueOpen(false); setPrivateProductOpen(true) }}
         onSelect={product => { setCatalogueOpen(false); addLine(product) }} />}
       {creating && privateProductOpen && canOperate && <dialog ref={privateProductDialog} className="entry-dialog" aria-label="New private product"
