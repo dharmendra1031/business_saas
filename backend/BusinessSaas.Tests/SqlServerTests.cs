@@ -1937,6 +1937,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var payment = new { requestKey = "sql-credit-payment-20261125", amount = 8m,
             expectedOutstanding = 20m, cashReceivedConfirmed = true };
         Assert.Equal(HttpStatusCode.NotFound, (await Post(cashier, paymentsPath, payment)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, paymentsPath, payment)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, paymentsPath, payment)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, paymentsPath, payment with { amount = 0m })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, paymentsPath, payment with { amount = 8.001m })).StatusCode);
@@ -1948,6 +1949,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using var collectionReplay = await Post(owner, paymentsPath, payment);
         Assert.Equal(HttpStatusCode.OK, collectionReplay.StatusCode);
         Assert.Equal(collectionId, (await collectionReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, paymentsPath, payment)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(paymentsPath + "?requestKey=" + payment.requestKey)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, paymentsPath, payment with { amount = 9m })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, paymentsPath, payment with {
             requestKey = "sql-stale-collection-20261125" })).StatusCode);

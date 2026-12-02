@@ -74,6 +74,10 @@ public static class CreditCollections
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
+                // Owner membership must remain valid inside the serializable transaction,
+                // including recovery of an already recorded collection.
+                if (await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user) != actor)
+                    return Results.NotFound();
                 var sale = await Invoices(db, businessId, customerId).SingleOrDefaultAsync(x => x.Id == saleId);
                 if (sale is null) return Results.NotFound();
                 var prior = await db.RetailCreditPayments.AsNoTracking().SingleOrDefaultAsync(x =>
@@ -83,7 +87,7 @@ public static class CreditCollections
                         ? Results.Ok(View(prior)) : Results.Conflict(new { message = "Payment key belongs to another collection." });
                 if (!config.GetValue<bool>("RetailCredit:CollectionsEnabled"))
                     return Results.Conflict(new { message = "Credit collection pilot is disabled." });
-                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true);
+                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ownerOnly: true);
                 if (denied is not null) return denied;
 
                 var paid = await PaidAsync(db, businessId, saleId) ?? 0m;
