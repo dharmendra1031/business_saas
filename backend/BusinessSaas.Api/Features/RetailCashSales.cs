@@ -256,8 +256,9 @@ public static class RetailCashSales
 
     private static bool ReturnLinesMatchSale(RetailCashSale sale, IEnumerable<RetailCashReturnLine> returns)
     {
-        var ids = sale.Lines.Select(x => x.Id).ToHashSet();
-        return returns.All(x => ids.Contains(x.SaleLineId));
+        var lines = sale.Lines.ToDictionary(x => x.Id);
+        return returns.All(x => lines.TryGetValue(x.SaleLineId, out var line) &&
+            (!x.Restock || line.InventoryMode == "StockManaged"));
     }
 
     public sealed record ReturnEstimateLine(long LineId, decimal Quantity);
@@ -285,7 +286,8 @@ public static class RetailCashSales
         if (sale is null) return Results.NotFound();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
-        if (InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
+        if (InventoryPolicy.HasUntrackedLines(sale) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+            return InventoryPolicy.PendingWorkflow();
         var requested = request.Lines;
         if (requested is null || requested.Count is < 1 or > 100 ||
             requested.Any(x => x is null || x.LineId <= 0 || x.Quantity <= 0 ||
@@ -309,7 +311,8 @@ public static class RetailCashSales
                 return Results.BadRequest(new { message = "Return quantity cannot exceed the original sold quantity." });
             if (AllocateReturn(line, earlier, item.Quantity) is not decimal amount)
                 return Results.Conflict(new { message = "Return exceeds the remaining balance or requires reconciliation." });
-            estimates.Add(new { item.LineId, item.Quantity, Amount = amount });
+            estimates.Add(new { item.LineId, item.Quantity, Amount = amount,
+                CanRestock = line.InventoryMode == "StockManaged" });
             total += amount;
         }
         if (credit)
@@ -434,7 +437,8 @@ public static class RetailCashSales
                     x.CashierId == actor && x.RequestKey == posting.RequestKey))
                     return Results.Conflict(new { message = "Exchange key belongs to an existing sale." });
             }
-            if (InventoryPolicy.HasUntrackedLines(original)) return InventoryPolicy.PendingWorkflow();
+            if (InventoryPolicy.HasUntrackedLines(original) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+                return InventoryPolicy.PendingWorkflow();
             // Returns of replacement invoices are a separate settlement policy.
             if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
                 return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
@@ -457,6 +461,9 @@ public static class RetailCashSales
             {
                 if (!originals.TryGetValue(item.LineId, out var line))
                     return Results.BadRequest(new { message = "Return line is not on the original invoice." });
+                if (item.Restock && line.InventoryMode != "StockManaged")
+                    return Results.BadRequest(new { code = "UNTRACKED_RESTOCK_NOT_ALLOWED",
+                        message = "Non-stock items can be refunded but cannot be returned to stock." });
                 if (AllocateReturn(line, earlier, item.Quantity) is not decimal amount)
                     return Results.Conflict(new { message = "Return exceeds remaining eligible quantity or value." });
                 var baseQuantity = item.Quantity * (line.ConversionFactor ?? 1m);
@@ -472,9 +479,8 @@ public static class RetailCashSales
             var replacement = new RetailCashSale();
             var invalid = await BuildSaleLines(db, businessId, replacements, replacement, config);
             if (invalid is not null) return invalid;
-            if (InventoryPolicy.HasUntrackedLines(replacement)) return InventoryPolicy.PendingWorkflow();
-
-            var ids = replacement.Lines.Select(x => x.ProductId).Concat(restocks.Keys).Distinct().ToArray();
+            var ids = replacement.Lines.Where(x => x.InventoryMode == "StockManaged")
+                .Select(x => x.ProductId).Concat(restocks.Keys).Distinct().ToArray();
             var stock = await db.RetailStockBalances.AsNoTracking().Where(x =>
                 x.BusinessId == businessId && x.LocationId == request.LocationId && ids.Contains(x.ProductId))
                 .ToDictionaryAsync(x => x.ProductId, x => x.Quantity);
@@ -482,7 +488,7 @@ public static class RetailCashSales
             foreach (var (productId, quantity) in restocks)
                 if (stock.GetValueOrDefault(productId) + quantity > 9999999999.999m)
                     return Results.Conflict(new { message = "Restoring stock would exceed the supported balance.", productId });
-            foreach (var line in replacement.Lines)
+            foreach (var line in replacement.Lines.Where(x => x.InventoryMode == "StockManaged"))
                 if (line.Quantity * (line.ConversionFactor ?? 1m) >
                     stock.GetValueOrDefault(line.ProductId) + restocks.GetValueOrDefault(line.ProductId))
                     return Results.Conflict(new { message = "Insufficient replacement stock.", line.ProductId });
@@ -548,7 +554,7 @@ public static class RetailCashSales
                         reason: reason, incomingValue: AllocateRestockCost(originalLine, earlier, line.Quantity, returnCosts)) is null)
                         return Results.Conflict(new { message = "Stock restoration failed; exchange was not posted." });
                 }
-                foreach (var line in replacement.Lines.OrderBy(x => x.ProductId))
+                foreach (var line in replacement.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId))
                     if (await StockPosting.ApplyAsync(db, businessId, request.LocationId, line.ProductId,
                         -line.Quantity * (line.ConversionFactor ?? 1m), "CashSaleLine", line.Id, actor) is null)
                         return Results.Conflict(new { message = "Replacement stock changed; exchange was not posted." });
@@ -779,7 +785,8 @@ public static class RetailCashSales
                     return Results.Conflict(new { message = "Return key belongs to a different transaction." });
                 return Results.Ok(prior);
             }
-            if (InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
+            if (InventoryPolicy.HasUntrackedLines(sale) && !config.GetValue<bool>(InventoryPolicy.CheckoutTestSetting))
+                return InventoryPolicy.PendingWorkflow();
             if (!ReturnEnabled(config, credit))
                 return Results.Conflict(new { message = "Return posting is not enabled on this development host." });
             if (credit)
@@ -803,6 +810,9 @@ public static class RetailCashSales
             {
                 if (!original.TryGetValue(item.LineId, out var line))
                     return Results.BadRequest(new { message = "Return line is not on the original receipt." });
+                if (item.Restock && line.InventoryMode != "StockManaged")
+                    return Results.BadRequest(new { code = "UNTRACKED_RESTOCK_NOT_ALLOWED",
+                        message = "Non-stock items can be refunded but cannot be returned to stock." });
                 if (AllocateReturn(line, earlier, item.Quantity) is not decimal amount)
                     return Results.Conflict(new { code = "RETURN_REJECTED", message = "Return exceeds the remaining balance or requires reconciliation." });
                 record.Lines.Add(new RetailCashReturnLine { SaleLineId = line.Id, Quantity = item.Quantity,
@@ -1453,8 +1463,6 @@ public static class RetailCashSales
             };
             var invalidBasket = await BuildSaleLines(db, businessId, items, sale, config);
             if (invalidBasket is not null) return invalidBasket;
-            // Credit release is a separate acceptance boundary.
-            if (isCredit && InventoryPolicy.HasUntrackedLines(sale)) return InventoryPolicy.PendingWorkflow();
             var (pricingError, _) = await ApplyPricing(db, shop, request.LocationId, sale, items,
                 request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;

@@ -491,6 +491,11 @@ public sealed class RetailProductTests
             builder.UseEnvironment("Development");
             builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
             builder.UseSetting("RetailCashRegister:LinkingEnabled", "false");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.UseSetting("RetailExchanges:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -574,7 +579,9 @@ public sealed class RetailProductTests
         var receiptId = receipt.GetProperty("id").GetInt64();
         using var estimate = await Post(owner, path + "/business-receipts/" + receiptId + "/return-estimate",
             new { locationId, lines = new[] { new { lineId = receipt.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m } } });
-        Assert.Equal(HttpStatusCode.Conflict, estimate.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, estimate.StatusCode);
+        Assert.False((await estimate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("lines")[0]
+            .GetProperty("canRestock").GetBoolean());
 
         // Owner-configured cost does not require a stock balance and is never sent in receipts.
         using (var scope = factory.Services.CreateScope())
@@ -616,12 +623,77 @@ public sealed class RetailProductTests
         Assert.Equal(HttpStatusCode.Conflict, belowCost.StatusCode);
         Assert.Equal("BELOW_COST", (await belowCost.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("code").GetString());
+        long customerId;
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var postedId = discountedReceipt.GetProperty("id").GetInt64();
             Assert.Equal(12m, await db.Set<RetailCashSaleLine>().Where(x => x.SaleId == postedId)
                 .Select(x => x.UntrackedUnitCost).SingleAsync());
+            var product = await db.RetailProducts.SingleAsync(x => x.Id == untrackedId);
+            product.UntrackedUnitCost = 12m;
+            var shop = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            shop.PreventSellingBelowCost = false;
+            shop.EnableDiscount = false;
+            shop.CreditSalesEnabled = true;
+            var customer = new RetailCustomer { BusinessId = businessId, Name = "Test customer",
+                NameKey = "TEST CUSTOMER", Phone = "9999999982", CreditLimit = 500m };
+            db.RetailCustomers.Add(customer);
+            await db.SaveChangesAsync();
+            customerId = customer.Id;
+        }
+
+        var originalLineId = receipt.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var returnPath = path + "/business-receipts/" + receiptId + "/returns";
+        object Refund(string key, bool restock) => new { locationId, requestKey = key,
+            reason = "Service refund verification", expectedRefund = 20m, cashRefundConfirmed = true,
+            lines = new[] { new { lineId = originalLineId, quantity = 1m, restock } } };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, returnPath, Refund("untracked-restock-bad-007", true))).StatusCode);
+        var refund = Refund("untracked-refund-good-008", false);
+        using var returned = await Post(owner, returnPath, refund);
+        Assert.Equal(HttpStatusCode.OK, returned.StatusCode);
+        using var returnedRetry = await Post(owner, returnPath, refund);
+        Assert.Equal(HttpStatusCode.OK, returnedRetry.StatusCode);
+
+        var exchangePath = path + "/business-receipts/" + receiptId + "/exchanges";
+        var exchange = new { locationId, requestKey = "untracked-exchange-009", reason = "Replace service",
+            expectedSettlement = 0m, settlementConfirmed = true,
+            returns = new[] { new { lineId = originalLineId, quantity = 1m, restock = false } },
+            replacements = new[] { Line(untrackedId, 1m, 20m) } };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, exchangePath, exchange)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, exchangePath, exchange)).StatusCode);
+
+        var heldPath = $"/api/businesses/{businessId}/held-bills";
+        using var draft = await Post(owner, heldPath, new { locationId, requestKey = "untracked-held-010",
+            items = new[] { Line(untrackedId, 2m, 20m) } });
+        Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
+        var draftId = (await draft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        using var resumed = await Post(owner, heldPath + "/" + draftId + "/resume",
+            new { locationId, requestKey = "untracked-resume-011" });
+        Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
+        var resumedBody = await resumed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Untracked", resumedBody.GetProperty("products")[0].GetProperty("inventoryMode").GetString());
+
+        var creditPath = $"/api/businesses/{businessId}/credit-sales";
+        var creditRequest = new { locationId, customerId, requestKey = "untracked-credit-012",
+            dueDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7)), lines = new[] { Line(untrackedId, 2m, 20m) } };
+        using var credit = await Post(owner, creditPath, creditRequest);
+        Assert.Equal(HttpStatusCode.OK, credit.StatusCode);
+        var creditBody = await credit.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(40m, creditBody.GetProperty("outstanding").GetDecimal());
+        var creditReturnPath = creditPath + "/business-invoices/" + creditBody.GetProperty("id").GetInt64() + "/returns";
+        using var creditReturn = await Post(owner, creditReturnPath, new { locationId,
+            requestKey = "untracked-credit-return-013", reason = "Credit service correction", expectedRefund = 20m,
+            cashRefundConfirmed = false, creditAdjustmentConfirmed = true,
+            lines = new[] { new { lineId = creditBody.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m, restock = false } } });
+        Assert.Equal(HttpStatusCode.OK, creditReturn.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == untrackedId));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.ProductId == untrackedId));
+            Assert.Equal(3, await db.RetailCashReturns.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.ProductId == trackedId).Select(x => x.Quantity).SingleAsync());
         }
     }
 
