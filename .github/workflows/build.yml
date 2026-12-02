@@ -191,6 +191,7 @@ jobs:
           export RetailAcceptance__Enabled=true RetailInventory__UntrackedCheckoutTestEnabled=true
           start_api
           node scripts/mixed-inventory-acceptance-browser.mjs
+          node scripts/shop-lifecycle-browser.mjs
       - name: Rehearse SQL backup and restore with posted retail data
         shell: bash
         run: |

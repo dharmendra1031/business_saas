@@ -65,3 +65,7 @@ Baseline a95b7d0 is green in Build 46848575118. Source shows the platform can cr
 ### Lifecycle acceptance correction and permission decision
 
 Build 46854355054 passed backend, frontend and Windows RDLC; SQL Server passed 11 of 12 tests. The new lifecycle stopped at supplier creation because its fixture omitted the required phone or email. Supply a synthetic email without changing supplier validation. Owner-only operational settings are the approved policy; platform configuration permissions must not be expanded. Food and non-stock release boundaries remain unchanged. Rerun required.
+
+### Verified baseline and shop-specific browser coverage
+
+Build 46855366041 passed all four jobs on 43c09e7 (SQL 12/12, existing real HTTPS browser and separate checksum restore). Owner-only settings remain approved. The next browser script uses the two actual admin-provisioned SQL fixture accounts and adds real Owner UI settings save, new product, inline supplier creation, purchase, receiving, sale, cash closing and tenant isolation. It runs only after the existing mixed-inventory suite on isolated RetailAcceptance. This is not a fresh platform browser provisioning test, a Food release, physical printing or a production activation. The Food parent has additional Retail-only checks in provisioning, master access, POS and settings; do not bypass them. New CI pending.
