@@ -92,6 +92,7 @@ public static class BusinessEndpoints
                                      business.CountryCode,
                                      business.TimeZoneId,
                                      business.CashSalesEnabled,
+                                     business.CashRegisterEnabled,
                                      business.CreditSalesEnabled,
                                      business.ReceiptAutoOpen,
                                      TypeCode = type.Code,
@@ -192,10 +193,11 @@ public static class BusinessEndpoints
                 business = details, roleCode, locations, subscription, accessStatus,
                 canOperate, cashSaleEnabled = details.RetailWorkspace && RetailModule.ReleaseEnabled(environment, config),
                 cashRegisterRequired = RetailModule.ReleaseEnabled(environment, config) && details.RetailWorkspace &&
-                    config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
+                    details.CashRegisterEnabled && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
                 cashRegisterOpeningEnabled = RetailModule.ReleaseEnabled(environment, config) && details.RetailWorkspace &&
-                    (roleCode == "Owner" || roleCode == "Cashier") && config.GetValue<bool>("RetailCashRegister:OpeningEnabled"),
-                cashPaymentEnabled = details.CashSalesEnabled,
+                    details.CashRegisterEnabled && (roleCode == "Owner" || roleCode == "Cashier") && config.GetValue<bool>("RetailCashRegister:OpeningEnabled"),
+                cashPaymentEnabled = details.CashSalesEnabled && (roleCode != "Manager" ||
+                    details.CashRegisterEnabled || !config.GetValue<bool>("RetailCashRegister:LinkingEnabled")),
                 creditPaymentEnabled = roleCode == "Owner" && details.RetailWorkspace &&
                     details.CreditSalesEnabled && RetailBillingSettingsEndpoints.CreditAvailable(config, environment),
                 receiptAutoOpen = details.ReceiptAutoOpen && RetailModule.ReleaseEnabled(environment, config) && OperatingSystem.IsWindows() });

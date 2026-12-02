@@ -264,6 +264,9 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<bool>("CashSalesEnabled")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("CashRegisterEnabled")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("CreditSalesEnabled")
                         .HasColumnType("bit");
 

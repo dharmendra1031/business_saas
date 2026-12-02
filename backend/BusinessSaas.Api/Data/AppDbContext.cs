@@ -86,6 +86,7 @@ public sealed class Business
     public string TimeZoneId { get; set; } = "";
     // Owner-managed Retail payment methods. Credit stays off until its ledger is released.
     public bool CashSalesEnabled { get; set; } = true;
+    public bool CashRegisterEnabled { get; set; } = true;
     public bool CreditSalesEnabled { get; set; }
     public int BillingSettingsRevision { get; set; }
     // Default for future product creation; never changes existing products implicitly.

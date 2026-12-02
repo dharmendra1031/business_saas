@@ -3613,6 +3613,64 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var history = await owner.GetFromJsonAsync<JsonElement>(path + "?locationId=" + locationId + "&openOnly=false");
         Assert.Contains(history.GetProperty("items").EnumerateArray(), x =>
             x.GetProperty("id").GetInt64() == registerId && x.GetProperty("variance").GetDecimal() == -5m);
+        var settingsPath = $"/api/businesses/{businessId}/billing-settings";
+        var settings = await owner.GetFromJsonAsync<JsonElement>(settingsPath);
+        Assert.True(settings.GetProperty("cashRegisterEnabled").GetBoolean());
+        var disable = new { cashSalesEnabled = true, creditSalesEnabled = false,
+            cashRegisterEnabled = false, expectedRevision = settings.GetProperty("revision").GetInt32(),
+            reason = "Turn off optional register after shift closing" };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, settingsPath, disable)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, settingsPath, disable)).StatusCode);
+        var cashierShift = (await cashierOpen.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + cashierShift + "/close",
+            closing with { expectedCash = 0m, actualCash = 0m, reason = "", requestKey = "sql-register-close-cashier-zero" })).StatusCode);
+        var disabled = await Put(owner, settingsPath, disable);
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        Assert.False((await disabled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("cashRegisterEnabled").GetBoolean());
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>(current)).GetProperty("canOpen").GetBoolean());
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>($"/api/businesses/{businessId}/dashboard")).GetProperty("cashRegisterRequired").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path + "/open",
+            opening with { requestKey = "sql-register-disabled-opening" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open", winner)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path + "/" + registerId + "/summary?locationId=" + locationId)).StatusCode);
+        Assert.True((await stranger.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherBusiness}/billing-settings")).GetProperty("cashRegisterEnabled").GetBoolean());
+
+        // Real cash checkout with no register must still post exactly once and deduct stock.
+        long categoryId, unitId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId && x.Code == "PCS").Select(x => x.Id).FirstAsync();
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        var product = await Post(owner, prefix + "/products", new { name = "Register optional test", sku = "REGISTER-OFF-ITEM",
+            categoryId, unitId, salePrice = 20m, taxClassification = "" });
+        Assert.Equal(HttpStatusCode.Created, product.StatusCode);
+        var productId = (await product.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+            new { productId, quantity = 2m, openingUnitCost = 10m })).StatusCode);
+        var bill = new { locationId, requestKey = "sql-register-off-sale", tendered = 20m,
+            pricingRevision = disable.expectedRevision + 1,
+            lines = new[] { new { productId, quantity = 1m, expectedUnitPrice = 20m } } };
+        var sale = await Post(cashier, prefix + "/cash-sales", bill);
+        Assert.Equal(HttpStatusCode.OK, sale.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(cashier, prefix + "/cash-sales", bill)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var receipt = await db.RetailCashSales.SingleAsync(x => x.BusinessId == businessId && x.RequestKey == bill.requestKey);
+            Assert.Null(receipt.RegisterSessionId);
+            Assert.Equal(20m, receipt.Total);
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, settingsPath, disable with {
+            cashRegisterEnabled = true, expectedRevision = disable.expectedRevision + 1
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(cashier, prefix + "/cash-sales", bill with {
+            requestKey = "sql-register-reenabled-sale", pricingRevision = disable.expectedRevision + 2
+        })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open",
             opening with { requestKey = "sql-register-after-closing" })).StatusCode);
     }

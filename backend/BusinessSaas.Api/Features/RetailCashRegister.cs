@@ -36,6 +36,15 @@ public static class RetailCashRegister
         if (db.Database.CurrentTransaction is not { } transaction ||
             transaction.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("Register linking requires a serializable posting transaction.");
+        // The host release stays enabled. Only the business preference may bypass linking.
+        // Do not expand the existing Owner/Cashier financial role policy when it is off.
+        if (!await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled))
+        {
+            if (!await db.BusinessUsers.AsNoTracking().AnyAsync(x => x.BusinessId == businessId &&
+                x.UserId == actor && (x.RoleCode == "Owner" || x.RoleCode == "Cashier")))
+                return (null, Results.NotFound());
+            return (null, null);
+        }
         var sessionId = await Active(db, businessId, locationId, actor)
             .Where(x => x.CurrencyCode == currencyCode && x.OpenedAtUtc <= DateTime.UtcNow)
             .Select(x => (long?)x.Id).SingleOrDefaultAsync();
@@ -56,6 +65,7 @@ public static class RetailCashRegister
     private static async Task<bool> CanOpen(AppDbContext db, long businessId, IConfiguration config,
         CancellationToken cancellationToken) =>
         config.GetValue<bool>("RetailCashRegister:OpeningEnabled") &&
+        await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken) &&
         await HasActiveSubscription(db, businessId, cancellationToken);
 
     private static bool ClosingEnabled(IConfiguration config) =>
@@ -134,6 +144,8 @@ public static class RetailCashRegister
             if (!config.GetValue<bool>("RetailCashRegister:MovementsEnabled") ||
                 !config.GetValue<bool>("RetailCashRegister:LinkingEnabled"))
                 return Results.Conflict(new { message = "Cash register movements are not released on this host." });
+            if (!await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken))
+                return Results.Conflict(new { code = "REGISTER_DISABLED", message = "Cash register management is disabled for this business." });
             if (session.ClosedAtUtc is not null || session.OpenedAtUtc > DateTime.UtcNow)
                 return Results.Conflict(new { message = "Cash movements require an open register." });
             var subscription = await db.BusinessSubscriptions.AsNoTracking()
