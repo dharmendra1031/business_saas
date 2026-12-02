@@ -3967,7 +3967,9 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 name = nonstock ? "QA Cooking Oil" : "QA Rice Pack", sku = "QA-INGREDIENT",
                 categoryId, unitId, salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
             });
-            var supplierId = await Create(client, prefix + "/suppliers", new { name = "QA Wholesale Supplier" });
+            var supplierId = await Create(client, prefix + "/suppliers", new {
+                name = "QA Wholesale Supplier", email = "qa-wholesale@example.test"
+            });
             var orderId = await Create(client, prefix + "/purchase-orders", new {
                 locationId, supplierId, requestKey = "shop-lifecycle-purchase",
                 lines = new[] { new { productId = purchasedId, quantity = 10m, unitCost = 30m } }

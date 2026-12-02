@@ -61,3 +61,7 @@ Do not change main, approved SRS or RDLC templates for this checkpoint.
 ## 2 December — customer-to-first-sale lifecycle audit
 
 Baseline a95b7d0 is green in Build 46848575118. Source shows the platform can create an approved Owner account and provision a Retail business, but tenant billing/receipt configuration remains Owner-only. FOOD-01 Samosa & Snacks Shop belongs to unsupported RESTAURANT; provisioning intentionally rejects it. The non-stock switch is isolated-test-only, and recipe consumption is not released. Added SQL API lifecycle coverage for admin-created customers, Kirana provisioning, owner login/settings, product/supplier/PO/receiving, first sale and closing; assert the real Food provisioning rejection and independently test a clearly labeled Retail non-stock control with ingredient purchase, no automatic ingredient depletion, zero non-stock ledger and cash closing. These are test-only changes, not a Food release or full browser acceptance. New CI pending.
+
+### Lifecycle acceptance correction and permission decision
+
+Build 46854355054 passed backend, frontend and Windows RDLC; SQL Server passed 11 of 12 tests. The new lifecycle stopped at supplier creation because its fixture omitted the required phone or email. Supply a synthetic email without changing supplier validation. Owner-only operational settings are the approved policy; platform configuration permissions must not be expanded. Food and non-stock release boundaries remain unchanged. Rerun required.
