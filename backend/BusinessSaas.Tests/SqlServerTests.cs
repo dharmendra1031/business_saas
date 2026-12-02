@@ -133,6 +133,24 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Contains("20261202080000_BusinessSubtypeFoundation", await db.Database.GetAppliedMigrationsAsync());
             Assert.Equal(20, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 1 && x.IsActive));
             Assert.Equal(6, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 2 && x.IsActive));
+            Assert.Contains("20261202090000_CompleteBusinessSubtypeCatalogue", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(69, await db.BusinessSubtypes.CountAsync());
+            Assert.Equal(15, await db.BusinessSubtypes.Select(x => x.BusinessTypeId).Distinct().CountAsync());
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 3 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 4 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 5 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 6 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 7 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 8 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 9 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 10 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 11 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 12 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 13 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 14 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 15 && x.IsActive));
+            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 1 && x.Code == "RET-01"));
+            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 101 && x.Code == "FOOD-01"));
             Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS [Value] FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('Businesses') " +
                 "AND name = 'FK_Businesses_BusinessSubtypes_BusinessSubtypeId_BusinessTypeId' AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
