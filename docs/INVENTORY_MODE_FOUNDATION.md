@@ -46,3 +46,7 @@ The existing isolated acceptance switch now allows default selection and product
 ## INV-07C3 — inventory-aware return and exchange UI
 
 Historical receipt lines and return estimates determine whether stock disposition is available. Non-stock returns and credit adjustments send restock=false, without requiring a physical condition. Exchange replacements send the expected inventory mode through preview and posting, including recovery storage; catalogue display distinguishes non-stock items from zero stock. Existing tracked disposition selectors and settlement confirmation remain unchanged. New labels have English, Hindi and Arabic translations. Regression assertions cover rejected non-stock restock and stale replacement mode. Full isolated mixed-inventory SQL/browser acceptance remains a release prerequisite.
+
+## INV-07D1 — real SQL Server acceptance coverage
+
+The SQL Server suite now includes a 100-line mixed invoice (50 tracked and 50 non-stock), with opening stock, cash register, cross-tenant rejection, oversized basket, atomic insufficient-stock rollback, receipt replay, concurrent sale competition, mixed refund and duplicate refund reconciliation. Products are isolated test fixtures, not production data. Assertions verify cash totals, stock balances/valuation and zero non-stock ledger entries. The mocked browser exchange assertion now explicitly expects the new inventory-mode request field. These tests must pass on CI before acceptance; they do not replace the remaining real mixed-inventory browser, localization and Windows printing checks.

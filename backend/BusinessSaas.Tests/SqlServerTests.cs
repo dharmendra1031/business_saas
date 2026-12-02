@@ -3719,6 +3719,151 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    [Trait("Database", "SqlServer")]
+    public async Task Mixed_inventory_hundred_line_checkout_reconciles_stock_cash_and_returns()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var secondOwner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        const string email = "sql-mixed-inventory-owner@example.test";
+        await RegisterAndLogin(owner, email);
+        await RegisterAndLogin(stranger, "sql-mixed-inventory-stranger@example.test");
+        Assert.Equal(HttpStatusCode.NoContent, (await Post(secondOwner, "/api/auth/login",
+            new { email, password = "TestPassword123!" })).StatusCode);
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "SQL Mixed Inventory", "sql-mixed-inventory");
+        long locationId;
+        long[] tracked, untracked;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Contains("20261202120000_UntrackedUnitCost", await db.Database.GetAppliedMigrationsAsync());
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            var unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            var products = Enumerable.Range(0, 100).Select(i => new RetailProduct {
+                BusinessId = businessId, CategoryId = categoryId, UnitId = unitId,
+                Name = "Mixed item " + i, Sku = "MIX-" + i, SalePrice = 10m,
+                InventoryMode = i < 50 ? "StockManaged" : "Untracked",
+                UntrackedUnitCost = i < 50 ? null : 4m
+            }).ToArray();
+            db.RetailProducts.AddRange(products);
+            await db.SaveChangesAsync();
+            tracked = products.Take(50).Select(x => x.Id).ToArray();
+            untracked = products.Skip(50).Select(x => x.Id).ToArray();
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        var stockPath = prefix + "/stock/locations/" + locationId;
+        using var opening = await Post(owner, stockPath + "/opening/bulk", new {
+            items = tracked.Select(id => new { productId = id, quantity = 2m, openingUnitCost = 4m }).ToArray()
+        });
+        Assert.True(opening.IsSuccessStatusCode, await opening.Content.ReadAsStringAsync());
+        using var register = await Post(owner, prefix + "/cash-register/open",
+            new { locationId, openingCash = 100m, requestKey = "mixed-sql-register-opening" });
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+        var registerId = (await register.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var summaryPath = prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId;
+        async Task<decimal> ExpectedCash() =>
+            (await owner.GetFromJsonAsync<JsonElement>(summaryPath)).GetProperty("expectedCash").GetDecimal();
+
+        var salePath = prefix + "/cash-sales";
+        object Line(long id, decimal quantity, string mode) => new {
+            productId = id, quantity, expectedUnitPrice = 10m, expectedInventoryMode = mode
+        };
+        object Bill(string key, decimal tendered, params object[] lines) =>
+            new { locationId, requestKey = key, tendered, lines };
+        var basket = tracked.Select(id => Line(id, 1m, "StockManaged"))
+            .Concat(untracked.Select(id => Line(id, 1m, "Untracked"))).ToArray();
+        var sale = Bill("mixed-sql-hundred-lines", 1000m, basket);
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, salePath, sale)).StatusCode);
+        var oversized = basket.Append(Line(tracked[0], 1m, "StockManaged")).ToArray();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, salePath,
+            Bill("mixed-sql-too-many-lines", 1010m, oversized))).StatusCode);
+        var oversell = Bill("mixed-sql-insufficient", 40m, Line(untracked[0], 1m, "Untracked"),
+            Line(tracked[0], 3m, "StockManaged"));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, salePath, oversell)).StatusCode);
+        Assert.Equal(100m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailCashSales.AnyAsync(x => x.BusinessId == businessId));
+            Assert.Equal(100m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.Quantity));
+        }
+
+        using var posted = await Post(owner, salePath, sale);
+        Assert.True(posted.IsSuccessStatusCode, await posted.Content.ReadAsStringAsync());
+        var receipt = await posted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1000m, receipt.GetProperty("total").GetDecimal());
+        Assert.Equal(100, receipt.GetProperty("lines").GetArrayLength());
+        Assert.Equal(50, receipt.GetProperty("lines").EnumerateArray().Count(x =>
+            x.GetProperty("inventoryMode").GetString() == "Untracked"));
+        Assert.Equal(1100m, await ExpectedCash());
+        using var replay = await Post(secondOwner, salePath, sale);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(receipt.GetProperty("id").GetInt64(),
+            (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+
+        // One remaining tracked unit; two independent sessions compete for it.
+        var competingA = Bill("mixed-sql-competing-a", 20m, Line(tracked[1], 1m, "StockManaged"),
+            Line(untracked[1], 1m, "Untracked"));
+        var competingB = Bill("mixed-sql-competing-b", 20m, Line(tracked[1], 1m, "StockManaged"),
+            Line(untracked[1], 1m, "Untracked"));
+        var results = await Task.WhenAll(Post(owner, salePath, competingA), Post(secondOwner, salePath, competingB));
+        try
+        {
+            Assert.Single(results.Where(x => x.StatusCode == HttpStatusCode.OK));
+            Assert.All(results, response => Assert.True(response.StatusCode is HttpStatusCode.OK or
+                HttpStatusCode.BadRequest or HttpStatusCode.Conflict));
+        }
+        finally { foreach (var result in results) result.Dispose(); }
+        Assert.Equal(1120m, await ExpectedCash());
+
+        var receiptId = receipt.GetProperty("id").GetInt64();
+        var lines = receipt.GetProperty("lines").EnumerateArray().ToArray();
+        var trackedLine = lines.Single(x => x.GetProperty("productId").GetInt64() == tracked[0]).GetProperty("id").GetInt64();
+        var nonstockLine = lines.Single(x => x.GetProperty("productId").GetInt64() == untracked[0]).GetProperty("id").GetInt64();
+        var returnPath = salePath + "/business-receipts/" + receiptId + "/returns";
+        var refund = new { locationId, requestKey = "mixed-sql-refund", reason = "Mixed return reconciliation",
+            expectedRefund = 20m, cashRefundConfirmed = true, lines = new[] {
+                new { lineId = trackedLine, quantity = 1m, restock = true },
+                new { lineId = nonstockLine, quantity = 1m, restock = false }
+            } };
+        using var returned = await Post(owner, returnPath, refund);
+        Assert.True(returned.IsSuccessStatusCode, await returned.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, returnPath, refund)).StatusCode);
+        Assert.Equal(1100m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(1, await db.RetailCashReturns.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId && untracked.Contains(x.ProductId)));
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId && untracked.Contains(x.ProductId)));
+            Assert.Equal(50m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.Quantity));
+            Assert.Equal(200m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.InventoryValue));
+            Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.ProductId == tracked[1]).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(2m, await db.RetailStockBalances.Where(x => x.ProductId == tracked[0]).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(102, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId));
+        }
+    }
+
     private static async Task RegisterAndLogin(HttpClient client, string email)
     {
         Assert.Equal(HttpStatusCode.OK, (await Post(client, "/api/auth/register",

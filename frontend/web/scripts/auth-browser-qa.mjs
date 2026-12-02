@@ -3587,7 +3587,7 @@ try {
           assert.equal(route.request().method(), 'POST')
           assert.deepEqual(route.request().postDataJSON(), { locationId: 1, discountAmount: 0,
             returns: [{ lineId: 1, quantity: 0.125, restock: true }],
-            replacements: [{ productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS' }] })
+            replacements: [{ productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS', expectedInventoryMode: 'StockManaged' }] })
           return response(route, 200, { currencyCode: 'INR', returnTotal: 12, replacementTotal: 20,
             difference: 8, settlement: 'Collect', canPost: false })
         })
