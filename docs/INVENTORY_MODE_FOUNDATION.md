@@ -50,3 +50,7 @@ Historical receipt lines and return estimates determine whether stock dispositio
 ## INV-07D1 — real SQL Server acceptance coverage
 
 The SQL Server suite now includes a 100-line mixed invoice (50 tracked and 50 non-stock), with opening stock, cash register, cross-tenant rejection, oversized basket, atomic insufficient-stock rollback, receipt replay, concurrent sale competition, mixed refund and duplicate refund reconciliation. Products are isolated test fixtures, not production data. Assertions verify cash totals, stock balances/valuation and zero non-stock ledger entries. The mocked browser exchange assertion now explicitly expects the new inventory-mode request field. These tests must pass on CI before acceptance; they do not replace the remaining real mixed-inventory browser, localization and Windows printing checks.
+
+## INV-07D2 — real mixed inventory browser acceptance
+
+The CI browser workflow retains its existing Production-mode suite and persistent encrypted-session restart check, then starts an explicitly isolated RetailAcceptance host using the existing non-stock test switch. A dedicated local-only browser script uses the SQL mixed-inventory fixture and verifies inherited non-stock product creation through the real UI, standalone and mixed cash checkout, mixed refund dispositions, actual stock and cash-register reconciliation, and absence of non-stock inventory rows. No API interception is used. This is test coverage, not a production release. Full exchange, credit/held, multilingual and Windows RDLC mixed-mode acceptance remain required.

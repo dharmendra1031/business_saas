@@ -1,0 +1,153 @@
+// Real HTTPS + SQL Server only. Requires the dedicated SQL mixed-inventory test fixture.
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const base = 'https://127.0.0.1:5173'
+const output = new URL('../qa-acceptance/', import.meta.url)
+await mkdir(output, { recursive: true })
+const browser = await chromium.launch({ headless: true, executablePath: process.env.RETAIL_QA_BROWSER })
+try {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1366, height: 780 } })
+  const page = await context.newPage()
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const get = async path => {
+    const response = await context.request.get(base + '/api' + path)
+    assert.equal(response.status(), 200, path)
+    return response.json()
+  }
+  await page.goto(base)
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor()
+  await page.getByLabel('Email address').fill('sql-mixed-inventory-owner@example.test')
+  await page.getByLabel('Password').fill('TestPassword123!')
+  const login = page.waitForResponse(r => r.url().endsWith('/api/auth/login') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: /^Sign in/ }).click()
+  assert.equal((await login).status(), 204)
+  const businesses = await get('/businesses')
+  assert.equal(businesses.length, 1)
+  assert.equal(businesses[0].name, 'SQL Mixed Inventory')
+  assert.equal(businesses[0].roleCode, 'Owner')
+  const prefix = '/businesses/' + businesses[0].id
+  const dashboard = await get(prefix + '/dashboard')
+  const location = dashboard.locations.find(x => x.code === 'MAIN')
+  assert.ok(location)
+  const locationId = location.id
+  const settings = await get(prefix + '/billing-settings')
+  assert.equal(settings.inventoryModesAvailable, true, 'isolated acceptance switch must be enabled')
+  const options = await get(prefix + '/products/options')
+  assert.equal(options.canConfigureInventory, true)
+  const savedDefault = await context.request.put(base + '/api' + prefix + '/billing-settings', {
+    headers: { 'X-CSRF-TOKEN': (await get('/auth/csrf')).token },
+    data: { cashSalesEnabled: settings.cashSalesEnabled, creditSalesEnabled: settings.creditSalesEnabled,
+      expectedRevision: settings.revision, defaultInventoryMode: 'Untracked', reason: 'Browser inventory default acceptance' }
+  })
+  assert.equal(savedDefault.status(), 200)
+  await page.reload()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Products', exact: true }).click()
+  await page.getByRole('button', { name: 'Add Product' }).click()
+  await page.locator('#product-name').fill('Browser Nonstock Service')
+  await page.locator('#product-sku').fill('BROWSER-MIX-SERVICE')
+  await page.locator('#product-price').fill('10')
+  assert.equal(await page.locator('#product-inventory-mode').inputValue(), 'Untracked')
+  await page.locator('#product-configured-cost').fill('4')
+  const created = page.waitForResponse(r => r.url().endsWith(prefix + '/products') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Save product', exact: true }).click()
+  const creation = await created
+  assert.equal(creation.status(), 201)
+  const product = await creation.json()
+  const detail = await get(prefix + '/products/' + product.id)
+  assert.equal(detail.inventoryMode, 'Untracked')
+  assert.equal(detail.untrackedUnitCost, 4)
+
+  const stockPath = prefix + '/stock/locations/' + locationId
+  const trackedStock = async () => {
+    const rows = (await get(stockPath + '?search=Mixed%20item%200')).items
+    assert.equal(rows.length, 1)
+    return rows[0].quantity
+  }
+  const noStock = async () => assert.equal((await get(stockPath + '?search=Browser%20Nonstock%20Service')).items.length, 0)
+  const register = await get(prefix + '/cash-register/current?locationId=' + locationId)
+  assert.ok(register.session)
+  const summaryPath = prefix + '/cash-register/' + register.session.id + '/summary?locationId=' + locationId
+  const cash = async () => (await get(summaryPath)).expectedCash
+  const startingCash = await cash()
+  const startingStock = await trackedStock()
+  assert.ok(startingStock >= 1)
+  await noStock()
+  await page.locator('.app-sidebar').getByRole('button', { name: 'Open POS Checkout', exact: true }).click()
+  await page.getByRole('region', { name: 'Point of Sale checkout' }).waitFor()
+  await page.locator('#pos-location').click()
+  await page.locator('#pos-location-search-option-' + locationId).click()
+
+  async function add(code, name) {
+    await page.getByLabel('Search product or scan barcode').fill(code)
+    await page.getByRole('button', { name: 'Add exact barcode or SKU' }).click()
+    await page.getByRole('spinbutton', { name: 'Quantity of ' + name }).waitFor()
+  }
+  async function checkout(total) {
+    await page.getByRole('button', { name: /Pay \/ Checkout/ }).click()
+    await page.getByRole('dialog', { name: 'Complete Payment' }).waitFor()
+    await page.getByLabel('Cash received').fill(String(total))
+    const posted = page.waitForResponse(r => r.url().endsWith('/cash-sales') && r.request().method() === 'POST')
+    await page.getByRole('button', { name: 'Save Only' }).click()
+    const response = await posted
+    assert.equal(response.status(), 200)
+    const receipt = await response.json()
+    assert.equal(receipt.total, total)
+    await page.getByRole('button', { name: 'New sale' }).waitFor()
+    return receipt
+  }
+  await add('BROWSER-MIX-SERVICE', 'Browser Nonstock Service')
+  const standalone = await checkout(10)
+  assert.equal(standalone.lines[0].inventoryMode, 'Untracked')
+  assert.equal(await trackedStock(), startingStock)
+  assert.equal(await cash(), startingCash + 10)
+  await noStock()
+  await page.getByRole('button', { name: 'New sale' }).click()
+  await add('BROWSER-MIX-SERVICE', 'Browser Nonstock Service')
+  await add('MIX-0', 'Mixed item 0')
+  await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-cart.png', output)), fullPage: true })
+  const mixed = await checkout(20)
+  assert.deepEqual(mixed.lines.map(x => x.inventoryMode).sort(), ['StockManaged', 'Untracked'])
+  assert.equal(await trackedStock(), startingStock - 1)
+  assert.equal(await cash(), startingCash + 30)
+  await noStock()
+  await page.getByRole('button', { name: 'New sale' }).click()
+  await page.getByRole('button', { name: 'Exit POS' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Sales & Returns' }).click()
+  await page.getByLabel('Invoice / customer').fill(String(mixed.id))
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('button', { name: 'Receipt #' + mixed.id, exact: true }).click()
+  await page.getByRole('button', { name: 'Estimate return' }).click()
+  await page.getByLabel('Return quantity for Browser Nonstock Service').fill('1')
+  await page.getByLabel('Return quantity for Mixed item 0').fill('1')
+  await page.getByRole('button', { name: 'Calculate estimate' }).click()
+  await page.getByText('Estimated return amount: INR 20.00').waitFor()
+  await page.getByText('Browser Nonstock Service — Financial adjustment only — no stock restoration', { exact: true }).waitFor()
+  assert.equal(await page.getByLabel('Stock disposition — Browser Nonstock Service').count(), 0)
+  await page.getByLabel('Stock disposition — Mixed item 0').selectOption('restock')
+  await page.getByLabel('Return reason').fill('Mixed inventory browser refund')
+  await page.getByRole('checkbox', { name: /cash refund has already been settled/ }).check()
+  const refunded = page.waitForResponse(r => r.url().endsWith('/cash-sales/business-receipts/' + mixed.id + '/returns') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Record return', exact: true }).click()
+  const refundResponse = await refunded
+  assert.equal(refundResponse.status(), 200)
+  assert.equal((await refundResponse.json()).total, 20)
+  const sent = refundResponse.request().postDataJSON()
+  const nonstockLine = mixed.lines.find(x => x.inventoryMode === 'Untracked')
+  const trackedLine = mixed.lines.find(x => x.inventoryMode === 'StockManaged')
+  assert.equal(sent.lines.find(x => x.lineId === nonstockLine.id).restock, false)
+  assert.equal(sent.lines.find(x => x.lineId === trackedLine.id).restock, true)
+  assert.equal(await trackedStock(), startingStock)
+  assert.equal(await cash(), startingCash + 10)
+  await noStock()
+  await page.getByText(/Return #\d+ recorded: INR 20\.00/).waitFor()
+  await page.screenshot({ path: fileURLToPath(new URL('mixed-inventory-return.png', output)), fullPage: true })
+  assert.deepEqual(errors, [])
+  console.log('PASS real isolated HTTPS/SQL browser: inherited nonstock creation, standalone/mixed checkout, mixed refund and cash/stock reconciliation')
+  await context.close()
+} finally {
+  await browser.close()
+}

@@ -183,6 +183,14 @@ jobs:
           test "$before" = "$after"
           rm -f "$cookies"
           echo "PASS Production API restart preserves authenticated session with encrypted persisted keys"
+          # Preserve the production-mode regression above. Start a separate test-only host
+          # on the same isolated CI database; the public production gate stays closed.
+          kill "$api_pid"
+          wait "$api_pid" || true
+          export DOTNET_ENVIRONMENT=RetailAcceptance ASPNETCORE_ENVIRONMENT=RetailAcceptance
+          export RetailAcceptance__Enabled=true RetailInventory__UntrackedCheckoutTestEnabled=true
+          start_api
+          node scripts/mixed-inventory-acceptance-browser.mjs
       - name: Rehearse SQL backup and restore with posted retail data
         shell: bash
         run: |
