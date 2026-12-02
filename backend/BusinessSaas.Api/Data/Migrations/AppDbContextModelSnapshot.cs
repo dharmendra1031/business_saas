@@ -2756,6 +2756,7 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long?>("ApprovedByUserId").HasColumnType("bigint");
                     b.Property<long?>("DispatchedByUserId").HasColumnType("bigint");
                     b.Property<string>("RequestKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("CreationIntent").HasMaxLength(8).HasColumnType("nvarchar(8)");
                     b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
                     b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
                     b.Property<DateTime>("RequestedAtUtc").HasColumnType("datetime2");

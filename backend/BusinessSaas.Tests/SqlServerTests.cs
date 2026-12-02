@@ -3620,6 +3620,24 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, stock + "/locations/" + from + "/opening",
             new { productId, quantity = 10m })).StatusCode);
         var path = stock + "/transfers";
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, path, new {
+            fromLocationId = from, toLocationId = to, reason = "Null line rejection",
+            requestKey = "sql-transfer-null-line", lines = new object?[] { null }
+        })).StatusCode);
+        // Distinguish immutable creation intent from the current transfer status.
+        var draftRequest = new { fromLocationId = from, toLocationId = to, reason = "Intent regression",
+            requestKey = "sql-transfer-draft-intent", dispatchNow = false, saveDraft = true,
+            lines = new[] { new { productId, quantity = 1m } } };
+        var draft = await Post(owner, path, draftRequest);
+        Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
+        var draftId = (await draft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            draftRequest with { saveDraft = false, dispatchNow = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + draftId + "/submit", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path, draftRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            draftRequest with { saveDraft = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + draftId + "/cancel", new { })).StatusCode);
         var request = new { fromLocationId = from, toLocationId = to, reason = "Restock branch",
             requestKey = "sql-transfer-dispatch-001", dispatchNow = true, lines = new[] { new { productId, quantity = 7m } } };
         var race = await Task.WhenAll(Post(owner, path, request),
@@ -3629,6 +3647,15 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var winner = race.Single(x => x.StatusCode == HttpStatusCode.OK);
         var transferId = (await winner.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
         var detailPath = path + "/" + transferId;
+        var storedKey = "";
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            storedKey = await db.RetailStockTransfers.Where(x => x.Id == transferId).Select(x => x.RequestKey).SingleAsync();
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path, request with { requestKey = storedKey })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            request with { requestKey = storedKey, dispatchNow = false })).StatusCode);
         var detail = await owner.GetFromJsonAsync<JsonElement>(detailPath);
         var lineId = detail.GetProperty("lines")[0].GetProperty("id").GetInt64();
         Assert.Equal(7m, detail.GetProperty("lines")[0].GetProperty("remaining").GetDecimal());

@@ -497,6 +497,7 @@ public sealed class RetailStockTransfer
     public long? ApprovedByUserId { get; set; }
     public long? DispatchedByUserId { get; set; }
     public string RequestKey { get; set; } = "";
+    public string? CreationIntent { get; set; }
     public string Status { get; set; } = "";
     public string Reason { get; set; } = "";
     public DateTime RequestedAtUtc { get; set; }
@@ -1306,6 +1307,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         builder.Entity<RetailStockTransfer>(entity =>
         {
             entity.Property(x => x.RequestKey).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.CreationIntent).HasMaxLength(8);
             entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
             entity.Property(x => x.Reason).HasMaxLength(200).IsRequired();
             entity.HasIndex(x => new { x.BusinessId, x.RequestKey }).IsUnique();

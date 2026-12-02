@@ -66,7 +66,7 @@ public static class RetailPurchaseEndpoints
             if (denied is not null) return denied;
 
             if (request.SupplierId <= 0 || request.Lines is null ||
-                request.Lines.Count is < 1 or > 50 ||
+                request.Lines.Count is < 1 or > 50 || request.Lines.Any(x => x is null) ||
                 request.Lines.Select(x => x.ProductId).Distinct().Count() != request.Lines.Count ||
                 request.Lines.Any(x => x.ProductId <= 0 || !ValidQuantity(x.Quantity) ||
                     !ValidCost(x.UnitCost) || x.UnitId is <= 0 ||
@@ -290,7 +290,7 @@ public static class RetailPurchaseEndpoints
             if (denied is not null) return denied;
 
             if (request.Lines is null || request.Lines.Count is < 1 or > 50 ||
-                request.Lines.Any(x => x.PurchaseOrderLineId <= 0 || !ValidQuantity(x.Quantity)) ||
+                request.Lines.Any(x => x is null || x.PurchaseOrderLineId <= 0 || !ValidQuantity(x.Quantity)) ||
                 request.Lines.Select(x => x.PurchaseOrderLineId).Distinct().Count() != request.Lines.Count)
                 return Results.BadRequest(new { message = "Enter distinct PO lines with positive receiving quantities." });
 

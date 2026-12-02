@@ -109,6 +109,10 @@ public sealed class RetailPurchaseTests
                 lines = new[] { new { productId, quantity = -1m, unitCost = 80m } }
             })).StatusCode);
 
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Send(owner, orders, new { locationId, supplierId,
+                requestKey = "purchase-null-line-regression", lines = new object?[] { null } })).StatusCode);
+
         var keyedOrder = new
         {
             locationId, supplierId, requestKey = "purchase-order-retry-20261116",
@@ -154,6 +158,10 @@ public sealed class RetailPurchaseTests
             (await Send(manager, receipts, new
             {
                 lines = new[] { new { purchaseOrderLineId = orderLineId, quantity = 40m } }
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Send(manager, receipts, new {
+                requestKey = "receiving-null-line-regression", lines = new object?[] { null }
             })).StatusCode);
         var keyedReceipt40 = new
         {

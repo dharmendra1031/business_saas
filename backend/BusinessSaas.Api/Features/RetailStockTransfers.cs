@@ -153,9 +153,10 @@ internal static class RetailStockTransfers
         var key = request.RequestKey?.Trim() ?? "";
         if (request.SaveDraft && request.DispatchNow || request.FromLocationId <= 0 || request.ToLocationId <= 0 || request.FromLocationId == request.ToLocationId ||
             reason.Length is < 3 or > 200 || key.Length is < 16 or > 80 || request.Lines is not { Count: > 0 and <= 50 } ||
-            request.Lines.Any(x => x.ProductId <= 0 || !StockPosting.ValidBaseQuantity(x.Quantity, 1m)) ||
+            request.Lines.Any(x => x is null || x.ProductId <= 0 || !StockPosting.ValidBaseQuantity(x.Quantity, 1m)) ||
             request.Lines.Select(x => x.ProductId).Distinct().Count() != request.Lines.Count)
             return Results.BadRequest(new { message = "Select two different locations and unique products with valid base quantities." });
+        var intent = request.SaveDraft ? "Draft" : request.DispatchNow ? "Dispatch" : "Request";
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -170,6 +171,12 @@ internal static class RetailStockTransfers
             var existing = await Visible(db, businessId, user).AsNoTracking().SingleOrDefaultAsync(x => x.RequestKey == key, ct);
             if (existing is not null)
             {
+                // A legacy row may have advanced beyond its initial status. Do not guess its original intent.
+                if (existing.CreationIntent is null && existing.Status != "Draft")
+                    return Results.Conflict(new { code = "TRANSFER_REPLAY_REVIEW_REQUIRED",
+                        message = "Original transfer intent is unavailable. Review the existing transfer history before taking further action." });
+                if ((existing.CreationIntent ?? "Draft") != intent)
+                    return Results.Conflict(new { message = "Transfer request key belongs to a different creation action." });
                 var lines = await db.RetailStockTransferLines.AsNoTracking().Where(x => x.TransferId == existing.Id).ToListAsync(ct);
                 return existing.FromLocationId == request.FromLocationId && existing.ToLocationId == request.ToLocationId &&
                     existing.Reason == reason && existing.RequestedByUserId == actor && lines.Count == request.Lines.Count &&
@@ -190,7 +197,7 @@ internal static class RetailStockTransfers
                     message = "Stock transfers require stock-managed products." });
             var transfer = new RetailStockTransfer { BusinessId = businessId, FromLocationId = request.FromLocationId,
                 ToLocationId = request.ToLocationId, RequestedByUserId = actor, Reason = reason, RequestKey = key,
-                Status = request.SaveDraft ? "Draft" : "Requested", RequestedAtUtc = DateTime.UtcNow };
+                CreationIntent = intent, Status = request.SaveDraft ? "Draft" : "Requested", RequestedAtUtc = DateTime.UtcNow };
             db.RetailStockTransfers.Add(transfer);
             await db.SaveChangesAsync(ct);
             var linesToSave = request.Lines.OrderBy(x => x.ProductId).Select(x => new RetailStockTransferLine
