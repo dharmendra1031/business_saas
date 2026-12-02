@@ -3453,6 +3453,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
             builder.UseSetting("RetailCashRegister:MovementsEnabled", "true");
             builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.UseSetting("RetailExchanges:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -3616,7 +3621,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var settingsPath = $"/api/businesses/{businessId}/billing-settings";
         var settings = await owner.GetFromJsonAsync<JsonElement>(settingsPath);
         Assert.True(settings.GetProperty("cashRegisterEnabled").GetBoolean());
-        var disable = new { cashSalesEnabled = true, creditSalesEnabled = false,
+        var disable = new { cashSalesEnabled = true, creditSalesEnabled = true,
             cashRegisterEnabled = false, expectedRevision = settings.GetProperty("revision").GetInt32(),
             reason = "Turn off optional register after shift closing" };
         Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, settingsPath, disable)).StatusCode);
@@ -3664,6 +3669,109 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(20m, receipt.Total);
             Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
                 x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+        }
+        // OFF must preserve the complete existing financial flow, including
+        // recovery, report totals and stock without linking to historical registers.
+        var offReceipt = await sale.Content.ReadFromJsonAsync<JsonElement>();
+        var offId = offReceipt.GetProperty("id").GetInt64();
+        var offLine = offReceipt.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var refundPath = prefix + "/cash-sales/business-receipts/" + offId + "/returns";
+        var refund = new { locationId, requestKey = "sql-register-off-refund", reason = "Register off refund test",
+            expectedRefund = 20m, cashRefundConfirmed = true,
+            lines = new[] { new { lineId = offLine, quantity = 1m, restock = true } } };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, refundPath, refund)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, refundPath, refund)).StatusCode);
+
+        var replacementProduct = await Post(owner, prefix + "/products", new { name = "Register exchange replacement",
+            sku = "REGISTER-OFF-REPLACEMENT", categoryId, unitId, salePrice = 30m, taxClassification = "" });
+        Assert.Equal(HttpStatusCode.Created, replacementProduct.StatusCode);
+        var replacementProductId = (await replacementProduct.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+            new { productId = replacementProductId, quantity = 1m, openingUnitCost = 15m })).StatusCode);
+        var exchangeSale = await Post(cashier, prefix + "/cash-sales", bill with { requestKey = "sql-register-off-exchange-sale" });
+        Assert.Equal(HttpStatusCode.OK, exchangeSale.StatusCode);
+        var exchangeOriginal = await exchangeSale.Content.ReadFromJsonAsync<JsonElement>();
+        var exchangePath = prefix + "/cash-sales/business-receipts/" + exchangeOriginal.GetProperty("id").GetInt64() + "/exchanges";
+        var exchangeRequest = new { locationId, requestKey = "sql-register-off-exchange", reason = "Register off exchange test",
+            expectedSettlement = 10m, settlementConfirmed = true, pricingRevision = disable.expectedRevision + 1,
+            returns = new[] { new { lineId = exchangeOriginal.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m, restock = true } },
+            replacements = new[] { new { productId = replacementProductId, quantity = 1m, expectedUnitPrice = 30m } } };
+        var exchangeResult = await Post(owner, exchangePath, exchangeRequest);
+        Assert.Equal(HttpStatusCode.OK, exchangeResult.StatusCode);
+        Assert.Equal(10m, (await exchangeResult.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("difference").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, exchangePath, exchangeRequest)).StatusCode);
+
+        var customer = await Post(owner, prefix + "/customers", new { name = "Register off credit customer", phone = "9876543210", email = "" });
+        Assert.Equal(HttpStatusCode.Created, customer.StatusCode);
+        var customerId = (await customer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var customerPath = prefix + "/customers/" + customerId;
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, customerPath + "/credit-limit",
+            new { limit = 100m, expectedLimit = 0m, reason = "Approved test credit limit" })).StatusCode);
+        var creditDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata")));
+        var creditBill = new { locationId, customerId, requestKey = "sql-register-off-credit",
+            dueDate = creditDate.AddDays(7), pricingRevision = disable.expectedRevision + 1,
+            lines = new[] { new { productId, quantity = 2m, expectedUnitPrice = 20m } } };
+        var creditResult = await Post(owner, prefix + "/credit-sales", creditBill);
+        Assert.Equal(HttpStatusCode.OK, creditResult.StatusCode);
+        var creditInvoice = await creditResult.Content.ReadFromJsonAsync<JsonElement>();
+        var creditId = creditInvoice.GetProperty("id").GetInt64();
+        Assert.Equal(40m, creditInvoice.GetProperty("outstanding").GetDecimal());
+        var creditReturnPath = prefix + "/credit-sales/business-invoices/" + creditId + "/returns";
+        var creditReturn = new { locationId, requestKey = "sql-register-off-credit-return", reason = "Register off credit return",
+            expectedRefund = 20m, cashRefundConfirmed = false, creditAdjustmentConfirmed = true,
+            lines = new[] { new { lineId = creditInvoice.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m, restock = true } } };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, creditReturnPath, creditReturn)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, creditReturnPath, creditReturn)).StatusCode);
+        var collectionPath = customerPath + "/credit-invoices/" + creditId + "/payments";
+        var collection = new { requestKey = "sql-register-off-collection", amount = 20m, expectedOutstanding = 20m, cashReceivedConfirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, collectionPath, collection)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, collectionPath, collection)).StatusCode);
+        var offLedger = await owner.GetFromJsonAsync<JsonElement>(customerPath + "/credit-ledger");
+        Assert.Equal(0m, offLedger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
+        var oldSummary = await owner.GetFromJsonAsync<JsonElement>(path + "/" + registerId + "/summary?locationId=" + locationId);
+        Assert.Equal(2375m, oldSummary.GetProperty("expectedCash").GetDecimal());
+        Assert.Equal(0m, oldSummary.GetProperty("cashSales").GetDecimal());
+        Assert.Equal(0m, oldSummary.GetProperty("creditCollections").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var sales = await db.RetailCashSales.Where(x => x.BusinessId == businessId).ToListAsync();
+            var returns = await db.RetailCashReturns.Where(x => x.BusinessId == businessId).ToListAsync();
+            var payments = await db.RetailCreditPayments.Where(x => x.BusinessId == businessId).ToListAsync();
+            Assert.Equal(4, sales.Count);
+            Assert.Equal(110m, sales.Sum(x => x.Total));
+            Assert.Equal(3, returns.Count);
+            Assert.Equal(60m, returns.Sum(x => x.Total));
+            Assert.Single(payments);
+            Assert.Equal(20m, payments[0].Amount);
+            Assert.All(sales, x => Assert.Null(x.RegisterSessionId));
+            Assert.All(returns, x => Assert.Null(x.RegisterSessionId));
+            Assert.Null(payments[0].RegisterSessionId);
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == replacementProductId).Select(x => x.Quantity).SingleAsync());
+
+            // Aggregate actual posting dates so midnight cannot make the regression flaky.
+            var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+            var dates = sales.Select(x => x.PostedAtUtc).Concat(returns.Select(x => x.PostedAtUtc))
+                .Concat(payments.Select(x => x.PostedAtUtc))
+                .Select(x => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(x, DateTimeKind.Utc), tz)))
+                .Distinct().ToArray();
+            decimal netSales = 0, cashCollected = 0, cashRefunded = 0, collections = 0;
+            foreach (var date in dates)
+            {
+                var report = await owner.GetFromJsonAsync<JsonElement>(prefix + "/cash-sales/daily-report?locationId=0&includeCredit=true&date=" + date.ToString("yyyy-MM-dd"));
+                var totals = report.GetProperty("totals")[0];
+                netSales += totals.GetProperty("netSales").GetDecimal();
+                cashCollected += totals.GetProperty("cashCollected").GetDecimal();
+                cashRefunded += totals.GetProperty("cashRefunded").GetDecimal();
+                collections += totals.GetProperty("creditCollections").GetDecimal();
+            }
+            Assert.Equal(50m, netSales);
+            Assert.Equal(70m, cashCollected);
+            Assert.Equal(20m, cashRefunded);
+            Assert.Equal(20m, collections);
         }
         Assert.Equal(HttpStatusCode.OK, (await Put(owner, settingsPath, disable with {
             cashRegisterEnabled = true, expectedRevision = disable.expectedRevision + 1
