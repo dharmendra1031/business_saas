@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -2195,9 +2196,12 @@ public sealed class BusinessFlowTests
     [InlineData("Unreleased", true, false)]
     public async Task Retail_acceptance_routes_are_explicit_and_registration_remains_disabled(string environment, bool release, bool pilot)
     {
+        using var keys = new TemporaryProductionKeyRing();
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            if (environment is "Production" or "Staging")
+                keys.Configure(builder);
             builder.UseSetting("RetailRelease:Enabled", release ? "true" : "false");
             builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
             builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
@@ -2206,7 +2210,7 @@ public sealed class BusinessFlowTests
             builder.UseSetting("Payments:AllowLive", "false");
             builder.UseSetting("Razorpay:Mode", "Test");
             builder.UseSetting("ConnectionStrings:Default",
-                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -2221,6 +2225,8 @@ public sealed class BusinessFlowTests
         Assert.Equal(pilot, routes.Any(x => x.Contains("/held-bills", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/global-masters", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/starter-templates", StringComparison.Ordinal)));
+        if (environment is "Production" or "Staging")
+            Assert.NotEmpty(Directory.EnumerateFiles(keys.KeyDirectory, "key-*.xml"));
         var options = await client.GetFromJsonAsync<JsonElement>("/api/auth/options");
         Assert.False(options.GetProperty("canRegister").GetBoolean());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/ready")).StatusCode);
@@ -2247,7 +2253,7 @@ public sealed class BusinessFlowTests
             })
                 builder.UseSetting(setting, setting == disabledSetting ? "false" : "true");
             builder.UseSetting("ConnectionStrings:Default",
-                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
         });
 
         var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient(
@@ -2255,14 +2261,81 @@ public sealed class BusinessFlowTests
         Assert.Contains(expectedMessage, error.Message);
     }
 
-    [Fact]
-    public async Task Production_registration_stays_disabled_without_email_verification()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void Nondevelopment_http_host_rejects_missing_persistent_keys(string environment)
     {
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
-            builder.UseEnvironment("Production");
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "false");
+            builder.UseSetting("DataProtection:KeyDirectory", "");
             builder.UseSetting("ConnectionStrings:Default",
-                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        Assert.Contains("DataProtection:KeyDirectory", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void Nondevelopment_http_host_rejects_unavailable_key_directory(string environment)
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        Directory.Delete(keys.KeyDirectory);
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "false");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+            keys.Configure(builder);
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        Assert.Contains("usable persistent encrypted Data Protection key ring", error.Message);
+    }
+
+    private sealed class TemporaryProductionKeyRing : IDisposable
+    {
+        private readonly string root = Directory.CreateTempSubdirectory("business-saas-dp-").FullName;
+        private readonly string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        public string KeyDirectory { get; }
+
+        public TemporaryProductionKeyRing()
+        {
+            KeyDirectory = Directory.CreateDirectory(Path.Combine(root, "keys")).FullName;
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=BusinessSaas Test", rsa,
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5),
+                DateTimeOffset.UtcNow.AddDays(1));
+            File.WriteAllBytes(Path.Combine(root, "test.pfx"), certificate.Export(X509ContentType.Pfx, password));
+        }
+
+        public void Configure(IWebHostBuilder builder)
+        {
+            builder.UseSetting("DataProtection:KeyDirectory", KeyDirectory);
+            builder.UseSetting("DataProtection:CertificatePath", Path.Combine(root, "test.pfx"));
+            builder.UseSetting("DataProtection:CertificatePassword", password);
+        }
+
+        public void Dispose() => Directory.Delete(root, recursive: true);
+    }
+
+    [Fact]
+    public async Task Production_registration_stays_disabled_without_email_verification()
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            keys.Configure(builder);
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
         });
 
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

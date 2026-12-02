@@ -190,6 +190,23 @@ if (args.Contains("--recover-platform-owner", StringComparer.Ordinal))
     return;
 }
 
+// Offline platform account operations above do not serve HTTP traffic.
+if (app.Environment.IsProduction() || app.Environment.IsStaging())
+{
+    if (string.IsNullOrWhiteSpace(keyDirectory))
+        throw new InvalidOperationException("Production and Staging require DataProtection:KeyDirectory.");
+
+    try
+    {
+        if (!VerifyPersistentKeys(keyDirectory, app.Services.GetRequiredService<IDataProtectionProvider>()))
+            throw new InvalidOperationException("The configured Data Protection key ring is not persistent or usable.");
+    }
+    catch (Exception error)
+    {
+        throw new InvalidOperationException("Production and Staging require a usable persistent encrypted Data Protection key ring.", error);
+    }
+}
+
 if (app.Environment.IsDevelopment())
 {
     // Local SQL Server databases use reviewed migrations; SQLite stays in-memory for tests.
@@ -370,12 +387,7 @@ app.MapGet("/api/ready", async (AppDbContext db, IDataProtectionProvider protect
     {
         try
         {
-            if (!Directory.Exists(keyDirectory))
-                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
-            var protector = protection.CreateProtector("BusinessSaas.Readiness.v1");
-            const string probe = "ready";
-            if (protector.Unprotect(protector.Protect(probe)) != probe ||
-                !Directory.EnumerateFiles(keyDirectory!, "key-*.xml").Any())
+            if (!VerifyPersistentKeys(keyDirectory, protection))
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
         catch (Exception error)
@@ -443,5 +455,16 @@ if (app.Environment.IsDevelopment() && OperatingSystem.IsWindows() &&
 }
 
 app.Run();
+
+static bool VerifyPersistentKeys(string? directory, IDataProtectionProvider protection)
+{
+    if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        return false;
+
+    var protector = protection.CreateProtector("BusinessSaas.Readiness.v1");
+    const string probe = "ready";
+    return protector.Unprotect(protector.Protect(probe)) == probe &&
+        Directory.EnumerateFiles(directory, "key-*.xml").Any();
+}
 
 public partial class Program;
