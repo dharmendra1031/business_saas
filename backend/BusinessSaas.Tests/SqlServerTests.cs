@@ -2524,6 +2524,15 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var costRequest = new { unitCost = 6.124m, costEvidence = "Supplier invoice 123" };
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
+        var changedCost = await Post(owner, positivePath + "/post", costRequest with { unitCost = 9m });
+        Assert.Equal(HttpStatusCode.Conflict, changedCost.StatusCode);
+        Assert.Equal("ADJUSTMENT_POST_CHANGED", (await changedCost.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, positivePath + "/post",
+            costRequest with { costEvidence = "Different invoice" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, positivePath + "/post", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post",
+            costRequest with { costEvidence = " Supplier invoice 123 " })).StatusCode);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

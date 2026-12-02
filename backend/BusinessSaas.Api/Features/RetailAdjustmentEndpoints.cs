@@ -156,8 +156,15 @@ public static class RetailAdjustmentEndpoints
                     .SingleOrDefaultAsync(x => x.Id == adjustmentId &&
                         x.BusinessId == businessId && x.LocationId == locationId);
                 if (adjustment is null) return Results.NotFound();
+                var unitCost = request?.UnitCost;
+                var evidence = request?.CostEvidence?.Trim();
+                if (string.IsNullOrEmpty(evidence)) evidence = null;
                 if (adjustment.Status == "Posted")
-                    return Results.Ok(new { adjustment.Id, adjustment.Status });
+                    return adjustment.PostedUnitCost == unitCost &&
+                        (string.IsNullOrEmpty(adjustment.CostEvidence) ? null : adjustment.CostEvidence) == evidence
+                        ? Results.Ok(new { adjustment.Id, adjustment.Status })
+                        : Results.Conflict(new { code = "ADJUSTMENT_POST_CHANGED",
+                            message = "This adjustment was already posted with different cost details. Review the original stock movement." });
                 if (adjustment.Status != "Approved")
                     return Results.Conflict(new { message = "Approve this adjustment before posting." });
 
@@ -167,8 +174,6 @@ public static class RetailAdjustmentEndpoints
 
                 var postedAt = DateTime.UtcNow;
                 var change = adjustment.CountedQuantity - adjustment.SystemQuantity;
-                var unitCost = request?.UnitCost;
-                var evidence = request?.CostEvidence?.Trim();
                 if (unitCost.HasValue && (change <= 0 || unitCost is < 0 or > 99999999999999.9999m ||
                     decimal.Round(unitCost.Value, 4) != unitCost || evidence?.Length is not (>= 1 and <= 500)))
                     return Results.BadRequest(new { message = "Enter a valid cost and its source for a positive adjustment." });
