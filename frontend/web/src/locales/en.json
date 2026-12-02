@@ -224,5 +224,16 @@
   "dashboard.cashReceipt": "Cash receipt #{id}",
   "dashboard.noCashSales": "No recorded cash sales yet.",
   "inventory.refundOnly": "Financial adjustment only — no stock restoration",
-  "inventory.withoutStock": "Without stock"
+  "inventory.withoutStock": "Without stock",
+  "inventory.title": "Inventory management",
+  "inventory.defaultForNew": "Default for new products",
+  "inventory.managed": "With stock management",
+  "inventory.untracked": "Without stock management",
+  "inventory.defaultHelp": "Existing products keep their inventory mode. The owner can override the default per product.",
+  "inventory.purchaseRequiresTracked": "Ask the owner to create a stock-managed product in Product Master for this purchase.",
+  "inventory.costPerBaseUnit": "Cost price per base unit ({currency}, optional)",
+  "inventory.costHelp": "No opening stock or receiving required. Leave cost blank if unknown.",
+  "inventory.changeReason": "Inventory change reason *",
+  "inventory.transitionHelp": "Only products without transaction history can switch modes.",
+  "inventory.modeChanged": "Inventory mode changed. Remove the affected item and select it again."
 }

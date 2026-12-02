@@ -224,5 +224,16 @@
   "dashboard.cashReceipt": "नकद रसीद #{id}",
   "dashboard.noCashSales": "अभी कोई नकद बिक्री दर्ज नहीं है।",
   "inventory.refundOnly": "केवल वित्तीय समायोजन — स्टॉक वापस नहीं होगा",
-  "inventory.withoutStock": "बिना स्टॉक प्रबंधन"
+  "inventory.withoutStock": "बिना स्टॉक प्रबंधन",
+  "inventory.title": "इन्वेंट्री प्रबंधन",
+  "inventory.defaultForNew": "नए उत्पादों के लिए डिफ़ॉल्ट",
+  "inventory.managed": "स्टॉक प्रबंधन के साथ",
+  "inventory.untracked": "बिना स्टॉक प्रबंधन",
+  "inventory.defaultHelp": "मौजूदा उत्पादों का इन्वेंट्री मोड नहीं बदलेगा। मालिक हर उत्पाद का मोड अलग से तय कर सकता है।",
+  "inventory.purchaseRequiresTracked": "इस खरीद के लिए मालिक से उत्पाद मास्टर में स्टॉक प्रबंधित उत्पाद बनाने को कहें।",
+  "inventory.costPerBaseUnit": "प्रति मूल इकाई लागत मूल्य ({currency}, वैकल्पिक)",
+  "inventory.costHelp": "प्रारंभिक स्टॉक या माल प्राप्ति आवश्यक नहीं है। लागत ज्ञात न हो तो खाली छोड़ें।",
+  "inventory.changeReason": "इन्वेंट्री मोड बदलने का कारण *",
+  "inventory.transitionHelp": "केवल बिना लेनदेन इतिहास वाले उत्पादों का मोड बदला जा सकता है।",
+  "inventory.modeChanged": "इन्वेंट्री मोड बदल गया है। संबंधित उत्पाद हटाकर फिर चुनें।"
 }

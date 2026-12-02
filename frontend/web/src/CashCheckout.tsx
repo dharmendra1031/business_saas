@@ -592,7 +592,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     const untracked = item.inventoryMode === 'Untracked'
     if (existing && (existing.expectedInventoryMode ?? 'StockManaged') !== (item.inventoryMode ?? 'StockManaged')) {
       setReviewProductIds(ids => [...new Set([...ids, item.id])])
-      setError('Inventory mode changed. Remove the affected item and select it again.')
+      setError(t('inventory.modeChanged'))
       return
     }
     const remaining = (untracked ? 1000000 : item.available) - (existing?.quantity ?? 0)
@@ -990,7 +990,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
             const untracked = item.inventoryMode === 'Untracked'
             const remaining = untracked ? 1000000 - (line?.quantity ?? 0) : item.available - (line ? stockQuantity(line) ?? 0 : 0)
             return { id: item.id, cells: [item.sku, item.name, item.unitCode ?? '—',
-              untracked ? 'Without stock' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(item.available), money(item.salePrice)],
+              untracked ? t('inventory.withoutStock') : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(item.available), money(item.salePrice)],
               disabled: remaining < 0.001 || line?.unitId != null || (!line && basket.length >= 100) }
           })}
           status={productsLoading ? 'Searching…' : hint}
@@ -1051,7 +1051,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
                   ? (basketLine?.quantity ?? 0) < 1000000 : item.available - inBasket >= 0.001) &&
                 (inBasket > 0 || basket.length < 100)
               return <button key={item.id} type="button" className="pos-product-card" disabled={!canAdd}
-                aria-label={item.inventoryMode === 'Untracked' ? `Add ${item.name}, ${money(item.salePrice)}, without stock` : `Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
+                aria-label={item.inventoryMode === 'Untracked' ? `Add ${item.name}, ${money(item.salePrice)}, ${t('inventory.withoutStock')}` : `Add ${item.name}, ${money(item.salePrice)}, ${item.available} ${item.unitCode ?? 'units'} available`}
                 onClick={() => addProduct(item)}>
                 <span className="pos-product-picture" aria-hidden="true">
                   <Package size={24} />
@@ -1063,7 +1063,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
                   <strong>{item.name}</strong>
                   <small>{item.sku}</small>
                   <span className="pos-product-bottom"><b>{money(item.salePrice)}</b>
-                    <span className={item.inventoryMode === 'Untracked' || item.available > 0 ? 'pos-stock-available' : 'pos-stock-empty'}>{item.inventoryMode === 'Untracked' ? 'Without stock' : item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
+                    <span className={item.inventoryMode === 'Untracked' || item.available > 0 ? 'pos-stock-available' : 'pos-stock-empty'}>{item.inventoryMode === 'Untracked' ? t('inventory.withoutStock') : item.available > 0 ? `${item.available} ${item.unitCode ?? 'units'} in stock` : 'Out of stock'}</span></span>
                 </span>
                 <span className="pos-product-plus" aria-hidden="true"><Plus size={15} /></span>
               </button>
@@ -1182,7 +1182,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           <li key={line.productId} className="pos-basket-line">
             <div className="pos-line-description">
               <strong>{line.name}</strong>
-              {line.expectedInventoryMode === 'Untracked' && <small>Without stock</small>}
+              {line.expectedInventoryMode === 'Untracked' && <small>{t('inventory.withoutStock')}</small>}
               {reviewProductIds.includes(line.productId) && <span className="text-danger">
                 Review required. Remove this item and select it again.
               </span>}

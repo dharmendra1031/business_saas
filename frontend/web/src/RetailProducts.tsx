@@ -488,7 +488,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
           </div>
           {options.inventoryModesAvailable && <div className="form-wide">
-            <label className="form-label" htmlFor="product-inventory-mode">Inventory management</label>
+            <label className="form-label" htmlFor="product-inventory-mode">{t('inventory.title')}</label>
             <select id="product-inventory-mode" className="form-select" value={form.inventoryMode}
               disabled={!options.canConfigureInventory || embedded}
               onChange={event => {
@@ -497,22 +497,22 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
                   reorderLevel: mode === 'Untracked' ? '' : previous.reorderLevel,
                   untrackedUnitCost: mode === 'StockManaged' ? '' : previous.untrackedUnitCost }))
               }}>
-              <option value="StockManaged">With stock management</option>
-              <option value="Untracked">Without stock management</option>
+              <option value="StockManaged">{t('inventory.managed')}</option>
+              <option value="Untracked">{t('inventory.untracked')}</option>
             </select>
-            {embedded && form.inventoryMode === 'Untracked' && <p role="alert">Ask the owner to create a stock-managed product in Product Master for this purchase.</p>}
+            {embedded && form.inventoryMode === 'Untracked' && <p role="alert">{t('inventory.purchaseRequiresTracked')}</p>}
             {form.inventoryMode === 'Untracked' && <div className="mt-2">
-              <label htmlFor="product-configured-cost" className="form-label">Cost price per base unit ({currencyCode}, optional)</label>
+              <label htmlFor="product-configured-cost" className="form-label">{t('inventory.costPerBaseUnit').replace('{currency}', currencyCode)}</label>
               <input id="product-configured-cost" type="number" min="0" max="9999999999.99" step="0.01" inputMode="decimal"
                 className="form-control" disabled={!options.canConfigureInventory} value={form.untrackedUnitCost}
                 onChange={event => changeForm('untrackedUnitCost', event.target.value)} />
-              <div className="field-help">No opening stock or receiving required. Leave cost blank if unknown.</div>
+              <div className="field-help">{t('inventory.costHelp')}</div>
             </div>}
             {modeChanged && <div className="mt-2">
-              <label htmlFor="product-mode-reason" className="form-label">Inventory change reason *</label>
+              <label htmlFor="product-mode-reason" className="form-label">{t('inventory.changeReason')}</label>
               <input id="product-mode-reason" className="form-control" required minLength={10} maxLength={200}
                 value={form.inventoryChangeReason} onChange={event => changeForm('inventoryChangeReason', event.target.value)} />
-              <div className="field-help">Only products without transaction history can switch modes.</div>
+              <div className="field-help">{t('inventory.transitionHelp')}</div>
             </div>}
           </div>}
           <div>

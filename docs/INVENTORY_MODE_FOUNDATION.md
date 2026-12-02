@@ -66,3 +66,7 @@ The corrected 3eae545 run passed SQL Server 11/11, Auth Browser QA, the existing
 ## INV-07D6 — mixed checkout baseline and held-bill browser coverage
 
 Build 46836478004 on 91dada1 passed all four jobs, including 11/11 SQL tests, the real mixed inventory browser and backup/restore rehearsal. Add held-bill creation, both inventory-mode expectations, resume and reload recovery to the existing mixed checkout browser scenario. Assert no cash or stock posting before checkout and preserve the existing posted invoice and refund assertions. The added hold/resume coverage requires a new successful CI run. No runtime logic or production gate is changed.
+
+## INV-07D7 — inventory language pack completion
+
+Move the inventory settings, product mode and configured-cost controls, mode-change guidance, and non-stock POS labels into the existing English, Hindi and Arabic localization packs. Keep the same English wording for controls and the existing inventory modes and API contract. Validate matching translation keys across packs. Real multilingual browser and RTL acceptance still required; the Hold Bill browser CI is independently pending.

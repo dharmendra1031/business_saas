@@ -224,5 +224,16 @@
   "dashboard.cashReceipt": "إيصال نقدي رقم {id}",
   "dashboard.noCashSales": "لا توجد مبيعات نقدية مسجلة بعد.",
   "inventory.refundOnly": "تسوية مالية فقط — دون إعادة إلى المخزون",
-  "inventory.withoutStock": "بدون إدارة المخزون"
+  "inventory.withoutStock": "بدون إدارة المخزون",
+  "inventory.title": "إدارة المخزون",
+  "inventory.defaultForNew": "الإعداد الافتراضي للمنتجات الجديدة",
+  "inventory.managed": "مع إدارة المخزون",
+  "inventory.untracked": "بدون إدارة المخزون",
+  "inventory.defaultHelp": "تحتفظ المنتجات الحالية بنمط إدارة المخزون. يمكن للمالك تعديل الإعداد لكل منتج.",
+  "inventory.purchaseRequiresTracked": "اطلب من المالك إنشاء منتج خاضع لإدارة المخزون في سجل المنتجات لهذه العملية الشرائية.",
+  "inventory.costPerBaseUnit": "تكلفة الوحدة الأساسية ({currency}، اختياري)",
+  "inventory.costHelp": "لا يلزم رصيد افتتاحي أو استلام مخزون. اترك التكلفة فارغة إذا كانت غير معروفة.",
+  "inventory.changeReason": "سبب تغيير نمط المخزون *",
+  "inventory.transitionHelp": "يمكن تغيير النمط فقط للمنتجات التي لا تحتوي على سجل معاملات.",
+  "inventory.modeChanged": "تغير نمط إدارة المخزون. أزل المنتج المتأثر واختره مجدداً."
 }
