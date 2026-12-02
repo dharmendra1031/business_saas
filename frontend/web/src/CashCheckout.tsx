@@ -197,7 +197,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const [customerResults, setCustomerResults] = useState<SaleCustomer[]>([])
   const [customerStatus, setCustomerStatus] = useState('')
   const [basket, setBasket] = useState<Line[]>(pending?.lines ?? heldInitial.active?.basket ?? [])
-  const [discountInput, setDiscountInput] = useState(String(pending?.discountAmount ?? heldInitial.active?.discountAmount ?? ''))
+  const [discountInput, setDiscountInput] = useState(String(pending?.discountAmount ?? heldInitial.active?.discountAmount ??
+    (heldInitial.operation?.kind === 'hold' ? heldInitial.operation.discountAmount : undefined) ?? ''))
   const [pricingRefresh, setPricingRefresh] = useState(0)
   const [pricingOptions, setPricingOptions] = useState<(PricingOptions & { locationId: number }) | null>(null)
   const [pricingLoadError, setPricingLoadError] = useState('')
@@ -500,7 +501,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     setBusy(true); setHeldError('')
     try {
       // Save the original key before sending a mutation. A reload can retry that same operation.
-      const active = (resumedDraft || operation.kind === 'hold') ? { locationId, basket, customer, reviewProductIds } : undefined
+      const active = (resumedDraft || operation.kind === 'hold') ? { locationId, basket, customer, reviewProductIds,
+        discountAmount: operation.kind === 'hold' ? operation.discountAmount ?? 0 : discountCents / 100 } : undefined
       sessionStorage.setItem(heldKey, JSON.stringify({ operation, active }))
       setHeldOperation(operation)
       const path = operation.kind === 'hold' ? heldBase : heldBase + '/' + operation.id + '/' + operation.kind
@@ -558,7 +560,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       if (!heldOperation && cause instanceof ApiResponseError && [400, 403, 404].includes(cause.status)) {
         try {
           if (operation.kind === 'hold' && basket.length) {
-            sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds } }))
+            sessionStorage.setItem(heldKey, JSON.stringify({ active: { locationId, basket, customer, reviewProductIds,
+              discountAmount: operation.discountAmount ?? 0 } }))
             setResumedDraft(true)
           } else sessionStorage.removeItem(heldKey)
           setHeldOperation(null); setHeldOpen(false)
