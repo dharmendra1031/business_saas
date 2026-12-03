@@ -92,8 +92,8 @@ public static class CreditCollections
 
                 var paid = await PaidAsync(db, businessId, saleId) ?? 0m;
                 var returned = await ReturnedAsync(db, businessId, saleId) ?? 0m;
-                var outstanding = sale.Total - paid - returned;
-                if (outstanding != request.ExpectedOutstanding || request.Amount > outstanding)
+                var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, returned);
+                if (!settlement.CanCollect(request.Amount, request.ExpectedOutstanding))
                     return Results.Conflict(new { message = "Invoice outstanding changed. Reconcile the cash received before recording another payment." });
                 var (registerId, registerError) = await RetailCashRegister.PostingSession(db, config,
                     businessId, sale.LocationId, actor.Value, sale.CurrencyCode);

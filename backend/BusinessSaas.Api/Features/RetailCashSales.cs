@@ -324,7 +324,8 @@ public static class RetailCashSales
         if (credit)
         {
             var paid = await CreditCollections.PaidAsync(db, businessId, sale.Id) ?? 0m;
-            if (total > sale.Total - paid - earlier.Sum(x => x.Amount))
+            var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, earlier.Sum(x => x.Amount));
+            if (!settlement.CanAdjustUnpaid(total))
                 return Results.Conflict(new { message = "Return exceeds unpaid credit. A separate refund settlement is required." });
         }
         return Results.Ok(new { receiptId, sale.CurrencyCode, total, lines = estimates, canPost = ReturnEnabled(config, credit) && shop.ReturnsEnabled && (credit || shop.CashRefundEnabled) });
@@ -838,7 +839,8 @@ public static class RetailCashSales
             {
                 var paid = await CreditCollections.PaidAsync(db, businessId, sale.Id) ?? 0m;
                 var credited = await CreditCollections.ReturnedAsync(db, businessId, sale.Id) ?? 0m;
-                if (credited != earlier.Sum(x => x.Amount) || record.Total > sale.Total - paid - credited)
+                var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, credited);
+                if (credited != earlier.Sum(x => x.Amount) || !settlement.CanAdjustUnpaid(record.Total))
                     return Results.Conflict(new { code = "RETURN_REJECTED", message = "Return exceeds unpaid credit or requires reconciliation. Separate refund settlement is required." });
             }
             else

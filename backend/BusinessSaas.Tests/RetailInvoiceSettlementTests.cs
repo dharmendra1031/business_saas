@@ -6,6 +6,42 @@ namespace BusinessSaas.Tests;
 public sealed class RetailInvoiceSettlementTests
 {
     [Theory]
+    [InlineData(400, 600, 600, true)]
+    [InlineData(600, 600, 600, true)]
+    [InlineData(601, 600, 600, false)]
+    [InlineData(400, 500, 600, false)]
+    [InlineData(0, 600, 600, false)]
+    [InlineData(-1, 600, 600, false)]
+    public void Collection_requires_positive_amount_and_current_outstanding(int amount, int expected, int outstanding, bool allowed)
+    {
+        var settlement = RetailInvoiceSettlement.Calculate(1000m, 1000m - outstanding);
+        Assert.Equal(allowed, settlement.CanCollect(amount, expected));
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(600, true)]
+    [InlineData(601, false)]
+    [InlineData(-1, false)]
+    public void Unpaid_return_cannot_consume_paid_balance(int amount, bool allowed)
+    {
+        var settlement = RetailInvoiceSettlement.FromLegacy(1000m, true, 300m, 100m);
+        Assert.Equal(allowed, settlement.CanAdjustUnpaid(amount));
+    }
+
+    [Theory]
+    [InlineData(1000, -1)]
+    [InlineData(1000, 1001)]
+    [InlineData(-1, 0)]
+    public void Inconsistent_balance_rejects_posting(int net, int settled)
+    {
+        var settlement = RetailInvoiceSettlement.Calculate(net, settled);
+        Assert.False(settlement.HasValidBalance);
+        Assert.False(settlement.CanCollect(1m, settlement.Outstanding));
+        Assert.False(settlement.CanAdjustUnpaid(0m));
+    }
+
+    [Theory]
     [InlineData(1000, false, 0, 0, 1000, 1000, 0, "Paid")]
     [InlineData(1000, true, 0, 0, 1000, 0, 1000, "Unpaid")]
     [InlineData(1000, true, 400, 0, 1000, 400, 600, "Partial")]
