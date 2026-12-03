@@ -1,4 +1,8 @@
 {
+  "payment.preferences": "Payment preferences",
+  "payment.upi": "UPI payment",
+  "payment.partial": "Partial payment",
+  "payment.pendingRelease": "Preference only — checkout is not available until release.",
   "refund.settings": "Returns & refunds",
   "refund.enable": "Enable sales returns",
   "refund.cash": "Allow cash refunds",

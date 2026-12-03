@@ -1,4 +1,8 @@
 {
+  "payment.preferences": "भुगतान प्राथमिकताएँ",
+  "payment.upi": "UPI भुगतान",
+  "payment.partial": "आंशिक भुगतान",
+  "payment.pendingRelease": "केवल प्राथमिकता — रिलीज होने तक चेकआउट उपलब्ध नहीं है।",
   "refund.settings": "रिटर्न और रिफंड",
   "refund.enable": "सेल्स रिटर्न चालू करें",
   "refund.cash": "कैश रिफंड की अनुमति दें",

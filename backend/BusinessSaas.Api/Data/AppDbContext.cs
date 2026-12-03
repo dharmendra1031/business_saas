@@ -90,6 +90,9 @@ public sealed class Business
     public bool CreditSalesEnabled { get; set; }
     public bool ReturnsEnabled { get; set; } = true;
     public bool CashRefundEnabled { get; set; } = true;
+    // Saved preferences only until the complete payment workflow is released.
+    public bool UpiPaymentsEnabled { get; set; }
+    public bool PartialPaymentsEnabled { get; set; }
     public int BillingSettingsRevision { get; set; }
     // Default for future product creation; never changes existing products implicitly.
     public string DefaultInventoryMode { get; set; } = "StockManaged";

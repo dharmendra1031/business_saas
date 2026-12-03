@@ -1,4 +1,8 @@
 {
+  "payment.preferences": "تفضيلات الدفع",
+  "payment.upi": "الدفع عبر UPI",
+  "payment.partial": "الدفع الجزئي",
+  "payment.pendingRelease": "تفضيل فقط — الدفع غير متاح حتى إصدار الميزة.",
   "refund.settings": "المرتجعات والمبالغ المستردة",
   "refund.enable": "تفعيل مرتجعات المبيعات",
   "refund.cash": "السماح برد المبلغ نقدًا",

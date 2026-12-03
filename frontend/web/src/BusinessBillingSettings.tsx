@@ -23,6 +23,10 @@ interface BillingSettings extends PricingSettings {
   creditSalesEnabled: boolean
   returnsEnabled?: boolean
   cashRefundEnabled?: boolean
+  upiPaymentsEnabled?: boolean
+  partialPaymentsEnabled?: boolean
+  upiAvailable?: boolean
+  partialPaymentsAvailable?: boolean
   creditAvailable: boolean
   revision: number
   salesPaused: boolean
@@ -41,6 +45,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [creditEnabled, setCreditEnabled] = useState(false)
   const [returnsEnabled, setReturnsEnabled] = useState(true)
   const [cashRefundEnabled, setCashRefundEnabled] = useState(true)
+  const [upiEnabled, setUpiEnabled] = useState(false)
+  const [partialEnabled, setPartialEnabled] = useState(false)
   const [pricing, setPricing] = useState<PricingSettings | null>(null)
   const [inventoryMode, setInventoryMode] = useState<'StockManaged' | 'Untracked'>('StockManaged')
   const [reason, setReason] = useState('')
@@ -52,6 +58,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
     (settings.cashRegisterEnabled !== undefined && registerEnabled !== settings.cashRegisterEnabled) ||
     creditEnabled !== settings.creditSalesEnabled ||
     returnsEnabled !== (settings.returnsEnabled ?? true) ||
+    upiEnabled !== (settings.upiPaymentsEnabled ?? false) ||
+    partialEnabled !== (settings.partialPaymentsEnabled ?? false) ||
     cashRefundEnabled !== (settings.cashRefundEnabled ?? true) || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
     pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit ||
     (!!settings.inventoryModesAvailable && inventoryMode !== (settings.defaultInventoryMode ?? 'StockManaged')))
@@ -71,6 +79,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
         setCreditEnabled(result.creditSalesEnabled)
         setReturnsEnabled(result.returnsEnabled ?? true)
         setCashRefundEnabled(result.cashRefundEnabled ?? true)
+        setUpiEnabled(result.upiPaymentsEnabled ?? false)
+        setPartialEnabled(result.partialPaymentsEnabled ?? false)
         setInventoryMode(result.defaultInventoryMode ?? 'StockManaged')
       })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load settings.') })
@@ -94,6 +104,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
             ...(settings.cashRegisterEnabled !== undefined ? { cashRegisterEnabled: registerEnabled } : {}),
             creditSalesEnabled: creditEnabled,
             returnsEnabled, cashRefundEnabled,
+            ...(settings.upiPaymentsEnabled !== undefined ? { upiPaymentsEnabled: upiEnabled } : {}),
+            ...(settings.partialPaymentsEnabled !== undefined ? { partialPaymentsEnabled: partialEnabled } : {}),
             allowProductPriceEditing: pricing?.allowProductPriceEditing,
             preventSellingBelowCost: pricing?.preventSellingBelowCost,
             enableDiscount: pricing?.enableDiscount,
@@ -111,6 +123,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       setCreditEnabled(result.settings.creditSalesEnabled)
       setReturnsEnabled(result.settings.returnsEnabled ?? true)
       setCashRefundEnabled(result.settings.cashRefundEnabled ?? true)
+      setUpiEnabled(result.settings.upiPaymentsEnabled ?? false)
+      setPartialEnabled(result.settings.partialPaymentsEnabled ?? false)
       setInventoryMode(result.settings.defaultInventoryMode ?? 'StockManaged')
       setReason('')
       onSaved()
@@ -183,6 +197,21 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       {!cashEnabled && creditEnabled && settings.creditAvailable && <p className="alert alert-warning" role="status">
         Cash checkout is off. Only the Owner can post credit sales.
       </p>}
+      {settings.upiPaymentsEnabled !== undefined && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>
+        <legend className="fs-6 fw-semibold">{t('payment.preferences')}</legend>
+        <div className="form-check form-switch mb-2">
+          <input id="billing-upi-toggle" className="form-check-input" type="checkbox" checked={upiEnabled}
+            onChange={event => setUpiEnabled(event.target.checked)} />
+          <label htmlFor="billing-upi-toggle" className="form-check-label">{t('payment.upi')}</label>
+          {!settings.upiAvailable && <span className="d-block small text-body-secondary">{t('payment.pendingRelease')}</span>}
+        </div>
+        <div className="form-check form-switch mb-2">
+          <input id="billing-partial-toggle" className="form-check-input" type="checkbox" checked={partialEnabled}
+            onChange={event => setPartialEnabled(event.target.checked)} />
+          <label htmlFor="billing-partial-toggle" className="form-check-label">{t('payment.partial')}</label>
+          {!settings.partialPaymentsAvailable && <span className="d-block small text-body-secondary">{t('payment.pendingRelease')}</span>}
+        </div>
+      </fieldset>}
       {settings.returnsEnabled !== undefined && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>
         <legend className="fs-6 fw-semibold">{t('refund.settings')}</legend>
         <div className="form-check form-switch mb-2">
