@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { api, post, operationKey, UncertainWriteError } from './api'
+import { api, post, operationKey, ApiResponseError, UncertainWriteError } from './api'
 import { ActionButton } from './ActionFeedback'
 import { baseQuantity } from './stockQuantity'
 
-interface Line { id: number; name: string; quantity: number; returned: number; remaining: number; unitCode: string; factor: number }
+interface Line { id: number; name: string; quantity: number; returned: number; remaining: number; unitCode: string; factor: number; unitCost?: number; baseUnitCode?: string }
 interface ReturnRow { id: number; receivingLineId: number; quantity: number; reason: string; postedAtUtc: string }
 interface ReturnData { lines: Line[]; history: ReturnRow[] }
 interface Request { receivingLineId: number; quantity: number; expectedReturned: number; reason: string; requestKey: string }
@@ -24,8 +24,8 @@ function readPending(key: string): { request: Request | null; error: string } {
   }
 }
 
-export default function PurchaseReturn({ path, receiptId, userId, canOperate, onClose }: {
-  path: string; receiptId: number; userId: number; canOperate: boolean; onClose: () => void
+export default function PurchaseReturn({ path, receiptId, userId, canOperate, currencyCode, onClose }: {
+  path: string; receiptId: number; userId: number; canOperate: boolean; currencyCode: string; onClose: () => void
 }) {
   const storageKey = 'purchase-return:' + userId + ':' + path
   const [recovery] = useState(() => readPending(storageKey))
@@ -55,6 +55,9 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
   }, [path, reload])
   const line = data?.lines.find(item => item.id === lineId)
   const amount = Number(quantity)
+  const converted = line ? baseQuantity(amount, line.factor) : null
+  const money = (value: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: currencyCode }).format(value)
+  const originalValue = line?.unitCost != null && converted !== null ? Number((BigInt(Math.round(amount * 1000)) * BigInt(Math.round(line.unitCost * 100)) + 500n) / 1000n) / 100 : null
   const valid = !recovery.error && !!line && amount > 0 && amount <= line.remaining &&
     baseQuantity(amount, line.factor) !== null && reason.trim().length >= 3
   function close() {
@@ -66,6 +69,7 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
     event.preventDefault()
     if (!canOperate || recovery.error || lock.current || (!pending && (!valid || !line))) return
     if (!pending && !window.confirm('Confirm goods were returned to the supplier. This reduces available stock, not the supplier balance.')) return
+    const retry = pending !== null
     const request = pending ?? { receivingLineId: line!.id, quantity: amount,
       expectedReturned: line!.returned, reason: reason.trim(), requestKey: operationKey() }
     lock.current = true; setBusy(true); setError(''); setNotice('')
@@ -83,7 +87,12 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
       setReload(value => value + 1)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Return failed.')
-      // Preserve the exact operation key even after a conflict: the first write may have succeeded.
+      // Only a definite first-attempt rejection can discard the request.
+      // After a lost response, keep the original key until posting is reconciled.
+      if (!retry && cause instanceof ApiResponseError && [400, 403, 404, 409].includes(cause.status)) {
+        try { sessionStorage.removeItem(storageKey); setPending(null) }
+        catch { setError('Unable to clear rejected return recovery. Check the receiving history.') }
+      }
     } finally { lock.current = false; setBusy(false) }
   }
   return <dialog ref={dialog} className="entry-dialog" aria-label="Purchase returns" onCancel={event => { event.preventDefault(); close() }}>
@@ -100,9 +109,9 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
     {!data && error && <button type="button" className="btn btn-outline-secondary" onClick={() => setReload(value => value + 1)}>Retry</button>}
     {data && <>
       <div className="table-responsive"><table className="table table-sm">
-        <thead><tr><th>Item</th><th>Received</th><th>Returned</th><th>Remaining</th></tr></thead>
+        <thead><tr><th>Item</th><th>Received</th><th>Returned</th><th>Remaining</th><th>Original rate</th></tr></thead>
         <tbody>{data.lines.map(item => <tr key={item.id}><td>{item.name} · {item.unitCode}</td>
-          <td>{item.quantity}</td><td>{item.returned}</td><td>{item.remaining}</td></tr>)}</tbody>
+          <td>{item.quantity}</td><td>{item.returned}</td><td>{item.remaining}</td><td>{item.unitCost == null ? "—" : money(item.unitCost)}</td></tr>)}</tbody>
       </table></div>
       {canOperate && <form onSubmit={event => void submit(event)}>
         <fieldset disabled={busy || pending !== null}>
@@ -115,6 +124,11 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
           <label className="form-label" htmlFor="purchase-return-quantity">Return quantity</label>
           <input id="purchase-return-quantity" required className="form-control mb-2" type="number"
             min="0.001" max={line?.remaining ?? 0} step="0.001" value={quantity} onChange={event => setQuantity(event.target.value)} />
+          {line && converted !== null && amount <= line.remaining && <div className="small mb-2">
+            <div>Stock deduction: {converted} {line.baseUnitCode ?? 'base units'}</div>
+            {originalValue !== null && <div>Original purchase value: {money(originalValue)} (supplier credit note to be verified separately)</div>}
+            <div>Inventory value is reduced at current weighted average cost.</div>
+          </div>}
           <label className="form-label" htmlFor="purchase-return-reason">Reason</label>
           <input id="purchase-return-reason" required minLength={3} maxLength={200} className="form-control mb-2"
             value={reason} onChange={event => setReason(event.target.value)} />
@@ -125,7 +139,7 @@ export default function PurchaseReturn({ path, receiptId, userId, canOperate, on
       {data.history.length === 0 ? <p>No returns posted.</p> : <div className="table-responsive"><table className="table table-sm">
         <thead><tr><th>Return</th><th>Item / Qty</th><th>Reason</th></tr></thead>
         <tbody>{data.history.map(item => <tr key={item.id}><td>#{item.id}</td>
-          <td>{data.lines.find(line => line.id === item.receivingLineId)?.name} · {item.quantity}</td><td>{item.reason}</td></tr>)}</tbody>
+          <td>{data.lines.find(line => line.id === item.receivingLineId)?.name} · {item.quantity} {data.lines.find(line => line.id === item.receivingLineId)?.unitCode}</td><td>{item.reason}</td></tr>)}</tbody>
       </table></div>}
     </>}
   </dialog>

@@ -1012,7 +1012,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
           receiptId={accountReceiptId} userId={userId} onClose={() => setAccountReceiptId(null)} />}
         {detail && returnReceiptId !== null && <PurchaseReturn key={detail.id + ':' + returnReceiptId}
           path={basePath + '/' + detail.id + '/receivings/' + returnReceiptId + '/returns'}
-          receiptId={returnReceiptId} userId={userId} canOperate={canOperate} onClose={() => setReturnReceiptId(null)} />}
+          receiptId={returnReceiptId} userId={userId} canOperate={canOperate} currencyCode={currencyCode} onClose={() => setReturnReceiptId(null)} />}
         {detail && receivingOpen && <form aria-label="Goods receiving" aria-busy={busy} onSubmit={event => void saveReceiving(event)}>
                 <button className="btn btn-outline-secondary" type="button" disabled={busy} onClick={() => setReceiving(
                   Object.fromEntries(detail.lines.filter(x => x.remainingQuantity > 0).map(x => [x.id, String(x.remainingQuantity)]))

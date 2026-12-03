@@ -2775,6 +2775,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaPayment)).StatusCode);
         var kiranaReturnPath = kiranaReceipts[2] + "/returns";
         var kiranaReturnLine = (await owner.GetFromJsonAsync<JsonElement>(kiranaReturnPath)).GetProperty("lines")[0];
+        Assert.Equal(46m, kiranaReturnLine.GetProperty("unitCost").GetDecimal());
+        Assert.Equal("KNPKG", kiranaReturnLine.GetProperty("baseUnitCode").GetString());
         var kiranaReturn = new { receivingLineId = kiranaReturnLine.GetProperty("id").GetInt64(),
             quantity = 10m, expectedReturned = 0m, requestKey = "kanpur-sugar-return-3", reason = "Supplier return" };
         using var kiranaReturnResponse = await Post(owner, kiranaReturnPath, kiranaReturn);
@@ -2782,6 +2784,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var kiranaReturnId = (await kiranaReturnResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaReturnPath, kiranaReturn)).StatusCode);
         await VerifySugar(170m, 7395m, 5);
+        var kiranaBeforeCredit = await owner.GetFromJsonAsync<JsonElement>(kiranaSupplierPath);
+        Assert.Equal(1300m, kiranaBeforeCredit.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(460m, Assert.Single(kiranaBeforeCredit.GetProperty("returns").EnumerateArray()).GetProperty("expectedCredit").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cost = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                x.ProductId == kiranaSugarId && x.SourceType == "PurchaseReturn" && x.SourceId == kiranaReturnId)
+                .Select(x => x.MovementValue).SingleAsync();
+            Assert.Equal(-435m, cost);
+        }
         var kiranaCredit = new { kind = "CreditNote", amount = 460m, reference = "KNP-SUGAR-CN-3",
             requestKey = "kanpur-sugar-credit-note-3", purchaseReturnId = kiranaReturnId,
             expectedOutstanding = 1300m, confirmed = true };

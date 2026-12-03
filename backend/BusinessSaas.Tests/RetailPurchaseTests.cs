@@ -854,6 +854,51 @@ public sealed class RetailPurchaseTests
             Assert.Equal(980m, directMovements.Sum(x => x.MovementValue));
         }
 
+        // Returning a carton uses the captured receiving factor and rate,
+        // even after the product conversion is changed.
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, $"/api/businesses/{businessId}/products/" + directProduct, new {
+            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 160m,
+            taxClassification = "", isActive = true, conversions = new[] { new { unitId = directBox, factor = 8m } }
+        })).StatusCode);
+        var directReceiptPath = orders + "/" + directId + "/receivings/" + directReceipt.GetProperty("id").GetInt64();
+        var directReturnPath = directReceiptPath + "/returns";
+        var directReturnLines = (await owner.GetFromJsonAsync<JsonElement>(directReturnPath)).GetProperty("lines").EnumerateArray().ToArray();
+        var boxReturnLine = directReturnLines.Single(x => x.GetProperty("unitCode").GetString() == "DBOX");
+        Assert.Equal(10m, boxReturnLine.GetProperty("factor").GetDecimal());
+        Assert.Equal(800m, boxReturnLine.GetProperty("unitCost").GetDecimal());
+        Assert.Equal("PCS", boxReturnLine.GetProperty("baseUnitCode").GetString());
+        var directReturnRequest = new { receivingLineId = boxReturnLine.GetProperty("id").GetInt64(),
+            quantity = 1m, expectedReturned = 0m, requestKey = "direct-box-return-test-001", reason = "Return original carton" };
+        using var directBoxReturn = await Send(owner, directReturnPath, directReturnRequest);
+        Assert.Equal(HttpStatusCode.OK, directBoxReturn.StatusCode);
+        var directBoxReturnId = (await directBoxReturn.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReturnPath, directReturnRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, directReturnPath, directReturnRequest with {
+            requestKey = "direct-box-return-excess-001", expectedReturned = 1m
+        })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == directProduct);
+            Assert.Equal(2m, balance.Quantity);
+            Assert.Equal(163.33m, balance.InventoryValue);
+            var movement = await db.RetailStockMovements.SingleAsync(x => x.BusinessId == businessId &&
+                x.SourceType == "PurchaseReturn" && x.SourceId == directBoxReturnId);
+            Assert.Equal(-10m, movement.QuantityChange);
+            Assert.Equal(-816.67m, movement.MovementValue);
+        }
+        var afterBoxReturn = await owner.GetFromJsonAsync<JsonElement>(directReceiptPath + "/supplier-account");
+        Assert.Equal(680m, afterBoxReturn.GetProperty("outstanding").GetDecimal());
+        var boxCredit = Assert.Single(afterBoxReturn.GetProperty("returns").EnumerateArray());
+        Assert.Equal(800m, boxCredit.GetProperty("expectedCredit").GetDecimal());
+        var boxCreditRequest = new { kind = "CreditNote", amount = 800m, reference = "DIRECT-CN-001",
+            requestKey = "direct-box-credit-test-001", purchaseReturnId = directBoxReturnId, expectedOutstanding = 680m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReceiptPath + "/supplier-account", boxCreditRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReceiptPath + "/supplier-account", boxCreditRequest)).StatusCode);
+        Assert.Equal(-120m, (await owner.GetFromJsonAsync<JsonElement>(directReceiptPath + "/supplier-account"))
+            .GetProperty("outstanding").GetDecimal());
+
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

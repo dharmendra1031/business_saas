@@ -28,6 +28,8 @@ internal static class RetailPurchaseReturns
             Name = product.Name,
             Quantity = line.Quantity,
             Factor = ordered.ConversionFactor ?? 1m,
+            UnitCost = ordered.UnitCost,
+            BaseUnitCode = unit.Code,
             UnitCode = ordered.SelectedUnitCode ?? unit.Code
         };
 
@@ -54,7 +56,7 @@ internal static class RetailPurchaseReturns
         {
             lines = lines.Select(x => new
             {
-                x.Id, x.Name, x.Quantity, x.UnitCode, x.Factor,
+                x.Id, x.Name, x.Quantity, x.UnitCode, x.Factor, x.UnitCost, x.BaseUnitCode,
                 returned = totals.GetValueOrDefault(x.Id),
                 remaining = x.Quantity - totals.GetValueOrDefault(x.Id)
             }),
@@ -127,6 +129,8 @@ internal static class RetailPurchaseReturns
         public string Name { get; init; } = "";
         public decimal Quantity { get; init; }
         public decimal Factor { get; init; }
+        public decimal UnitCost { get; init; }
+        public string BaseUnitCode { get; init; } = "";
         public string UnitCode { get; init; } = "";
     }
 }
