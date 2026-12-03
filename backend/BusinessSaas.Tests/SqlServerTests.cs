@@ -3004,6 +3004,45 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(195m, wheatPricedSale.GetProperty("total").GetDecimal() + costs.Sum(x => x.MovementValue));
         }
 
+        // Exchange estimates use the combined replacement stock, including only sellable returns.
+        var wheatReturnPath = packSalePath + "/business-receipts/" + wheatPricedSale.GetProperty("id").GetInt64();
+        var wheatQtlLine = wheatPricedLines.Single(x => x.GetProperty("unitCode").GetString() == "PWQTL");
+        var wheatKgLine = wheatPricedLines.Single(x => x.GetProperty("unitCode").GetString() == "PWKG");
+        var wheatReturnLines = new[]
+        {
+            new { lineId = wheatQtlLine.GetProperty("id").GetInt64(), quantity = 1m, restock = true },
+            new { lineId = wheatKgLine.GetProperty("id").GetInt64(), quantity = 2m, restock = true }
+        };
+        var wheatExchange = new { locationId, pricingRevision, returns = wheatReturnLines,
+            replacements = wheatPricingLines, discountAmount = 0m };
+        using var wheatExchangeQuote = await Post(owner, wheatReturnPath + "/exchange-estimate", wheatExchange);
+        Assert.Equal(HttpStatusCode.OK, wheatExchangeQuote.StatusCode);
+        var wheatExchangeData = await wheatExchangeQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2950m, wheatExchangeData.GetProperty("replacementTotal").GetDecimal());
+        Assert.Equal(2736m, wheatExchangeData.GetProperty("returnTotal").GetDecimal());
+        using var wheatExchangeOversell = await Post(owner, wheatReturnPath + "/exchange-estimate", wheatExchange with {
+            replacements = new[] { wheatPricingLines[0] with { quantity = 9m }, wheatPricingLines[1] with { quantity = 100m } }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatExchangeOversell.StatusCode);
+        await VerifyWheatPricingStock(895m, 22375m, 3);
+
+        // Changing today's alternate conversion must never reinterpret the original invoice.
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, prefix + "/products/" + wheatPricingId, new {
+            name = "Wheat pricing reconciliation", sku = "SQL-WHEAT-PRICING", categoryId, unitId = wheatKgId,
+            salePrice = 32m, taxClassification = "", isActive = true,
+            conversions = new[] { new { unitId = wheatQtlId, factor = 90m, salePrice = 2700m } }
+        })).StatusCode);
+        var wheatReturnRequest = new { locationId, requestKey = "sql-wheat-mixed-unit-return",
+            reason = "Return original invoice units", expectedRefund = 2736m, cashRefundConfirmed = true,
+            lines = wheatReturnLines };
+        using var wheatReturn = await Post(owner, wheatReturnPath + "/returns", wheatReturnRequest);
+        Assert.Equal(HttpStatusCode.OK, wheatReturn.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, wheatReturnPath + "/returns", wheatReturnRequest)).StatusCode);
+        await VerifyWheatPricingStock(997m, 24925m, 5);
+        var wheatAfterReturn = (await owner.GetFromJsonAsync<JsonElement>(wheatReturnPath)).GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(0m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWQTL").GetProperty("remainingQuantity").GetDecimal());
+        Assert.Equal(3m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWKG").GetProperty("remainingQuantity").GetDecimal());
+
         var lowMarginProduct = await Created(prefix + "/products", new {
             name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId, salePrice = 500m, taxClassification = ""
         });

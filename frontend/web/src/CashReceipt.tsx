@@ -110,7 +110,7 @@ function ReturnHistory({ receipt, options, timeZone }: {
             <td><button type="button" className="btn btn-link p-0" aria-expanded={expanded === item.id}
               onClick={() => setExpanded(expanded === item.id ? null : item.id)}>Return #{item.id}</button>
               {expanded === item.id && <div className="small mt-1">{item.lines.map(line => <div key={line.saleLineId}>
-                {receipt.lines.find(x => x.id === line.saleLineId)?.productName ?? 'Line #' + line.saleLineId}: {line.quantity} · {money(line.amount)} · {line.restock ? 'Restocked' : 'Not restocked'}
+                {receipt.lines.find(x => x.id === line.saleLineId)?.productName ?? 'Line #' + line.saleLineId}: {line.quantity} {receipt.lines.find(x => x.id === line.saleLineId)?.unitCode ?? ''} · {money(line.amount)} · {line.restock ? 'Restocked' : 'Not restocked'}
               </div>)}</div>}</td>
             <td>{new Date(item.postedAtUtc).toLocaleString(undefined, { timeZone })}</td>
             <td>{item.reason}{item.replacementSaleId != null && <small className="d-block">
@@ -268,7 +268,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       {registerPanel}
       {selected.map(line => !canRestock(line) ? <p key={line.id} className="small mb-2">
         {line.productName} — {t('inventory.refundOnly')}
-      </p> : <label key={line.id} className="d-block mb-2">Stock disposition — {line.productName}
+      </p> : <label key={line.id} className="d-block mb-2">Stock disposition — {line.productName}{receipt.lines.filter(x => x.productName === line.productName).length > 1 ? ` (${line.unitCode ?? 'unit'})` : ''}
         <select className="form-select form-select-sm" disabled={busy} value={dispositions[line.id] ?? ''}
           onChange={event => { setDispositions({ ...dispositions, [line.id]: event.target.value }); setConfirmed(false) }}>
           <option value="">Choose condition</option><option value="restock">Sellable — restore stock</option>
@@ -342,7 +342,7 @@ function readExchange(options: ReturnOptions): { pending: PendingExchange | null
         (x.unitId != null && (!Number.isSafeInteger(x.unitId) || x.unitId <= 0 ||
           !Number.isFinite(x.expectedFactor) || x.expectedFactor! <= 0)) ||
         (x.unitId == null && x.expectedFactor != null)) ||
-      new Set(r.replacements.map(x => x.productId)).size !== r.replacements.length)
+      new Set(r.replacements.map(x => `${x.productId}:${x.unitId ?? 0}`)).size !== r.replacements.length)
       throw new Error('Invalid pending exchange')
     return { pending: saved, error: '' }
   } catch {
@@ -514,29 +514,39 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
       <h4 className="h6">Replacement items</h4>
       {replacements.length > 0 && <div className="table-responsive"><table className="table table-sm align-middle">
         <thead><tr><th scope="col">Product</th><th scope="col">Unit</th><th scope="col">Qty</th><th scope="col">Rate</th><th scope="col">Action</th></tr></thead>
-        <tbody>{replacements.map(line => <tr key={line.product.id}>
+        <tbody>{replacements.map(line => <tr key={`${line.product.id}:${line.unitId}`}>
           <td>{line.product.name}<small className="d-block">{line.product.sku}</small>
             {line.product.inventoryMode === 'Untracked' && <small className="d-block">{t('inventory.withoutStock')}</small>}</td>
           <td><select className="form-select form-select-sm" aria-label={'Replacement unit for ' + line.product.name} disabled={busy}
-            value={line.unitId} onChange={e => { const id = Number(e.target.value); setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, unitId: id, quantity: '1', editedPrice: undefined } : x)); invalidate() }}>
+            value={line.unitId} onChange={e => {
+              const id = Number(e.target.value)
+              if (id === line.unitId) return
+              if (replacements.some(x => x.product.id === line.product.id && x.unitId === id)) {
+                setError('This unit is already selected. Adjust that line instead.')
+                return
+              }
+              setReplacements(items => items.map(x => x.product.id === line.product.id && x.unitId === line.unitId
+                ? { ...x, unitId: id, quantity: '1', editedPrice: undefined } : x))
+              invalidate()
+            }}>
             <option value={0}>{line.product.unitCode ?? 'Base unit'}</option>
             {line.product.conversions?.map(x => <option key={x.unitId} value={x.unitId}>{x.unitCode}</option>)}
           </select></td>
           <td><input className="form-control form-control-sm" type="number" min="0.001" max="1000000" step="0.001"
             aria-label={'Replacement quantity for ' + line.product.name} disabled={busy} value={line.quantity}
-            onChange={e => { const quantity = e.target.value; setReplacements(items => items.map(x => x.product.id === line.product.id ? { ...x, quantity } : x)); invalidate() }} /></td>
+            onChange={e => { const quantity = e.target.value; setReplacements(items => items.map(x => x.product.id === line.product.id && x.unitId === line.unitId ? { ...x, quantity } : x)); invalidate() }} /></td>
           <td className="text-nowrap">{money(unit(line)?.salePrice ?? line.product.salePrice)}
             {pricing?.allowProductPriceEditing && <input className="form-control form-control-sm" type="number"
               min="0" step="0.01" aria-label={`${t('pricing.sellingPrice')} · ${line.product.name}`} disabled={busy}
               value={line.editedPrice ?? ''} placeholder={String(unit(line)?.salePrice ?? line.product.salePrice)}
               onChange={event => {
                 const editedPrice = event.target.value
-                setReplacements(items => items.map(item => item.product.id === line.product.id ? { ...item, editedPrice } : item))
+                setReplacements(items => items.map(item => item.product.id === line.product.id && item.unitId === line.unitId ? { ...item, editedPrice } : item))
                 invalidate()
               }} />}
           </td>
           <td><button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy}
-            onClick={() => { setReplacements(items => items.filter(x => x.product.id !== line.product.id)); invalidate() }}>Remove</button></td>
+            onClick={() => { setReplacements(items => items.filter(x => x.product.id !== line.product.id || x.unitId !== line.unitId)); invalidate() }}>Remove</button></td>
         </tr>)}</tbody></table></div>}
       {pricing?.enableDiscount && <label className="form-label">
         {t('pricing.discount')}
@@ -578,7 +588,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
     {lookup && <LookupDialog title="Replacement products" searchId="exchange-product-search" search={search}
       placeholder="Search product, SKU or barcode" columns={['SKU', 'Product', 'Available stock', 'Rate']}
       rows={products.map(product => ({ id: product.id, cells: [product.sku, product.name, product.inventoryMode === 'Untracked' ? t('inventory.withoutStock') : String(product.available), money(product.salePrice)],
-        disabled: replacements.some(line => line.product.id === product.id) }))}
+        disabled: replacements.some(line => line.product.id === product.id && line.unitId === 0) }))}
       status={status} context={receipt.locationName ?? undefined} onSearch={value => { setProducts([]); setSearch(value) }}
       onSelect={id => { const product = products.find(x => x.id === id); if (product) { setReplacements(items => [...items, { product, quantity: '1', unitId: 0 }]); invalidate() } setLookup(false) }}
       onClose={() => setLookup(false)} />}

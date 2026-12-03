@@ -349,17 +349,25 @@ public sealed class RetailReceiptReportTests
         var business = new Business { Id = 42, Name = "Demo Retail Store",
             ReceiptShowUnit = true, ReceiptShowUnitPrice = true, ReceiptShowSku = true };
         var sale = new RetailCashSale { Id = 78, BusinessId = 42, CurrencyCode = "INR",
-            Total = 440m, Tendered = 500m, PostedAtUtc = new DateTime(2026, 11, 25, 4, 0, 0, DateTimeKind.Utc),
+            Total = 470m, Tendered = 500m, PostedAtUtc = new DateTime(2026, 11, 25, 4, 0, 0, DateTimeKind.Utc),
             Lines = [new RetailCashSaleLine { Id = 1, ProductName = "Packed Water", ProductSku = "WATER-01",
                 SelectedUnitId = 41, UnitCode = "BOX", BaseUnitCode = "PCS", ConversionFactor = 24m,
-                Quantity = 2m, UnitPrice = 220m, LineTotal = 440m }] };
+                Quantity = 2m, UnitPrice = 220m, LineTotal = 440m },
+                new RetailCashSaleLine { Id = 2, ProductName = "Packed Water", ProductSku = "WATER-01",
+                    UnitCode = "PCS", Quantity = 3m, UnitPrice = 10m, LineTotal = 30m }] };
         var data = RetailReceiptReportData.FromCashSale(sale, business, TimeZoneInfo.Utc);
-        var line = Assert.Single(data.Lines);
+        Assert.Equal(2, data.Lines.Count);
+        var line = data.Lines.Single(x => x.UnitCode == "BOX");
         Assert.Equal("BOX", line.UnitCode);
         Assert.Equal(2m, line.Quantity);
         Assert.Equal(220m, line.UnitPrice);
         Assert.Equal(440m, line.LineTotal);
-        Assert.Equal(60m, data.Header.ChangeAmount);
+        var baseLine = data.Lines.Single(x => x.UnitCode == "PCS");
+        Assert.Equal(3m, baseLine.Quantity);
+        Assert.Equal(10m, baseLine.UnitPrice);
+        Assert.Equal(30m, baseLine.LineTotal);
+        Assert.Equal(470m, data.Lines.Sum(x => x.LineTotal));
+        Assert.Equal(30m, data.Header.ChangeAmount);
         var pdf = RetailReceiptRenderer.Render(data, paper);
         Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
         Assert.True(pdf.Length > 1000);
