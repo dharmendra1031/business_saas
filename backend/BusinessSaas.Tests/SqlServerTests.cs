@@ -3655,6 +3655,55 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, settingsPath, disable)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, settingsPath, disable)).StatusCode);
         var cashierShift = (await cashierOpen.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        // Seed balanced, immutable SQL history on the second shift to exercise read-side scale,
+        // without conflating pagination coverage with the separately tested posting API.
+        var cashierHistoryPath = path + "/" + cashierShift + "/movements?locationId=" + locationId;
+        var cashierSummaryPath = path + "/" + cashierShift + "/summary?locationId=" + locationId;
+        var seededCount = 0;
+        long[] expectedMovementIds = [];
+        foreach (var targetCount in new[] { 20, 100, 1000 })
+        {
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var postedAt = DateTime.UtcNow;
+                db.RetailCashRegisterMovements.AddRange(Enumerable.Range(seededCount, targetCount - seededCount)
+                    .Select(i => new RetailCashRegisterMovement
+                    {
+                        RegisterSessionId = cashierShift,
+                        ActorUserId = opened.GetProperty("actorUserId").GetInt64(),
+                        RequestKey = "sql-register-history-fixture-" + i,
+                        IsCashIn = i % 2 == 0,
+                        Amount = 1m,
+                        Reason = "Balanced history fixture",
+                        PostedAtUtc = postedAt
+                    }));
+                await db.SaveChangesAsync();
+                expectedMovementIds = await db.RetailCashRegisterMovements.AsNoTracking()
+                    .Where(x => x.RegisterSessionId == cashierShift).OrderByDescending(x => x.Id)
+                    .Select(x => x.Id).ToArrayAsync();
+            }
+            seededCount = targetCount;
+            Assert.Equal(targetCount, expectedMovementIds.Length);
+            var lastPage = targetCount / 20;
+            foreach (var pageNumber in new[] { 1, Math.Max(1, lastPage / 2), lastPage, lastPage + 1 }.Distinct())
+            {
+                var pageData = await owner.GetFromJsonAsync<JsonElement>(cashierHistoryPath + "&page=" + pageNumber);
+                Assert.Equal(cashierShift, pageData.GetProperty("sessionId").GetInt64());
+                Assert.Equal(pageNumber, pageData.GetProperty("page").GetInt32());
+                Assert.Equal(pageNumber < lastPage, pageData.GetProperty("hasMore").GetBoolean());
+                Assert.Equal(expectedMovementIds.Skip((pageNumber - 1) * 20).Take(20).ToArray(),
+                    pageData.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("id").GetInt64()).ToArray());
+            }
+            var cashierTotals = await owner.GetFromJsonAsync<JsonElement>(cashierSummaryPath);
+            Assert.Equal(targetCount / 2m, cashierTotals.GetProperty("cashIn").GetDecimal());
+            Assert.Equal(targetCount / 2m, cashierTotals.GetProperty("cashOut").GetDecimal());
+            Assert.Equal(0m, cashierTotals.GetProperty("expectedCash").GetDecimal());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(cashierHistoryPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(cashierHistoryPath)).StatusCode);
+        Assert.Equal(movementHistory.GetProperty("items").GetRawText(),
+            (await owner.GetFromJsonAsync<JsonElement>(historyPath)).GetProperty("items").GetRawText());
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + cashierShift + "/close",
             closing with { expectedCash = 0m, actualCash = 0m, reason = "", requestKey = "sql-register-close-cashier-zero" })).StatusCode);
         var disabled = await Put(owner, settingsPath, disable);
@@ -3669,6 +3718,12 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.True((await stranger.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherBusiness}/billing-settings")).GetProperty("cashRegisterEnabled").GetBoolean());
         var disabledHistory = await owner.GetFromJsonAsync<JsonElement>(historyPath);
         Assert.Equal(movementHistory.GetProperty("items").GetRawText(), disabledHistory.GetProperty("items").GetRawText());
+        var disabledCashierHistory = await owner.GetFromJsonAsync<JsonElement>(cashierHistoryPath + "&page=50");
+        Assert.False(disabledCashierHistory.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(expectedMovementIds.Skip(980).ToArray(), disabledCashierHistory.GetProperty("items")
+            .EnumerateArray().Select(x => x.GetProperty("id").GetInt64()).ToArray());
+        Assert.Equal(0m, (await owner.GetFromJsonAsync<JsonElement>(cashierSummaryPath))
+            .GetProperty("expectedCash").GetDecimal());
 
         // Real cash checkout with no register must still post exactly once and deduct stock.
         long categoryId, unitId;
