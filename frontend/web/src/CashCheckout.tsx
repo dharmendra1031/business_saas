@@ -936,7 +936,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   return <section className="pos-checkout" aria-label="Point of Sale checkout">
     {posHeader && createPortal(<div className="pos-header">
       <div className="pos-sale-context">
-        <h2>{pending ? 'Recover Pending Sale' : returnMode ? 'Return / Refund' : 'New Sale'}</h2>
+        <h2>{pending ? 'Recover Pending Sale' : returnMode ? t('posReturn.action') : t('posReturn.newSale')}</h2>
         {!pending && !heldOperation && <div className="pos-location-field">
           {locations.length === 1 ? <strong>{locations[0].name}</strong> : <>
             <label className="visually-hidden" htmlFor="pos-location">Store location</label>
@@ -965,8 +965,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
               if (returnInitial.error) { setError(returnInitial.error); return }
               setHistoryPage(0); setCategoryOpen(false); setError(''); setReturnMode(true)
             }
-          }}><ReceiptText size={16} /> {returnMode ? 'New Sale' : 'Refund / Return'}</button>}
-        <span className="pos-mode"><Check size={15} /> {returnMode ? 'Return mode' : (pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash') + ' checkout'} · {business.currencyCode}</span>
+          }}><ReceiptText size={16} /> {returnMode ? t('posReturn.newSale') : t('posReturn.action')}</button>}
+        <span className="pos-mode"><Check size={15} /> {returnMode ? t('posReturn.mode') : (pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash') + ' checkout'} · {business.currencyCode}</span>
         <button type="button" className="btn btn-outline-secondary btn-sm pos-exit-button"
           disabled={busy || scanBusy || !!pending || !!heldOperation || returnMode} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
           <ArrowLeft size={15} /> Exit POS

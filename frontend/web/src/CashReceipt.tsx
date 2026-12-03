@@ -286,16 +286,16 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
       }
     } finally { lock.current = false; setBusy(false) }
   }
-  if (exchangeRecovery?.pending || exchangeRecovery?.error) return <p role="alert" className="p-2">An exchange request is unresolved. Recover it from the existing invoice receipt before recording a return.</p>
+  if (!pending && (exchangeRecovery?.pending || exchangeRecovery?.error)) return <p role="alert" className="p-2">An exchange request is unresolved. Recover it from the existing invoice receipt before recording a return.</p>
   if (pending) return <section className="border rounded p-2 mb-3" aria-label="Return recovery">
-    <h3 className="h6">Verify previous return</h3>
-    <p>Return value: <strong>{receipt.currencyCode} {pending.expectedRefund.toFixed(2)}</strong>. Do not refund again.</p>
+    <h3 className="h6">{t('posReturn.verifyPrevious')}</h3>
+    <p>{t('posReturn.returnValue')}: <strong>{receipt.currencyCode} {pending.expectedRefund.toFixed(2)}</strong>. {t('posReturn.doNotRefund')}</p>
     {hasAllocation(pending) && <p className="small">Cash: {pending.cashRefundAmount} · UPI: {pending.upiRefundAmount} · Credit adjustment: {pending.creditAdjustmentAmount}</p>}
     {registerPanel}
     {error && <p role="alert" className="text-danger">{error}</p>}
     <div className="d-flex flex-wrap gap-2">
-      <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => void recordReturn(pending, true)}>Check posted return</button>
-      <button type="button" className="btn btn-primary" disabled={busy || !options.canOperate} onClick={() => void recordReturn(pending)}>Retry recording</button>
+      <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => void recordReturn(pending, true)}>{t('posReturn.checkPosted')}</button>
+      <button type="button" className="btn btn-primary" disabled={busy || !options.canOperate} onClick={() => void recordReturn(pending)}>{t('posReturn.retryRecording')}</button>
     </div>
   </section>
   const canRestock = (line: Receipt['lines'][number]) =>
@@ -304,10 +304,10 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
     reason.trim().length >= 5 && confirmed && (!unified || allocationValid) && (!registerRequired || registerReady) && selected.every(line => !canRestock(line) || !!dispositions[line.id])
   return <section className={pos ? 'pos-return-estimate' : 'border rounded p-2 mb-3'} aria-label="Return estimate">
     {!pos && <h3 className="h6">Return estimate</h3>}
-    <p className="small mb-2">{unified ? "Reduce unpaid credit first, then allocate the refund to the original payment methods. No money is transferred by the software." : credit ? "Reduce unpaid customer credit only. Returns exceeding outstanding require separate refund settlement." : "Calculate the amount before confirming a cash refund. No money is transferred by the software."}</p>
+    <p className="small mb-2">{unified ? t('posReturn.helpMixed') : credit ? t('posReturn.helpCredit') : t('posReturn.helpCash')}</p>
     <button type="button" className="btn btn-outline-secondary btn-sm mb-2" disabled={busy || !receipt.lines.some(line => available(line) > 0)}
       onClick={() => change(Object.fromEntries(receipt.lines.map(line => [line.id, String(available(line))])))}>
-      Select remaining quantity
+      {t('posReturn.selectRemaining')}
     </button>
     <form onSubmit={async event => {
       event.preventDefault()
@@ -324,10 +324,10 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
       } finally { lock.current = false; setBusy(false) }
     }}>
       <div className="table-responsive"><table className="table table-sm align-middle">
-        <thead><tr><th scope="col">Product</th>{pos && <th scope="col" className="text-end">Rate</th>}<th scope="col">Return quantity</th><th scope="col" className="text-end">Estimated amount</th></tr></thead>
+        <thead><tr><th scope="col">{t('pos.item')}</th>{pos && <th scope="col" className="text-end">{t('pricing.sellingPrice')}</th>}<th scope="col">{t('posReturn.quantity')}</th><th scope="col" className="text-end">{t('posReturn.estimatedAmount')}</th></tr></thead>
         <tbody>{receipt.lines.map(line => <tr key={line.id}>
           <td>{line.productName}
-            <small className="d-block">Sold: {line.quantity} · Returned: {line.returnedQuantity ?? '—'} · Remaining: {line.remainingQuantity ?? '—'} {line.unitCode}</small></td>
+            <small className="d-block">{t('posReturn.sold')}: {line.quantity} · {t('posReturn.returned')}: {line.returnedQuantity ?? '—'} · {t('posReturn.remaining')}: {line.remainingQuantity ?? '—'} {line.unitCode}</small></td>
           {pos && <td className="text-end text-nowrap">{receipt.currencyCode} {line.unitPrice.toFixed(2)}</td>}
           <td><div className={pos ? 'pos-quantity-control' : undefined}>
             {pos && <button type="button" aria-label={`Decrease return quantity of ${line.productName}`}
@@ -354,23 +354,23 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
       {(restored.error || error) && <p role="alert" className="text-danger">{restored.error || error}</p>}
       {estimate && <p role="status"><strong>Estimated return amount: {estimate.currencyCode} {estimate.total.toFixed(2)}</strong></p>}
       {pos && <>
-        <div className="pos-subtotal-row"><span>Original Invoice Total</span><strong>{receipt.currencyCode} {receipt.total.toFixed(2)}</strong></div>
-        <div className="pos-total-row"><span>Estimated return value</span><strong>{Number.isSafeInteger(previewTotal)
+        <div className="pos-subtotal-row"><span>{t('posReturn.originalTotal')}</span><strong>{receipt.currencyCode} {receipt.total.toFixed(2)}</strong></div>
+        <div className="pos-total-row"><span>{t('posReturn.estimatedValue')}</span><strong>{Number.isSafeInteger(previewTotal)
           ? receipt.currencyCode + ' ' + (previewTotal / 100).toFixed(2) : '—'}</strong></div>
-        <p className="small text-body-secondary mb-1">Final amount verified by the server before refund.</p>
+        <p className="small text-body-secondary mb-1">{t('posReturn.serverVerify')}</p>
       </>}
       <button type="submit" className={pos ? 'btn btn-primary pos-record-button w-100' : 'btn btn-outline-primary btn-sm'} disabled={!valid || busy || (pos && (!!restored.error || !options.canOperate))}>
-        {busy ? 'Calculating…' : pos ? 'Refund / Return' : 'Calculate estimate'}
+        {busy ? t('posReturn.calculating') : pos ? t('posReturn.action') : 'Calculate estimate'}
       </button>
     </form>
-    {estimate && !estimate.canPost && <p className="small mt-2 mb-0">Preview only. Return posting is not enabled.</p>}
+    {estimate && !estimate.canPost && <p className="small mt-2 mb-0">{t('posReturn.previewOnly')}</p>}
     {pos && settlementOpen ? <dialog ref={settlementDialog} className="entry-dialog" aria-label="Refund settlement"
       onCancel={event => { event.preventDefault(); if (!busy && !confirmed) setEstimate(null) }}>
       <div className="d-flex justify-content-between align-items-center mb-2">
-        <h3 className="h5 mb-0">Refund Settlement</h3>
-        <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || confirmed} onClick={() => setEstimate(null)}>Cancel</button>
+        <h3 className="h5 mb-0">{t('posReturn.settlement')}</h3>
+        <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || confirmed} onClick={() => setEstimate(null)}>{t('posReturn.cancel')}</button>
       </div>
-      <div className="pos-total-row"><span>Return value</span><strong>{receipt.currencyCode} {estimate?.total.toFixed(2)}</strong></div>
+      <div className="pos-total-row"><span>{t('posReturn.returnValue')}</span><strong>{receipt.currencyCode} {estimate?.total.toFixed(2)}</strong></div>
       {settlementFields()}
     </dialog> : !pos || !settlementOpen ? settlementFields() : null}
   </section>
@@ -378,32 +378,32 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
   function settlementFields() {
     return <>
     {allocation && <div className="border rounded p-2 my-2">
-      <p className="mb-1">Credit adjustment: <strong>{receipt.currencyCode} {allocation.creditAdjustment.toFixed(2)}</strong></p>
-      <p className="mb-1">Actual refund: <strong>{receipt.currencyCode} {allocation.refundAmount.toFixed(2)}</strong></p>
-      <label className="form-label" htmlFor="return-cash-allocation">Cash refund ({receipt.currencyCode})</label>
+      <p className="mb-1">{t('posReturn.creditAdjustment')}: <strong>{receipt.currencyCode} {allocation.creditAdjustment.toFixed(2)}</strong></p>
+      <p className="mb-1">{t('posReturn.actualRefund')}: <strong>{receipt.currencyCode} {allocation.refundAmount.toFixed(2)}</strong></p>
+      <label className="form-label" htmlFor="return-cash-allocation">{t('posReturn.cashRefund')} ({receipt.currencyCode})</label>
       <input id="return-cash-allocation" className="form-control" type="number" step="0.01"
         min={allocation.minimumCashRefund} max={allocation.maximumCashRefund} value={cashRefund}
         disabled={busy || !estimate?.canPost} onChange={event => { setCashRefund(event.target.value); setConfirmed(false) }} />
-      <p className="small mt-1">UPI refund: {receipt.currencyCode} {Number.isSafeInteger(upiCents) && upiCents >= 0 ? (upiCents / 100).toFixed(2) : '—'}</p>
-      {!allocationValid && <p role="status" className="text-danger small mb-0">Refund allocation is outside the allowed payment balances or methods.</p>}
+      <p className="small mt-1">{t('posReturn.upiRefund')}: {receipt.currencyCode} {Number.isSafeInteger(upiCents) && upiCents >= 0 ? (upiCents / 100).toFixed(2) : '—'}</p>
+      {!allocationValid && <p role="status" className="text-danger small mb-0">{t('posReturn.invalidAllocation')}</p>}
     </div>}
     {estimate?.canPost && options.canOperate && <div className="border-top mt-3 pt-2">
       {registerPanel}
       {selected.map(line => !canRestock(line) ? <p key={line.id} className="small mb-2">
         {line.productName} — {t('inventory.refundOnly')}
-      </p> : <label key={line.id} className="d-block mb-2">Stock disposition — {line.productName}{receipt.lines.filter(x => x.productName === line.productName).length > 1 ? ` (${line.unitCode ?? 'unit'})` : ''}
+      </p> : <label key={line.id} className="d-block mb-2">{t('posReturn.stockDisposition')} — {line.productName}{receipt.lines.filter(x => x.productName === line.productName).length > 1 ? ` (${line.unitCode ?? 'unit'})` : ''}
         <select className="form-select form-select-sm" disabled={busy} value={dispositions[line.id] ?? ''}
           onChange={event => { setDispositions({ ...dispositions, [line.id]: event.target.value }); setConfirmed(false) }}>
-          <option value="">Choose condition</option><option value="restock">Sellable — restore stock</option>
-          <option value="no-stock">Damaged / not sellable — do not restore</option>
+          <option value="">{t('posReturn.condition')}</option><option value="restock">{t('posReturn.restock')}</option>
+          <option value="no-stock">{t('posReturn.damaged')}</option>
         </select></label>)}
-      <label className="d-block mb-2">Return reason
+      <label className="d-block mb-2">{t('posReturn.reason')}
         <input className="form-control" maxLength={200} disabled={busy} value={reason}
           onChange={event => { setReason(event.target.value); setConfirmed(false) }} />
       </label>
       <label className="form-check mb-2"><input className="form-check-input" type="checkbox" checked={confirmed && (!registerRequired || registerReady)} disabled={busy || registerRequired && !registerReady}
         onChange={event => setConfirmed(event.target.checked)} />
-        {unified ? "I confirm the goods return, credit adjustment and any stated cash or UPI refund already settled with the customer." : credit ? "I confirm the goods return and reduction of unpaid credit. No cash refund was issued." : "I confirm the stated cash refund has already been settled with the customer."}
+        {unified ? t('posReturn.confirmMixed') : credit ? t('posReturn.confirmCredit') : t('posReturn.confirmCash')}
       </label>
       <button className="btn btn-primary" type="button" disabled={!canRecord}
         onClick={() => {
@@ -416,7 +416,7 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
             lines: selected.map(line => ({
               lineId: line.id, quantity: Number(quantities[line.id]), restock: canRestock(line) && dispositions[line.id] === 'restock'
             })) })
-        }}>{pos ? "Confirm Refund" : credit && !unified ? "Record credit return" : "Record return"}</button>
+        }}>{pos ? t('posReturn.confirm') : credit && !unified ? "Record credit return" : "Record return"}</button>
     </div>}
     </>
   }

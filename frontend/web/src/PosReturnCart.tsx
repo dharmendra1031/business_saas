@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type RetailDashboard } from './api'
+import { useLocalization } from './Localization'
 import { ReturnEstimate, type Receipt, type ReturnOptions } from './CashReceipt'
 
 interface Invoice {
@@ -23,6 +24,7 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
   dashboard: RetailDashboard; userId: number; locationId: number; storageKey: string; onBlocked: (blocked: boolean) => void
 }) {
   const { business } = dashboard
+  const { t } = useLocalization()
   const base = '/businesses/' + business.id + '/cash-sales'
   const [saved] = useState(() => readPosReturnTarget(storageKey))
   const [target, setTarget] = useState(saved.target)
@@ -59,6 +61,11 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
   }, [base, locationId, applied, page, reload])
   useEffect(() => {
     if (!target) return
+    if (target.locationId !== locationId) {
+      setReceiptError('Saved invoice belongs to a different location. Verify the previous return before proceeding.')
+      setReceiptLoading(false)
+      return
+    }
     const controller = new AbortController()
     setReceiptLoading(true); setReceipt(null); setReceiptError('')
     api<Receipt>(path + '?locationId=' + target.locationId, { signal: controller.signal }).then(value => {
@@ -73,7 +80,7 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
       if (!controller.signal.aborted) setReceiptError(cause instanceof Error ? cause.message : 'Invoice could not be loaded.')
     }).finally(() => { if (!controller.signal.aborted) { selecting.current = false; setReceiptLoading(false) } })
     return () => controller.abort()
-  }, [target, path, business.id, receiptReload])
+  }, [target, path, business.id, locationId, receiptReload])
   function select(invoice: Invoice) {
     if (blocked || selecting.current || invoice.locationId !== locationId) return
     const next = { id: invoice.id, locationId: invoice.locationId, credit: !!invoice.creditDueDate }
@@ -105,55 +112,55 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
     }, onExchangeRecorded: () => {} } : null
   return <div className="pos-grid">
     <section className="content-section pos-catalog" aria-label="Original invoice search">
-      <div className="pos-panel-heading"><h2>Search Original Invoice</h2></div>
+      <div className="pos-panel-heading"><h2>{t('posReturn.searchTitle')}</h2></div>
       <form className="pos-search" onSubmit={event => {
         event.preventDefault()
         if (blocked || !query.trim()) return
         const term = query.trim().replace(/^INV-(?=\d+$)/i, '')
         setApplied(term); setPage(1); setReload(n => n + 1)
       }}>
-        <input className="form-control" type="search" aria-label="Invoice number, mobile or customer name"
-          placeholder="Invoice No. / Mobile / Customer Name" maxLength={100} value={query}
+        <input className="form-control" type="search" aria-label={t('posReturn.searchField')}
+          placeholder={t('posReturn.searchPlaceholder')} maxLength={100} value={query}
           disabled={blocked} onFocus={event => event.currentTarget.select()} onChange={event => setQuery(event.target.value)} />
-        <button type="submit" className="btn btn-outline-primary" disabled={blocked || loading || !query.trim()}>Search</button>
+        <button type="submit" className="btn btn-outline-primary" disabled={blocked || loading || !query.trim()}>{t('posReturn.search')}</button>
       </form>
       <div className="pos-return-invoices">
         {searchError && <p role="alert" className="text-danger">{searchError}</p>}
         {saved.error && <p role="alert" className="text-danger">{saved.error}</p>}
-        {loading ? <p role="status">Searching invoices…</p> : result ? result.items.length ? <>
+        {loading ? <p role="status">{t('posReturn.searching')}</p> : result ? result.items.length ? <>
           <div className="table-responsive"><table className="table table-sm align-middle">
-            <thead><tr><th>Invoice</th><th>Customer</th><th>Date</th><th>Total</th><th>Status</th></tr></thead>
+            <thead><tr><th>{t('posReturn.invoice')}</th><th>{t('posReturn.customer')}</th><th>{t('posReturn.date')}</th><th>{t('posReturn.total')}</th><th>{t('posReturn.status')}</th></tr></thead>
             <tbody>{result.items.map(item => <tr key={item.id} aria-selected={item.id === target?.id}>
               <td><button type="button" className="btn btn-link p-0" disabled={blocked || item.id === target?.id}
                 onClick={() => select(item)}>#{item.id}</button></td>
-              <td>{item.customerName || 'Walk-in'}{item.customerPhone && <small className="d-block">{item.customerPhone}</small>}</td>
+              <td>{item.customerName || t('posReturn.walkIn')}{item.customerPhone && <small className="d-block">{item.customerPhone}</small>}</td>
               <td>{new Date(item.postedAtUtc).toLocaleDateString(undefined, { timeZone: business.timeZoneId })}</td>
               <td className="text-nowrap">{money(item.total, item.currencyCode)}</td>
               <td>{item.paymentMethod} · {item.paymentStatus ?? '—'}<small className="d-block">{item.status}</small></td>
             </tr>)}</tbody>
           </table></div>
           <div className="d-flex gap-2 align-items-center">
-            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={blocked || page === 1} onClick={() => setPage(n => n - 1)}>Previous</button>
-            <span>Page {page}</span>
-            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={blocked || !result.hasMore} onClick={() => setPage(n => n + 1)}>Next</button>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={blocked || page === 1} onClick={() => setPage(n => n - 1)}>{t('pos.previousPage')}</button>
+            <span>{t('pos.page')} {page}</span>
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={blocked || !result.hasMore} onClick={() => setPage(n => n + 1)}>{t('pos.nextPage')}</button>
           </div>
-        </> : <p>No matching invoices at this location.</p> : <p>Enter an invoice number, mobile number or customer name.</p>}
+        </> : <p>{t('posReturn.noInvoices')}</p> : <p>{t('posReturn.searchHelp')}</p>}
         {receipt && <div className="border rounded p-2 mt-3">
-          <strong>Invoice #{receipt.id}</strong> · {receipt.customerName || 'Walk-in'}<br />
+          <strong>{t('posReturn.invoice')} #{receipt.id}</strong> · {receipt.customerName || t('posReturn.walkIn')}<br />
           {receipt.paymentMethod} · {receipt.paymentStatus ?? '—'} · {money(receipt.total, receipt.currencyCode)}
-          {receipt.outstanding != null && <p className="mb-0">Outstanding: {money(receipt.outstanding, receipt.currencyCode)}</p>}
+          {receipt.outstanding != null && <p className="mb-0">{t('posReturn.outstanding')}: {money(receipt.outstanding, receipt.currencyCode)}</p>}
         </div>}
       </div>
     </section>
     <section className="content-section pos-basket" aria-label="Return cart">
-      <div className="pos-panel-heading"><h2>Return Cart</h2>{receipt && <span className="pos-count-pill">#{receipt.id}</span>}</div>
+      <div className="pos-panel-heading"><h2>{t('posReturn.cart')}</h2>{receipt && <span className="pos-count-pill">#{receipt.id}</span>}</div>
       {notice && <p className="alert alert-success m-2" role="status">{notice}</p>}
-      {receiptLoading ? <p className="p-2" role="status">Loading original invoice…</p> : receiptError ? <div className="p-2" role="alert">
-        <p>{receiptError}</p><button type="button" className="btn btn-outline-primary btn-sm me-2" onClick={() => setReceiptReload(n => n + 1)}>Retry invoice</button>
-        <button type="button" className="btn btn-outline-secondary btn-sm" onClick={clearTarget}>Clear selection</button>
-      </div> : receipt && options ? receipt.exchange ? <p className="p-2">Replacement invoice returns require reconciliation.</p> :
+      {receiptLoading ? <p className="p-2" role="status">{t('posReturn.loading')}</p> : receiptError ? <div className="p-2" role="alert">
+        <p>{receiptError}</p><button type="button" className="btn btn-outline-primary btn-sm me-2" onClick={() => setReceiptReload(n => n + 1)}>{t('posReturn.retryInvoice')}</button>
+        <button type="button" className="btn btn-outline-secondary btn-sm" onClick={clearTarget}>{t('posReturn.clear')}</button>
+      </div> : receipt && options ? receipt.exchange ? <p className="p-2">{t('posReturn.replacementBlocked')}</p> :
         <ReturnEstimate key={path + ':' + version} receipt={receipt} options={options} pos onBlocked={updateLock} /> :
-        <div className="pos-basket-empty"><strong>Select an original invoice</strong><p>Its posted products will appear here with return quantities initially zero.</p></div>}
+        <div className="pos-basket-empty"><strong>{t('posReturn.select')}</strong><p>{t('posReturn.selectHelp')}</p></div>}
     </section>
   </div>
 }
