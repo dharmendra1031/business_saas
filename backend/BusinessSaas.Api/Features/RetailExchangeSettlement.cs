@@ -1,11 +1,34 @@
 namespace BusinessSaas.Api.Features;
 
-// Preview contract only. The paid portion of the original return may be applied
+// The paid portion of the original return may be applied
 // to a replacement; unpaid credit cannot be treated as cash or UPI received.
 public sealed record RetailExchangeSettlement(decimal CreditAdjustment, decimal AppliedToReplacement,
     decimal CollectionAmount, decimal RefundAmount, decimal MinimumCashRefund, decimal MaximumCashRefund,
     bool CanCollectCash, bool CanCollectUpi, bool CanSettle)
 {
+    // The confirmed signed external amounts must match the same authoritative quote.
+    // Positive amounts are collections; negative amounts are refunds.
+    public RetailExchangePostingAllocation? Allocate(decimal expectedCreditAdjustment, decimal expectedApplied,
+        decimal cashSettlement, decimal upiSettlement)
+    {
+        const decimal max = 9999999999999999.99m;
+        static bool Valid(decimal value) => value >= -max && value <= max && decimal.Round(value, 2) == value;
+        if (!CanSettle || expectedCreditAdjustment != CreditAdjustment || expectedApplied != AppliedToReplacement ||
+            !Valid(cashSettlement) || !Valid(upiSettlement) ||
+            cashSettlement + upiSettlement != CollectionAmount - RefundAmount)
+            return null;
+        if (RefundAmount > 0m)
+        {
+            if (cashSettlement > 0m || upiSettlement > 0m ||
+                -cashSettlement < MinimumCashRefund || -cashSettlement > MaximumCashRefund)
+                return null;
+        }
+        else if (cashSettlement < 0m || upiSettlement < 0m ||
+            (cashSettlement > 0m && !CanCollectCash) || (upiSettlement > 0m && !CanCollectUpi))
+            return null;
+        return new(CreditAdjustment, AppliedToReplacement, cashSettlement, upiSettlement);
+    }
+
     public static RetailExchangeSettlement? Quote(RetailRefundAllocation original, decimal replacement,
         bool cashEnabled, bool upiEnabled, bool cashRefundEnabled, bool upiRefundEnabled)
     {
@@ -23,5 +46,28 @@ public sealed record RetailExchangeSettlement(decimal CreditAdjustment, decimal 
             Math.Max(0m, refund - upiCapacity), Math.Min(refund, cashCapacity),
             cashEnabled, upiEnabled,
             (collection == 0m || cashEnabled || upiEnabled) && refund <= cashCapacity + upiCapacity);
+    }
+}
+
+// Immutable financial posting contract. Validate both document totals before writing.
+public sealed record RetailExchangePostingAllocation(decimal CreditAdjustment, decimal AppliedToReplacement,
+    decimal CashSettlement, decimal UpiSettlement)
+{
+    public decimal CashRefund => Math.Max(0m, -CashSettlement);
+    public decimal UpiRefund => Math.Max(0m, -UpiSettlement);
+    public decimal CashCollected => Math.Max(0m, CashSettlement);
+    public decimal UpiCollected => Math.Max(0m, UpiSettlement);
+    public decimal ExternalSettlement => CashSettlement + UpiSettlement;
+
+    public bool MatchesDocuments(decimal returnTotal, decimal replacementTotal)
+    {
+        const decimal max = 9999999999999999.99m;
+        static bool Valid(decimal value) => value >= -max && value <= max && decimal.Round(value, 2) == value;
+        return Valid(returnTotal) && Valid(replacementTotal) && Valid(CreditAdjustment) &&
+            Valid(AppliedToReplacement) && Valid(CashSettlement) && Valid(UpiSettlement) &&
+            returnTotal >= 0m && replacementTotal >= 0m && CreditAdjustment >= 0m && AppliedToReplacement >= 0m &&
+            (CashSettlement >= 0m && UpiSettlement >= 0m || CashSettlement <= 0m && UpiSettlement <= 0m) &&
+            returnTotal == CreditAdjustment + AppliedToReplacement + CashRefund + UpiRefund &&
+            replacementTotal == AppliedToReplacement + CashCollected + UpiCollected;
     }
 }

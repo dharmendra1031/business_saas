@@ -27,6 +27,46 @@ public sealed class RetailExchangeSettlementTests
         Assert.True(result.CanSettle);
     }
 
+    [Theory]
+    [InlineData(400, 50, 50, true)]
+    [InlineData(400, 100, 0, true)]
+    [InlineData(400, 0, 100, true)]
+    [InlineData(400, -50, 150, false)]
+    [InlineData(400, 100, 1, false)]
+    [InlineData(300, 0, 0, true)]
+    [InlineData(300, 1, -1, false)]
+    [InlineData(100, -100, -100, true)]
+    [InlineData(100, -200, 0, true)]
+    [InlineData(100, 0, -200, true)]
+    [InlineData(100, 50, -250, false)]
+    public void Confirmed_allocation_reconciles_both_documents(int replacement, int cash, int upi, bool valid)
+    {
+        var original = RetailRefundAllocation.Quote(1000m, 300m, 500m, 500m, true, true)!;
+        var quote = RetailExchangeSettlement.Quote(original, replacement, true, true, true, true)!;
+        var allocation = quote.Allocate(200m, quote.AppliedToReplacement, cash, upi);
+        Assert.Equal(valid, allocation is not null);
+        if (allocation is null) return;
+        Assert.True(allocation.MatchesDocuments(500m, replacement));
+        Assert.False(allocation.MatchesDocuments(501m, replacement));
+        Assert.False(allocation.MatchesDocuments(500m, replacement + 1m));
+        Assert.Null(quote.Allocate(201m, quote.AppliedToReplacement, cash, upi));
+        Assert.Null(quote.Allocate(200m, quote.AppliedToReplacement + 1m, cash, upi));
+    }
+
+    [Fact]
+    public void Allocation_rechecks_methods_limits_and_decimal_precision()
+    {
+        var original = RetailRefundAllocation.Quote(1000m, 300m, 500m, 500m, true, true)!;
+        var collect = RetailExchangeSettlement.Quote(original, 400m, false, true, true, true)!;
+        Assert.Null(collect.Allocate(200m, 300m, 100m, 0m));
+        Assert.NotNull(collect.Allocate(200m, 300m, 0m, 100m));
+        Assert.Null(collect.Allocate(200m, 300m, 0.001m, 99.999m));
+        var refund = RetailExchangeSettlement.Quote(original, 100m, true, true, false, true)!;
+        Assert.Null(refund.Allocate(200m, 100m, -100m, -100m));
+        Assert.NotNull(refund.Allocate(200m, 100m, 0m, -200m));
+        Assert.False(new RetailExchangePostingAllocation(200m, 100m, 100m, -300m).MatchesDocuments(500m, 200m));
+    }
+
     [Fact]
     public void Refund_methods_limit_surplus_but_not_transfer_to_replacement()
     {

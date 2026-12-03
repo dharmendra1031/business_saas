@@ -69,6 +69,10 @@ public sealed class RetailCashReturn
     // Both null for a standalone return. Positive settlement is cash collected, negative is refunded.
     public long? ReplacementSaleId { get; set; }
     public decimal? NetCashSettlement { get; set; }
+    // Null on legacy exchanges and standalone returns. A positive value is
+    // collected; a negative value is refunded. Applied value is not new money.
+    public decimal? NetUpiSettlement { get; set; }
+    public decimal? ExchangeAppliedAmount { get; set; }
     public decimal? CashRefundAmount { get; set; }
     public decimal? UpiRefundAmount { get; set; }
     public decimal? CreditAdjustmentAmount { get; set; }
