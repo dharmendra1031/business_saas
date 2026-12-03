@@ -2808,6 +2808,52 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(kiranaCashBefore + 1000m,
             (await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId))).GetProperty("expectedCash").GetDecimal());
 
+        // Fractional receiving must preserve the rounded purchase line amount.
+        // Two half units at 1.01 must post 0.51 + 0.50, not 0.51 + 0.51.
+        var fractionalProductId = await Created(prefix + "/products", new {
+            name = "Fractional purchase rounding", sku = "SQL-PUR-ROUNDING", categoryId,
+            unitId = kiranaKgId, salePrice = 2m, taxClassification = "", isActive = true
+        });
+        var fractionalOrderId = await Created(purchasePath, new {
+            locationId, supplierId, requestKey = "sql-purchase-fractional-rounding",
+            lines = new[] { new { productId = fractionalProductId, quantity = 1m, unitCost = 1.01m,
+                expectedBaseUnitCode = "KNPKG" } }
+        });
+        var fractionalOrderPath = purchasePath + "/" + fractionalOrderId;
+        var fractionalLineId = (await owner.GetFromJsonAsync<JsonElement>(fractionalOrderPath))
+            .GetProperty("lines")[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalOrderPath + "/approve", new { })).StatusCode);
+        foreach (var (index, expectedValue) in new[] { (1, 0.51m), (2, 0.50m) })
+        {
+            var fractionalReceivingId = await Created(fractionalOrderPath + "/receivings", new {
+                requestKey = "sql-purchase-fractional-receipt-" + index,
+                lines = new[] { new { purchaseOrderLineId = fractionalLineId, quantity = 0.5m } }
+            });
+            var fractionalReceivingPath = fractionalOrderPath + "/receivings/" + fractionalReceivingId;
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/post", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/post", new { })).StatusCode);
+            var fractionalAccount = await owner.GetFromJsonAsync<JsonElement>(fractionalReceivingPath + "/supplier-account");
+            Assert.Equal(expectedValue, fractionalAccount.GetProperty("receivedValue").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/supplier-account", new {
+                kind = "Invoice", amount = expectedValue, reference = "SQL-FRACTIONAL-INV-" + index,
+                requestKey = "sql-fractional-invoice-" + index, expectedOutstanding = 0m, confirmed = true
+            })).StatusCode);
+        }
+        Assert.Equal("Closed", (await owner.GetFromJsonAsync<JsonElement>(fractionalOrderPath)).GetProperty("status").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == fractionalProductId);
+            Assert.Equal(1m, balance.Quantity);
+            Assert.Equal(1.01m, balance.InventoryValue);
+            var moves = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == fractionalProductId).ToListAsync();
+            Assert.Equal(2, moves.Count);
+            Assert.Equal(1.01m, moves.Sum(x => x.MovementValue));
+            Assert.Equal(1m, moves.Sum(x => x.QuantityChange));
+        }
+
         var closingSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         var expectedCash = closingSummary.GetProperty("expectedCash").GetDecimal();
         var closePath = prefix + "/cash-register/" + cashierRegisterId + "/close";

@@ -553,9 +553,14 @@ public static class RetailPurchaseEndpoints
                 foreach (var line in receiptLines.OrderBy(x => allLines[x.PurchaseOrderLineId].ProductId))
                 {
                     var ordered = allLines[line.PurchaseOrderLineId];
+                    // Allocate the rounded PO line value cumulatively. Splitting a line
+                    // into several receipts must not create or lose minor currency units.
+                    var priorQuantity = received.GetValueOrDefault(ordered.Id);
+                    var incomingValue = StockPosting.RoundValue((priorQuantity + line.Quantity) * ordered.UnitCost)
+                        - StockPosting.RoundValue(priorQuantity * ordered.UnitCost);
                     var balance = await StockPosting.ApplyAsync(db, businessId,
                         order.LocationId, ordered.ProductId, line.Quantity * (ordered.ConversionFactor ?? 1m), "Receiving",
-                        line.Id, UserId(user), incomingValue: StockPosting.RoundValue(line.Quantity * ordered.UnitCost));
+                        line.Id, UserId(user), incomingValue: incomingValue);
                     if (balance is null)
                         return Results.Conflict(new { message = "Stock conflict. Refresh and retry." });
                 }

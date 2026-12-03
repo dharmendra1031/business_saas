@@ -200,6 +200,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const [productSearch, setProductSearch] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [lines, setLines] = useState<NewLine[]>([])
+  useEffect(() => { setPurchaseConfirmed(false) }, [lines, supplierId, locationId])
   const focusQuantity = useRef<string | null>(null)
 
   useEffect(() => {
@@ -419,12 +420,15 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     line.unitCost.trim() !== '' && Number.isFinite(Number(line.unitCost)) &&
     Number(line.unitCost) >= 0 && Number(line.unitCost) <= 99999999.99 &&
     Math.round(Number(line.unitCost) * 100) / 100 === Number(line.unitCost))
-  const purchaseTotalCents = validOrderLines ? lines.reduce((sum, line) => {
-    const cents = moneyCents(line.unitCost)
-    if (!Number.isFinite(cents) || !Number.isFinite(sum)) return NaN
-    const amount = (BigInt(cents) * BigInt(Math.round(Number(line.quantity) * 1000)) + 500n) / 1000n
-    return amount > 99999999999999n ? NaN : sum + Number(amount)
-  }, 0) : NaN
+  function lineAmountCents(quantity: string | number, rate: string | number) {
+    const cents = moneyCents(rate)
+    const milli = Math.round(Number(quantity) * 1000)
+    if (!Number.isFinite(cents) || !Number.isSafeInteger(milli) || milli < 0) return NaN
+    const amount = (BigInt(cents) * BigInt(milli) + 500n) / 1000n
+    return amount > BigInt(Number.MAX_SAFE_INTEGER) ? NaN : Number(amount)
+  }
+  const purchaseTotalCents = validOrderLines ? lines.reduce((sum, line) =>
+    sum + lineAmountCents(line.quantity, line.unitCost), 0) : NaN
   const paidCents = moneyCents(paidAmount)
   const validDirect = Number.isSafeInteger(purchaseTotalCents) && purchaseTotalCents > 0 &&
     purchaseTotalCents <= 99999999999999 && invoiceReference.trim().length > 0 &&
@@ -732,7 +736,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
                     Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
                   </small>}</td>
-                <td className="text-end text-nowrap">{line.unitCost.trim() === '' ? '—' : money(Number(line.quantity || 0) * Number(line.unitCost))}</td>
+                <td className="text-end text-nowrap">{Number.isFinite(lineAmountCents(line.quantity, line.unitCost)) ? money(lineAmountCents(line.quantity, line.unitCost) / 100) : '—'}</td>
                 <td><button className="btn btn-sm btn-outline-secondary" type="button" disabled={busy}
                   onClick={() => setLines(values => values.filter(x =>
                     (x.productId !== line.productId || x.selectedUnitId !== line.selectedUnitId)))}>Remove</button></td>
@@ -763,8 +767,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
             onClick={() => setPrivateProductOpen(true)}>New Private Product</button>}
           {lines.length >= 50 && <p className="field-help" role="status">Maximum 50 product/unit lines per purchase order.</p>}
           {lines.length > 0 && <p className="text-end mb-0">
-            <strong>Total: {money(lines.reduce((sum, line) =>
-              sum + Number(line.quantity || 0) * Number(line.unitCost || 0), 0))}</strong>
+            <strong>Total: {Number.isFinite(purchaseTotalCents) ? money(purchaseTotalCents / 100) : '—'}</strong>
           </p>}
         </div>
         {roleCode === 'Owner' && <div className="mb-3">
@@ -962,10 +965,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
           </div>
           <p className="text-end">
             <strong>Ordered value: {money(detail.lines.reduce((sum, line) =>
-              sum + (draftEdit ? Number(draftEdit[line.id]?.quantity) * Number(draftEdit[line.id]?.unitCost) : line.orderedQuantity * line.unitCost), 0))}</strong>
+              sum + (draftEdit ? lineAmountCents(draftEdit[line.id]?.quantity ?? '', draftEdit[line.id]?.unitCost ?? '') : lineAmountCents(line.orderedQuantity, line.unitCost)), 0) / 100)}</strong>
             <span className="product-secondary">
               Received value: {money(detail.lines.reduce((sum, line) =>
-                sum + line.receivedQuantity * line.unitCost, 0))}
+                sum + lineAmountCents(line.receivedQuantity, line.unitCost), 0) / 100)}
             </span>
           </p>
           {canOperate && detail.status === 'Approved' &&

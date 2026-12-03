@@ -871,6 +871,134 @@ try {
   }
 
   {
+    const t = await scenario('direct-mixed-purchase-recovery', {
+      role: 'Owner', hasProducts: true, productsFixture: true
+    })
+    await t.page.route('**/api/businesses/1/products?*', route =>
+      response(route, 200, { items: [{ id: 11, name: 'Blue Shirt', sku: 'BLUE-11',
+        unitCode: 'KG', isActive: true, conversions: [{ unitId: 32, unitCode: 'BOX', factor: 12.5, isActive: true }] }],
+        total: 1, page: 1, pageSize: 20 }))
+    let saved = null
+    let writes = 0
+    let returned = false
+    let credited = false
+    const originalLines = [
+      { id: 72, productId: 11, name: 'Blue Shirt', sku: 'BLUE-11', unitCode: 'BOX',
+        baseUnitCode: 'KG', conversionFactor: 12.5, baseOrderedQuantity: 12.5, baseReceivedQuantity: 12.5,
+        orderedQuantity: 1, unitCost: 40, receivedQuantity: 1, remainingQuantity: 0 },
+      { id: 73, productId: 11, name: 'Blue Shirt', sku: 'BLUE-11', unitCode: 'KG',
+        baseUnitCode: 'KG', conversionFactor: 1, baseOrderedQuantity: 2, baseReceivedQuantity: 2,
+        orderedQuantity: 2, unitCost: 3, receivedQuantity: 2, remainingQuantity: 0 }
+    ]
+    await t.page.route('**/api/businesses/1/purchase-orders**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      const method = request.method()
+      if (path.endsWith('/purchase-orders') && method === 'GET')
+        return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+      if (path.endsWith('/purchase-orders') && method === 'POST') {
+        const body = request.postDataJSON()
+        assert.equal(body.locationId, 1)
+        assert.equal(body.supplierId, 21)
+        assert.deepEqual(body.lines, [
+          { productId: 11, quantity: 1, unitCost: 40, expectedBaseUnitCode: 'KG', unitId: 32, expectedFactor: 12.5 },
+          { productId: 11, quantity: 2, unitCost: 3, expectedBaseUnitCode: 'KG' }
+        ])
+        assert.deepEqual(body.directInvoice, { reference: 'DIRECT-001', paidAmount: 10, paymentReference: 'PAY-001', confirmed: true })
+        writes++
+        if (!saved) { saved = body; return route.abort('failed') }
+        assert.deepEqual(body, saved, 'Recovery must resend exactly the same purchase and operation key')
+        return response(route, 200, { id: 71, status: 'Closed' })
+      }
+      if (path.endsWith('/purchase-orders/71') && method === 'GET')
+        return response(route, 200, { id: 71, locationId: 1, supplierId: 21, status: 'Closed',
+          lines: originalLines, receivings: [{ id: 91, status: 'Posted', createdAtUtc: '2026-11-23T02:01:00Z',
+            lines: [{ purchaseOrderLineId: 72, quantity: 1 }, { purchaseOrderLineId: 73, quantity: 2 }] }] })
+      if (path.endsWith('/receivings/91/returns') && method === 'GET')
+        return response(route, 200, { lines: [
+          { id: 92, name: 'Blue Shirt', unitCode: 'BOX', factor: 12.5, baseUnitCode: 'KG', unitCost: 40,
+            quantity: 1, returned: returned ? 1 : 0, remaining: returned ? 0 : 1 },
+          { id: 93, name: 'Blue Shirt', unitCode: 'KG', factor: 1, baseUnitCode: 'KG', unitCost: 3,
+            quantity: 2, returned: 0, remaining: 2 }
+        ], history: returned ? [{ id: 94, receivingLineId: 92, quantity: 1, reason: 'Damaged carton', postedAtUtc: '2026-11-23T02:05:00Z' }] : [] })
+      if (path.endsWith('/receivings/91/returns') && method === 'POST') {
+        assert.equal(returned, false)
+        const body = request.postDataJSON()
+        assert.equal(body.receivingLineId, 92)
+        assert.equal(body.quantity, 1)
+        assert.equal(body.expectedReturned, 0)
+        returned = true
+        return response(route, 200, { id: 94, receivingLineId: 92, quantity: 1, requestKey: body.requestKey })
+      }
+      if (path.endsWith('/receivings/91/supplier-account') && method === 'GET')
+        return response(route, 200, { invoiceId: 95, currencyCode: 'INR', billed: 46, paid: 10,
+          credited: credited ? 40 : 0, outstanding: credited ? -4 : 36, receivedValue: 46, canPost: true,
+          returns: returned && !credited ? [{ id: 94, quantity: 1, reason: 'Damaged carton', name: 'Blue Shirt', unitCode: 'BOX', expectedCredit: 40 }] : [],
+          items: [], hasMore: false })
+      if (path.endsWith('/receivings/91/supplier-account') && method === 'POST') {
+        const body = request.postDataJSON()
+        assert.equal(body.kind, 'CreditNote')
+        assert.equal(body.amount, 40)
+        assert.equal(body.purchaseReturnId, 94)
+        assert.equal(body.expectedOutstanding, 36)
+        credited = true
+        return response(route, 200, { id: 96, receivingId: 91, ...body })
+      }
+      throw new Error('Unexpected direct purchase route: ' + method + ' ' + path)
+    })
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.locator('#purchase-supplier').click()
+    await t.page.locator('#purchase-supplier-search-option-21').click()
+    await t.page.locator('#purchase-product').fill('BLUE-11')
+    await t.page.locator('#purchase-product').press('Enter')
+    await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('1')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
+    await t.page.locator('#purchase-product').fill('BLUE-11')
+    await t.page.locator('#purchase-product').press('Enter')
+    await t.page.locator('#purchase-qty-11').fill('2')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).nth(1).fill('3')
+    await t.page.getByText(/Total:.*46[.]00/).waitFor()
+    await t.page.getByLabel('Goods and invoice received — post direct purchase').check()
+    await t.page.locator('#direct-invoice-reference').fill('DIRECT-001')
+    await t.page.locator('#direct-paid').fill('10')
+    await t.page.locator('#direct-payment-reference').fill('PAY-001')
+    await t.page.getByText(/Supplier outstanding:.*36[.]00/).waitFor()
+    await t.page.getByLabel(/Goods received and actual invoice\/payment verified/).check()
+    await t.page.getByRole('button', { name: 'Save Purchase & Update Stock' }).click()
+    await t.page.getByText(/Purchase save status is unresolved/).waitFor()
+    await t.page.getByRole('button', { name: 'Retry original purchase request' }).click()
+    await t.page.getByText('Purchase invoice, stock and supplier account posted.').waitFor()
+    await t.page.getByRole('button', { name: 'Returns', exact: true }).click()
+    const ret = t.page.getByRole('dialog', { name: 'Purchase returns' })
+    await ret.locator('#purchase-return-line').selectOption('92')
+    await ret.locator('#purchase-return-quantity').fill('1')
+    await ret.getByText('Stock deduction: 12.5 KG').waitFor()
+    await ret.locator('#purchase-return-reason').fill('Damaged carton')
+    t.page.once('dialog', dialog => dialog.accept())
+    await ret.getByRole('button', { name: 'Post purchase return' }).click()
+    await ret.getByText('Purchase return #94 posted. Stock updated.').waitFor()
+    await ret.getByRole('button', { name: 'Close', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Supplier account', exact: true }).click()
+    const account = t.page.getByRole('dialog', { name: 'Supplier account' })
+    await account.locator('#supplier-document-kind').selectOption('CreditNote')
+    await account.locator('#supplier-return-id').selectOption('94')
+    assert.equal(await account.locator('#supplier-document-amount').inputValue(), '40.00')
+    await account.locator('#supplier-document-ref').fill('CN-001')
+    await account.getByLabel('I verified the actual supplier document and amount.').check()
+    await account.getByRole('button', { name: 'Post supplier document' }).click()
+    await account.getByText('Net supplier credit: INR 4.00').waitFor()
+    assert.equal(writes, 2)
+    assert.equal(returned, true)
+    assert.equal(credited, true)
+    await t.check()
+    await t.context.close()
+    console.log('PASS direct mixed-unit purchase recovers original request and reconciles return credit')
+  }
+
+  {
     const t = await scenario('owner-optional-purchase-draft', {
       role: 'Owner', hasProducts: true, productsFixture: true
     })

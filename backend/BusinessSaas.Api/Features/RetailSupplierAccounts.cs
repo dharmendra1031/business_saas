@@ -61,8 +61,15 @@ internal static class RetailSupplierAccounts
         var receivedLines = await (from l in db.RetailReceivingLines.AsNoTracking()
                                    join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
                                    where l.ReceivingId == receivingId && o.PurchaseOrderId == orderId
-                                   select new { l.Quantity, o.UnitCost }).ToListAsync(ct);
-        var receivedValue = receivedLines.Sum(x => StockPosting.RoundValue(x.Quantity * x.UnitCost));
+                                   select new { l.Quantity, o.UnitCost,
+                                       PostedValue = db.RetailStockMovements.Where(m =>
+                                           m.BusinessId == businessId && m.LocationId == order.LocationId &&
+                                           m.ProductId == o.ProductId && m.SourceType == "Receiving" && m.SourceId == l.Id)
+                                           .Select(m => m.MovementValue).FirstOrDefault()
+                                   }).ToListAsync(ct);
+        // Use the actual posted receipt cost, including cumulative rounding.
+        // Legacy movements without a recorded value retain the historical-rate suggestion.
+        var receivedValue = receivedLines.Sum(x => x.PostedValue ?? StockPosting.RoundValue(x.Quantity * x.UnitCost));
         var returnRows = await (from r in Returns(db, businessId, orderId, receivingId)
                                 join l in db.RetailReceivingLines.AsNoTracking() on r.ReceivingLineId equals l.Id
                                 join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
