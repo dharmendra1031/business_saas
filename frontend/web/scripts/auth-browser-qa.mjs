@@ -3373,6 +3373,8 @@ try {
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Conversion factor 1').fill('0.125')
     await t.page.getByText('1 ITEM = 0.125 BOX', { exact: true }).waitFor()
+    assert.equal(await t.page.getByLabel('Alternate selling price 1').getAttribute('placeholder'), '162.38 INR')
+    assert.equal(await t.page.getByLabel('Alternate selling price 1').inputValue(), '', 'Automatic price must not become a fixed override')
     await t.page.getByLabel('Alternate selling price 1').fill('0')
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Alternate selling price 1').fill('150.25')

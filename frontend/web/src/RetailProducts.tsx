@@ -264,6 +264,16 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       Number(x.factor) >= 0.001 && Number(x.factor) <= 9999999.999 &&
       /^\d+(?:\.\d{0,3})?$/.test(x.factor) &&
       (x.salePrice === '' || (moneyCents(x.salePrice) > 0 && moneyCents(x.salePrice) <= 999999999999)))
+  function automaticPrice(factor: string) {
+    const cents = moneyCents(form.salePrice)
+    const scaled = Number(factor) * 1000
+    if (!Number.isSafeInteger(cents) || cents <= 0 || !/^\d+(?:\.\d{0,3})?$/.test(factor) ||
+        !Number.isFinite(scaled) || scaled < 1 || scaled > 9999999999) return 'Auto'
+    const result = (BigInt(cents) * BigInt(Math.round(scaled)) + 500n) / 1000n
+    if (result <= 0n || result > 999999999999n) return 'Auto'
+    return `${result / 100n}.${String(result % 100n).padStart(2, '0')} ${currencyCode}`
+  }
+
   function changeConversion(index: number, value: Partial<ProductForm['conversions'][number]>) {
     changeForm('conversions', form.conversions.map((x, i) => i === index ? { ...x, ...value } : x))
   }
@@ -500,6 +510,15 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onChange={event => changeForm('name', event.target.value)} />
           </div>
           <div>
+            <label className="form-label" htmlFor="product-unit">Base stock unit *</label>
+            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
+              options={[...options.units, ...(!unitSelected && form.unitId > 0
+                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
+              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={changeBaseUnit} />
+            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
+            <p className="field-help mb-0">Stock is counted in this unit. Choose KG for loose weight, LTR for loose liquids, or ITEM for individual packs.</p>
+          </div>
+          <div>
             <label className="form-label" htmlFor="product-price">Sale price / {baseUnitLabel} ({currencyCode}, optional)</label>
             <input id="product-price" className="form-control" type="number" min={0}
               max={9999999999.99} step="0.01" inputMode="decimal"
@@ -544,15 +563,6 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('categories')}>+ Add group</button>
           </div>
           <div>
-            <label className="form-label" htmlFor="product-unit">Base stock unit *</label>
-            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
-              options={[...options.units, ...(!unitSelected && form.unitId > 0
-                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
-              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={changeBaseUnit} />
-            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
-            <p className="field-help mb-0">Stock is counted in this unit. Choose KG for loose weight, LTR for loose liquids, or ITEM for individual packs.</p>
-          </div>
-          <div>
             <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
             <input id="product-sku" className="form-control" required={editingId !== null} maxLength={50}
               minLength={2} pattern="[a-zA-Z0-9._/-]{2,50}" autoComplete="off"
@@ -565,6 +575,44 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <input id="product-barcode" className="form-control" maxLength={64}
               autoComplete="off" value={form.barcode} readOnly={products.some(item => item.id === editingId && item.globalProductId != null)}
               onChange={event => changeForm('barcode', event.target.value)} />
+          </div>
+          <div className="form-wide">
+            <section aria-label="Alternate units (optional)">
+              <strong>Purchase / selling units (optional)</strong>
+              <p className="field-help">Use the same units in Purchase and Billing. Example: 1 BOX = 12 ITEM or 1 QTL = 100 KG. Stock always stays in {baseUnitLabel}. Leave the selling price blank to calculate it automatically.</p>
+              {form.conversions.length > 0 && <div className="table-responsive">
+                <table className="table table-sm align-middle">
+                  <thead><tr><th>Unit</th><th>1 unit = how many {baseUnitLabel}?</th><th>Selling price / unit (optional)</th><th>Action</th></tr></thead>
+                  <tbody>{form.conversions.map((line, index) => <tr key={index}>
+                    <td><MasterLookup id={`product-conversion-unit-${index}`} title={`Alternate unit ${index + 1}`}
+                      value={line.unitId} emptyLabel="Select unit"
+                      options={[...options.units.filter(x => x.id !== form.unitId &&
+                        (x.id === line.unitId || !form.conversions.some(row => row.unitId === x.id))),
+                        ...(line.unitId > 0 && !options.units.some(x => x.id === line.unitId)
+                          ? [{ id: line.unitId, name: 'Previous unit (inactive)' }] : [])]}
+                      onChange={id => changeConversion(index, { unitId: id, factor: '', salePrice: '' })} /></td>
+                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
+                      aria-label={`Conversion factor ${index + 1}`} min="0.001" max="9999999.999" step="0.001"
+                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} />
+                      {line.unitId > 0 && Number(line.factor) > 0 && Number.isFinite(Number(line.factor)) &&
+                        <small className="d-block mt-1">1 {options.units.find(unit => unit.id === line.unitId)?.code ?? options.units.find(unit => unit.id === line.unitId)?.name ?? 'alternate unit'} = {line.factor} {baseUnitLabel}</small>}</td>
+                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
+                      aria-label={`Alternate selling price ${index + 1}`} min="0.01" max="9999999999.99" step="0.01"
+                      placeholder={automaticPrice(line.factor)} value={line.salePrice}
+                      onChange={event => changeConversion(index, { salePrice: event.target.value })} /></td>
+                    <td><button type="button" className="btn btn-sm btn-outline-secondary"
+                      onClick={() => changeForm('conversions', form.conversions.filter((_, i) => i !== index))}>Remove</button></td>
+                  </tr>)}</tbody>
+                </table>
+              </div>}
+              <button type="button" className="btn btn-sm btn-outline-secondary"
+                disabled={!form.unitId || form.conversions.length >= 10 ||
+                  !options.units.some(x => x.id !== form.unitId && !form.conversions.some(row => row.unitId === x.id))}
+                onClick={() => changeForm('conversions', [...form.conversions, { unitId: 0, factor: '', salePrice: '' }])}>
+                + Add alternate unit
+              </button>
+              {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
+            </section>
           </div>
           <details className="form-wide product-extra-details" open={!simpleEntry || editingId !== null ? true : undefined}
             onInvalid={event => { event.currentTarget.open = true }}>
@@ -613,44 +661,6 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onChange={event => changeForm('isActive', event.target.checked)} />
             <label className="form-check-label" htmlFor="product-status">Active</label>
           </div>}
-          <div className="form-wide">
-            <section aria-label="Alternate units (optional)">
-              <strong>Purchase / selling units (optional)</strong>
-              <p className="field-help">Add a unit to purchase or sell in a different pack size. Example: 1 BOX = 12 ITEM or 1 BAG = 25 KG. Leave selling price blank to use the calculated price.</p>
-              {form.conversions.length > 0 && <div className="table-responsive">
-                <table className="table table-sm align-middle">
-                  <thead><tr><th>Alternate unit</th><th>Base units per selected unit</th><th>Selling price (optional)</th><th>Action</th></tr></thead>
-                  <tbody>{form.conversions.map((line, index) => <tr key={index}>
-                    <td><MasterLookup id={`product-conversion-unit-${index}`} title={`Alternate unit ${index + 1}`}
-                      value={line.unitId} emptyLabel="Select unit"
-                      options={[...options.units.filter(x => x.id !== form.unitId &&
-                        (x.id === line.unitId || !form.conversions.some(row => row.unitId === x.id))),
-                        ...(line.unitId > 0 && !options.units.some(x => x.id === line.unitId)
-                          ? [{ id: line.unitId, name: 'Previous unit (inactive)' }] : [])]}
-                      onChange={id => changeConversion(index, { unitId: id, factor: '', salePrice: '' })} /></td>
-                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
-                      aria-label={`Conversion factor ${index + 1}`} min="0.001" max="9999999.999" step="0.001"
-                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} />
-                      {line.unitId > 0 && Number(line.factor) > 0 && Number.isFinite(Number(line.factor)) &&
-                        <small className="d-block mt-1">1 {options.units.find(unit => unit.id === line.unitId)?.code ?? options.units.find(unit => unit.id === line.unitId)?.name ?? 'alternate unit'} = {line.factor} {baseUnitLabel}</small>}</td>
-                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
-                      aria-label={`Alternate selling price ${index + 1}`} min="0.01" max="9999999999.99" step="0.01"
-                      placeholder="Auto" value={line.salePrice}
-                      onChange={event => changeConversion(index, { salePrice: event.target.value })} /></td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary"
-                      onClick={() => changeForm('conversions', form.conversions.filter((_, i) => i !== index))}>Remove</button></td>
-                  </tr>)}</tbody>
-                </table>
-              </div>}
-              <button type="button" className="btn btn-sm btn-outline-secondary"
-                disabled={!form.unitId || form.conversions.length >= 10 ||
-                  !options.units.some(x => x.id !== form.unitId && !form.conversions.some(row => row.unitId === x.id))}
-                onClick={() => changeForm('conversions', [...form.conversions, { unitId: 0, factor: '', salePrice: '' }])}>
-                + Add alternate unit
-              </button>
-              {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
-            </section>
-          </div>
           {unitReview !== 'none' && <div className="form-wide">
             <div className="field-help">Base stock unit changed. Previous rates, stock alert, configured cost and alternate unit factors may no longer be correct. Review them for {baseUnitLabel} before saving.</div>
             <label className="form-check d-flex align-items-start gap-2">
