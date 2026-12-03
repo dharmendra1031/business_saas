@@ -414,11 +414,21 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(localId, (await repeated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         var lookup = await owner.GetFromJsonAsync<JsonElement>($"/api/businesses/{ids[0]}/products?code=96385074");
         Assert.Equal(localId, lookup.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal("BOX", lookup.GetProperty("items")[0].GetProperty("unitCode").GetString());
+        Assert.Empty(lookup.GetProperty("items")[0].GetProperty("conversions").EnumerateArray());
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var linked = await db.RetailProducts.SingleAsync(x => x.BusinessId == ids[0] && x.GlobalProductId == activeGlobalId);
             Assert.Equal(15m, linked.SalePrice);
+            var catalogueUnit = await db.GlobalProducts.Where(x => x.Id == activeGlobalId)
+                .Select(x => x.GlobalUnitId).SingleAsync();
+            var adoptedUnit = await db.RetailUnits.SingleAsync(x => x.Id == linked.UnitId && x.BusinessId == ids[0]);
+            Assert.NotNull(catalogueUnit);
+            Assert.Equal(catalogueUnit, adoptedUnit.GlobalUnitId);
+            Assert.Equal("BOX", adoptedUnit.Code);
+            // PackSize is descriptive metadata, not a trusted conversion factor.
+            Assert.False(await db.RetailProductUnits.AnyAsync(x => x.ProductId == linked.Id));
             Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == localId));
             Assert.False(await db.RetailStockBalances.AnyAsync(x => x.ProductId == localId));
         }
@@ -633,6 +643,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var localBatch = await db.RetailProducts.Where(x => x.BusinessId == ids[0] &&
                 (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)).ToListAsync();
             Assert.Equal(2, localBatch.Count);
+            foreach (var localProduct in localBatch)
+            {
+                var mappedUnit = await db.RetailUnits.SingleAsync(x => x.Id == localProduct.UnitId && x.BusinessId == ids[0]);
+                Assert.Equal(globalUnitId, mappedUnit.GlobalUnitId);
+                Assert.Equal("QABUNDLE", mappedUnit.Code);
+                Assert.False(await db.RetailProductUnits.AnyAsync(x => x.ProductId == localProduct.Id));
+            }
             Assert.Equal(0m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
             Assert.Equal(22m, localBatch.Single(x => x.GlobalProductId == bulkBId).SalePrice);
             Assert.Single(localBatch.Select(x => x.CategoryId).Distinct());
