@@ -796,7 +796,7 @@ try {
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
     await t.page.locator('#purchase-item-search-option-11').click()
-    await t.page.getByText('Quantity and rate use the selected purchase unit.', { exact: false }).waitFor()
+    await t.page.getByText('Quantity and purchase rate use the selected purchase unit.', { exact: false }).waitFor()
     if (converted) {
       await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('0.001')
