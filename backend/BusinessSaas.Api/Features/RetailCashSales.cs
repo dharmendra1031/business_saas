@@ -1042,7 +1042,7 @@ public static class RetailCashSales
                     let returnStatus = returnedQuantity == 0 ? "Posted" :
                         returnedQuantity >= original.Quantity ? "Returned" : "Partial return"
                     where status == "All" || returnStatus == status
-                    select new { sale.Id, sale.LocationId, sale.LocationName, sale.CustomerId, sale.CustomerName,
+                    select new { sale.Id, sale.LocationId, sale.LocationName, sale.CustomerId, sale.CustomerName, sale.CustomerPhone,
                         sale.CurrencyCode, sale.Total, sale.PostedAtUtc, sale.CreditDueDate,
                         sale.InitialCashAmount, sale.InitialUpiAmount, Status = returnStatus };
 
@@ -1085,7 +1085,7 @@ public static class RetailCashSales
                         x.InitialCashAmount, x.InitialUpiAmount,
                         paid.GetValueOrDefault(x.Id) - (returnedAmounts.GetValueOrDefault(x.Id)?.Refunded ?? 0m),
                         returnedAmounts.GetValueOrDefault(x.Id)?.Amount ?? 0m);
-                    return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
+                    return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName, x.CustomerPhone,
                         x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
                         x.Status, x.CreditDueDate, PaymentMethod = PaymentMethod(x.CreditDueDate.HasValue, x.InitialCashAmount, x.InitialUpiAmount),
                         settlement.PaymentStatus, settlement.NetInvoiceAmount, settlement.NetSettledAmount,

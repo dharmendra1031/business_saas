@@ -42,7 +42,7 @@ export interface Receipt {
     returnedAmount?: number | null; remainingAmount?: number | null }[]
 }
 
-interface ReturnOptions {
+export interface ReturnOptions {
   path: string; productSearchPath: string; locationId: number; userId: number; canOperate: boolean
   businessId: number; registerRequired?: boolean; creditAdjustment?: boolean
   onRecorded: (id: number, total: number) => void
@@ -159,7 +159,9 @@ function ReturnHistory({ receipt, options, timeZone }: {
   </section>
 }
 
-function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: ReturnOptions }) {
+export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
+  receipt: Receipt; options: ReturnOptions; pos?: boolean; onBlocked?: (blocked: boolean) => void
+}) {
   const { t } = useLocalization()
   const key = returnStorageKey(options)
   const [restored] = useState(() => readPending(options))
@@ -174,6 +176,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
   const [registerReady, setRegisterReady] = useState(false)
   const [registerRejected, setRegisterRejected] = useState(false)
   const [registerRefresh, setRegisterRefresh] = useState(0)
+  const settlementDialog = useRef<HTMLDialogElement>(null)
   const credit = options.creditAdjustment === true
   const unified = receipt.unifiedRefundAvailable === true || receipt.paymentMethod === 'Mixed' || receipt.paymentMethod === 'UPI'
   const allocation = estimate?.paymentAllocation
@@ -195,6 +198,17 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
     currencyCode={receipt.currencyCode} canOperate={options.canOperate} disabled={busy} required onReady={setRegisterReady} />
   const lock = useRef(false)
   const mounted = useRef(true)
+  const exchangeRecovery = pos && !credit ? readExchange(options) : null
+  const settlementOpen = pos && !!estimate?.canPost && options.canOperate && !pending
+  useEffect(() => {
+    onBlocked?.(busy || settlementOpen || !!pending || !!restored.error)
+  }, [busy, settlementOpen, pending, restored.error, !!exchangeRecovery?.pending, exchangeRecovery?.error, onBlocked])
+  useEffect(() => {
+    if (!settlementOpen) return
+    const dialog = settlementDialog.current
+    dialog?.showModal()
+    return () => dialog?.close()
+  }, [settlementOpen])
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -225,7 +239,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
   }
   async function recordReturn(request: ReturnRequest, checkOnly = false) {
     if (lock.current) return
-    lock.current = true; setBusy(true); setError('')
+    lock.current = true; onBlocked?.(true); setBusy(true); setError('')
     try {
       if (checkOnly) {
         const result = await api<ReturnPage>(options.path + '/returns?' + new URLSearchParams({
@@ -235,6 +249,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
           setError('No matching posted return found yet. Do not refund again. Retry recording with the same request.')
           return
         }
+        if (result.items.length !== 1) throw new Error('Unexpected return history. Reconcile before retrying.')
         finish(result.items[0], request)
       } else {
         // Persist before sending so a lost response or reload cannot generate a second key.
@@ -255,6 +270,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       }
     } finally { lock.current = false; setBusy(false) }
   }
+  if (exchangeRecovery?.pending || exchangeRecovery?.error) return <p role="alert" className="p-2">An exchange request is unresolved. Recover it from the existing invoice receipt before recording a return.</p>
   if (pending) return <section className="border rounded p-2 mb-3" aria-label="Return recovery">
     <h3 className="h6">Verify previous return</h3>
     <p>Return value: <strong>{receipt.currencyCode} {pending.expectedRefund.toFixed(2)}</strong>. Do not refund again.</p>
@@ -270,8 +286,8 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
     line.inventoryMode !== 'Untracked' && estimate?.lines.find(item => item.lineId === line.id)?.canRestock !== false
   const canRecord = !!estimate?.canPost && options.canOperate && valid && !busy && !restored.error &&
     reason.trim().length >= 5 && confirmed && (!unified || allocationValid) && (!registerRequired || registerReady) && selected.every(line => !canRestock(line) || !!dispositions[line.id])
-  return <section className="border rounded p-2 mb-3" aria-label="Return estimate">
-    <h3 className="h6">Return estimate</h3>
+  return <section className={pos ? 'pos-return-estimate' : 'border rounded p-2 mb-3'} aria-label="Return estimate">
+    {!pos && <h3 className="h6">Return estimate</h3>}
     <p className="small mb-2">{unified ? "Reduce unpaid credit first, then allocate the refund to the original payment methods. No money is transferred by the software." : credit ? "Reduce unpaid customer credit only. Returns exceeding outstanding require separate refund settlement." : "Calculate the amount before confirming a cash refund. No money is transferred by the software."}</p>
     <button type="button" className="btn btn-outline-secondary btn-sm mb-2" disabled={busy || !receipt.lines.some(line => available(line) > 0)}
       onClick={() => change(Object.fromEntries(receipt.lines.map(line => [line.id, String(available(line))])))}>
@@ -280,7 +296,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
     <form onSubmit={async event => {
       event.preventDefault()
       if (!valid || busy || lock.current) return
-      lock.current = true; setBusy(true); setError(''); setEstimate(null); setConfirmed(false)
+      lock.current = true; onBlocked?.(true); setBusy(true); setError(''); setEstimate(null); setConfirmed(false)
       try {
         const quote = await post<Estimate>(options.path + '/return-estimate', { locationId: options.locationId,
           ...(unified ? { previewPaymentAllocation: true } : {}),
@@ -292,13 +308,23 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       } finally { lock.current = false; setBusy(false) }
     }}>
       <div className="table-responsive"><table className="table table-sm align-middle">
-        <thead><tr><th scope="col">Product</th><th scope="col">Return quantity</th><th scope="col" className="text-end">Estimated amount</th></tr></thead>
+        <thead><tr><th scope="col">Product</th>{pos && <th scope="col" className="text-end">Rate</th>}<th scope="col">Return quantity</th><th scope="col" className="text-end">Estimated amount</th></tr></thead>
         <tbody>{receipt.lines.map(line => <tr key={line.id}>
           <td>{line.productName}
             <small className="d-block">Sold: {line.quantity} · Returned: {line.returnedQuantity ?? '—'} · Remaining: {line.remainingQuantity ?? '—'} {line.unitCode}</small></td>
-          <td><input type="number" className="form-control form-control-sm" min="0" max={available(line)} step="0.001"
-            aria-label={`Return quantity for ${line.productName}`} disabled={busy || available(line) === 0} value={quantities[line.id] ?? ''}
+          {pos && <td className="text-end text-nowrap">{receipt.currencyCode} {line.unitPrice.toFixed(2)}</td>}
+          <td><div className={pos ? 'pos-quantity-control' : undefined}>
+            {pos && <button type="button" aria-label={`Decrease return quantity of ${line.productName}`}
+              disabled={busy || !(Number(quantities[line.id] ?? 0) > 0)}
+              onClick={() => change({ ...quantities, [line.id]: String(Math.max(0, Number(quantities[line.id] ?? 0) - 1)) })}>−</button>}
+            <input type="number" className="form-control form-control-sm" min="0" max={available(line)} step="0.001"
+            aria-label={`Return quantity for ${line.productName}`} disabled={busy || available(line) === 0} value={quantities[line.id] ?? (pos ? '0' : '')}
+            onFocus={event => event.currentTarget.select()}
             onChange={event => change({ ...quantities, [line.id]: event.target.value })} />
+            {pos && <button type="button" aria-label={`Increase return quantity of ${line.productName}`}
+              disabled={busy || Number(quantities[line.id] ?? 0) >= available(line)}
+              onClick={() => change({ ...quantities, [line.id]: String(Math.min(available(line), Number(quantities[line.id] ?? 0) + 1)) })}>+</button>}
+            </div>
             {line.inventoryMode !== 'Untracked' && line.conversionFactor != null && Number(quantities[line.id] ?? '') !== 0 &&
               <small className="d-block mt-1">{baseQuantity(Number(quantities[line.id]), line.conversionFactor) === null
                 ? 'Enter a quantity that converts exactly to three stock decimals.'
@@ -310,11 +336,25 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       </table></div>
       {(restored.error || error) && <p role="alert" className="text-danger">{restored.error || error}</p>}
       {estimate && <p role="status"><strong>Estimated return amount: {estimate.currencyCode} {estimate.total.toFixed(2)}</strong></p>}
-      <button type="submit" className="btn btn-outline-primary btn-sm" disabled={!valid || busy}>
-        {busy ? 'Calculating…' : 'Calculate estimate'}
+      {pos && <div className="pos-subtotal-row"><span>Original Invoice Total</span><strong>{receipt.currencyCode} {receipt.total.toFixed(2)}</strong></div>}
+      <button type="submit" className={pos ? 'btn btn-primary pos-record-button w-100' : 'btn btn-outline-primary btn-sm'} disabled={!valid || busy || (pos && (!!restored.error || !options.canOperate))}>
+        {busy ? 'Calculating…' : pos ? 'Refund / Return' : 'Calculate estimate'}
       </button>
     </form>
     {estimate && !estimate.canPost && <p className="small mt-2 mb-0">Preview only. Return posting is not enabled.</p>}
+    {pos && settlementOpen ? <dialog ref={settlementDialog} className="entry-dialog" aria-label="Refund settlement"
+      onCancel={event => { event.preventDefault(); if (!busy && !confirmed) setEstimate(null) }}>
+      <div className="d-flex justify-content-between align-items-center mb-2">
+        <h3 className="h5 mb-0">Refund Settlement</h3>
+        <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || confirmed} onClick={() => setEstimate(null)}>Cancel</button>
+      </div>
+      <div className="pos-total-row"><span>Return value</span><strong>{receipt.currencyCode} {estimate?.total.toFixed(2)}</strong></div>
+      {settlementFields()}
+    </dialog> : !pos || !settlementOpen ? settlementFields() : null}
+  </section>
+
+  function settlementFields() {
+    return <>
     {allocation && <div className="border rounded p-2 my-2">
       <p className="mb-1">Credit adjustment: <strong>{receipt.currencyCode} {allocation.creditAdjustment.toFixed(2)}</strong></p>
       <p className="mb-1">Actual refund: <strong>{receipt.currencyCode} {allocation.refundAmount.toFixed(2)}</strong></p>
@@ -354,9 +394,10 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
             lines: selected.map(line => ({
               lineId: line.id, quantity: Number(quantities[line.id]), restock: canRestock(line) && dispositions[line.id] === 'restock'
             })) })
-        }}>{credit && !unified ? "Record credit return" : "Record return"}</button>
+        }}>{pos ? "Confirm Refund" : credit && !unified ? "Record credit return" : "Record return"}</button>
     </div>}
-  </section>
+    </>
+  }
 }
 
 interface ExchangeProduct {

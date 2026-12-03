@@ -7,6 +7,7 @@ import LookupDialog, { MasterLookup } from './LookupDialog'
 import { maxExactCents, moneyCents } from './posMoney'
 import { baseQuantity } from './stockQuantity'
 import CashReceipt, { type Receipt } from './CashReceipt'
+import PosReturnCart, { readPosReturnTarget } from './PosReturnCart'
 import { ActionButton } from './ActionFeedback'
 import { useLocalization } from './Localization'
 import { api, ApiResponseError, operationKey, post, SessionExpiredError, UncertainWriteError, type RetailDashboard } from './api'
@@ -186,6 +187,10 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const creditBase = `/businesses/${business.id}/credit-sales`
   const key = `cash-checkout:${userId}:${business.id}`
   const base = `/businesses/${business.id}/cash-sales`
+  const returnKey = `pos-return:${userId}:${business.id}`
+  const [returnInitial] = useState(() => readPosReturnTarget(returnKey))
+  const [returnMode, setReturnMode] = useState(!!returnInitial.target && dashboard.roleCode === 'Owner')
+  const [returnBlocked, setReturnBlocked] = useState(!!returnInitial.target)
   const [pending, setPending] = useState(() => restore(key))
   const heldKey = 'held-bill:' + userId + ':' + business.id
   const heldBase = '/businesses/' + business.id + '/held-bills'
@@ -207,7 +212,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [printNotice, setPrintNotice] = useState('')
   const [locationId, setLocation] = useState(pending?.locationId ??
-    heldInitial.operation?.locationId ?? heldInitial.active?.locationId ?? locations[0]?.id ?? 0)
+    heldInitial.operation?.locationId ?? heldInitial.active?.locationId ?? returnInitial.target?.locationId ?? locations[0]?.id ?? 0)
   const [customer, setCustomer] = useState<SaleCustomer | null>(() => pending?.customerId
     ? { id: pending.customerId, name: `Customer #${pending.customerId}`, phone: '' } : !pending ? heldInitial.active?.customer ?? null : null)
   const [customerOpen, setCustomerOpen] = useState(false)
@@ -283,7 +288,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     (!!pricing?.requiresQuote && (!currentQuote || !!currentQuote.error))
 
   useEffect(() => {
-    if (!locationId || pending) return
+    if (!locationId || pending || returnMode) return
     const controller = new AbortController()
     setPricingOptions(null)
     setPricingLoadError('')
@@ -306,7 +311,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           : 'Unable to connect to the pricing service.')
       })
     return () => controller.abort()
-  }, [base, locationId, pending, pricingRefresh])
+  }, [base, locationId, pending, pricingRefresh, returnMode])
 
   useEffect(() => {
     if (!pricing?.requiresQuote || !basket.length || pending || needsReview) return
@@ -392,7 +397,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   }, [base, creditBase, pending, refresh, receipt, busy, business.id, business.currencyCode])
 
   useEffect(() => {
-    if (!locationId || !dashboard.canOperate || pending || receipt || scanBusy || historyPage) return
+    if (!locationId || !dashboard.canOperate || pending || receipt || scanBusy || historyPage || returnMode) return
     const controller = new AbortController()
     setProducts([])
     setProductsLoading(true)
@@ -411,7 +416,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
         }).catch(cause => { if (!controller.signal.aborted) { setProductsLoading(false); setHint(cause instanceof Error ? cause.message : 'Unable to load products.') } })
     }, 200)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, search, locationId, dashboard.canOperate, pending, receipt, scanBusy, historyPage, cataloguePage, categoryId])
+  }, [base, search, locationId, dashboard.canOperate, pending, receipt, scanBusy, historyPage, cataloguePage, categoryId, returnMode])
 
   useEffect(() => {
     if (!categoryOpen || !locationId || !dashboard.canOperate || pending || receipt) return
@@ -440,7 +445,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   }, [base, customerOpen, customerSearch, locationId, pending, receipt, dashboard.canOperate])
 
   useEffect(() => {
-    if (!dashboard.canOperate || !saleAvailable || busy || scanBusy || pending ||
+    if (!dashboard.canOperate || !saleAvailable || busy || scanBusy || pending || returnMode ||
       receipt || showPayment || clearArmed || exitArmed || heldOperation) return
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.repeat || event.isComposing ||
@@ -471,7 +476,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [dashboard.canOperate, saleAvailable, busy, scanBusy, pending, receipt,
-    showPayment, clearArmed, exitArmed, historyPage, customerOpen, productOpen, newCustomerOpen, heldOperation])
+    showPayment, clearArmed, exitArmed, historyPage, customerOpen, productOpen, newCustomerOpen, heldOperation, returnMode])
 
   useLayoutEffect(() => {
     if (!newCustomerOpen) return
@@ -931,27 +936,39 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   return <section className="pos-checkout" aria-label="Point of Sale checkout">
     {posHeader && createPortal(<div className="pos-header">
       <div className="pos-sale-context">
-        <h2>{pending ? 'Recover Pending Sale' : 'New Sale'}</h2>
+        <h2>{pending ? 'Recover Pending Sale' : returnMode ? 'Return / Refund' : 'New Sale'}</h2>
         {!pending && !heldOperation && <div className="pos-location-field">
           {locations.length === 1 ? <strong>{locations[0].name}</strong> : <>
             <label className="visually-hidden" htmlFor="pos-location">Store location</label>
             <MasterLookup id="pos-location" title="Select store location" value={locationId}
               emptyLabel="Select location" options={locations}
-              disabled={busy || scanBusy || basket.length > 0 || !locations.length}
+              disabled={busy || scanBusy || returnMode || basket.length > 0 || !locations.length}
               onChange={id => { setHistoryPage(0); setLocation(id); setCustomer(null); setCategoryId(null); setCataloguePage(1) }} />
           </>}
         </div>}
         {pending && <p>Check the previous transaction before recording it again.</p>}
       </div>
       <div className="pos-header-actions">
-        {!pending && !heldOperation && <button type="button" className="btn btn-outline-secondary btn-sm pos-history-toggle" disabled={busy || scanBusy || !locationId}
+        {!returnMode && !pending && !heldOperation && <button type="button" className="btn btn-outline-secondary btn-sm pos-history-toggle" disabled={busy || scanBusy || !locationId}
             aria-expanded={historyPage > 0} aria-controls="pos-receipt-history"
             onClick={() => setHistoryPage(page => page ? 0 : 1)}>
             <ReceiptText size={16} /> {historyPage > 0 ? 'Back to products' : 'Receipt history'}
           </button>}
-        <span className="pos-mode"><Check size={15} /> {pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash'} checkout · {business.currencyCode}</span>
+        {dashboard.roleCode === 'Owner' && !pending && !heldOperation && <button type="button"
+          className="btn btn-outline-secondary btn-sm pos-history-toggle"
+          disabled={busy || scanBusy || (returnMode ? returnBlocked : !dashboard.canOperate || !locationId || basket.length > 0 || resumedDraft || heldOpen || customerOpen || productOpen || newCustomerOpen || showPayment || exitArmed || clearArmed)}
+          onClick={() => {
+            if (returnMode) {
+              try { sessionStorage.removeItem(returnKey) } catch { setError('Cannot clear return recovery storage.'); return }
+              setReturnMode(false); setReturnBlocked(false)
+            } else {
+              if (returnInitial.error) { setError(returnInitial.error); return }
+              setHistoryPage(0); setCategoryOpen(false); setError(''); setReturnMode(true)
+            }
+          }}><ReceiptText size={16} /> {returnMode ? 'New Sale' : 'Refund / Return'}</button>}
+        <span className="pos-mode"><Check size={15} /> {returnMode ? 'Return mode' : (pending?.dueDate || method === 'Credit' ? 'Credit' : 'Cash') + ' checkout'} · {business.currencyCode}</span>
         <button type="button" className="btn btn-outline-secondary btn-sm pos-exit-button"
-          disabled={busy || scanBusy || !!pending || !!heldOperation} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
+          disabled={busy || scanBusy || !!pending || !!heldOperation || returnMode} onClick={() => basket.length ? setExitArmed(true) : onExit()}>
           <ArrowLeft size={15} /> Exit POS
         </button>
       </div>
@@ -986,7 +1003,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
         onClick={() => pending.cashAmount !== undefined || pending.dueDate ? void recordSale() : void startCashPayment(true)}>Record original request</button>}
       <button type="button" className="btn btn-outline-secondary" disabled={busy || scanBusy || lookupState === 'checking'}
         onClick={() => { setLookupState('checking'); setRefresh(n => n + 1) }}>Check status again</button>
-    </section> : <div className="pos-grid">
+    </section> : returnMode ? <PosReturnCart dashboard={dashboard} userId={userId} locationId={locationId}
+      storageKey={returnKey} onBlocked={setReturnBlocked} /> : <div className="pos-grid">
       <section className="content-section pos-catalog" aria-label="Product selection">
         <h2 className="visually-hidden">Products</h2>
         {!historyPage && (dashboard.cashRegisterOpeningEnabled || registerRequired) &&
@@ -1346,11 +1364,11 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
         </div>
       </section>
     </div>}
-    {!pending && !heldOperation && !showPayment && basket.length > 0 && <div className="pos-mobile-cart-bar">
+    {!returnMode && !pending && !heldOperation && !showPayment && basket.length > 0 && <div className="pos-mobile-cart-bar">
       <span><strong>{money(total)}</strong><small>{t('pos.totalProducts')}: {basket.length}</small></span>
       <button type="button" className="btn btn-primary" onClick={() => { basketPanel.current?.scrollIntoView({ block: 'start' }); basketPanel.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus({ preventScroll: true }) }}>{t('pos.viewCart')} <ArrowRight size={16}/></button>
     </div>}
-    {showPayment && !pending && !receipt && <PosCashPaymentDialog amount={total}
+    {!returnMode && showPayment && !pending && !receipt && <PosCashPaymentDialog amount={total}
       cash={cash} currency={business.currencyCode} lineCount={basket.length} busy={busy} error={error}
       onCashChange={value => { setCash(value); setError('') }} onCancel={() => setShowPayment(false)}
       autoOpen={dashboard.receiptAutoOpen === true}

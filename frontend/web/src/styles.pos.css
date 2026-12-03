@@ -294,3 +294,13 @@
   .pos-mobile-cart-bar .btn { min-height:44px; }
   .pos-dialog-footer .btn { min-height:46px; }
 }
+
+/* Return mode reuses the existing POS grid and checkout palette. */
+.pos-return-estimate { padding: 8px; min-height: 0; overflow: auto; }
+.pos-return-estimate .table { font-size: .76rem; }
+.pos-return-estimate .pos-quantity-control { min-width: 88px; }
+.pos-return-estimate .pos-record-button { min-height: 44px; }
+.pos-return-invoices { padding: 8px 12px; overflow: auto; min-height: 0; flex: 1; }
+.pos-return-invoices .table { font-size: .8rem; }
+.pos-return-invoices tr[aria-selected="true"] > td { background: #eaf1fb; }
+.pos-return-estimate .entry-dialog { max-width: min(520px, 95vw); }
