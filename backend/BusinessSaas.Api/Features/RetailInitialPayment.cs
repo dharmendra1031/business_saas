@@ -11,7 +11,7 @@ public sealed record RetailInitialPayment(decimal Cash, decimal Upi, decimal Out
         static bool Valid(decimal amount) => amount >= 0m && amount <= max && decimal.Round(amount, 2) == amount;
         if (!Valid(total) || !Valid(cash) || !Valid(upi) || !Valid(tendered) ||
             cash > total || upi > total - cash || tendered < cash ||
-            (cash == 0m && tendered != 0m))
+            (cash == 0m && tendered != 0m && (total != 0m || hasCredit)))
             return null;
         var outstanding = total - cash - upi;
         if ((!hasCredit && outstanding != 0m) || (hasCredit && outstanding == 0m && total != 0m))

@@ -12,6 +12,8 @@ public sealed class RetailInitialPaymentTests
     [InlineData(1000, 300, 700, 300, false, 0, 0)]
     [InlineData(1000, 0, 0, 0, true, 1000, 0)]
     [InlineData(0, 0, 0, 0, false, 0, 0)]
+    [InlineData(0, 0, 0, 100, false, 0, 100)]
+    [InlineData(0, 0, 0, 0, true, 0, 0)]
     public void Allocations_exclude_change_and_preserve_invoice_balance(int total, int cash, int upi,
         int tendered, bool credit, int outstanding, int change)
     {
