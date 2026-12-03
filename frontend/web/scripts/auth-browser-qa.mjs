@@ -1650,6 +1650,9 @@ try {
     }]))
     await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*', route => {
       const params = new URL(route.request().url()).searchParams
+      // Owner workspace initially loads the all-branch invoice register before POS is opened.
+      if (params.get('locationId') === '0' && !params.get('search'))
+        return response(route, 200, { items: [], total: 0, pageSize: 10, totals: [], hasMore: false })
       assert.equal(params.get('locationId'), '1')
       assert.equal(params.get('payment'), 'All')
       searches.push(params.get('search'))
