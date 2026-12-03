@@ -40,6 +40,11 @@ public static class RetailCashSales
         credit.MapGet("/receipt", FindCreditReceipt);
         credit.MapGet("/business-invoices/{receiptId:long}", BusinessCreditInvoice);
         credit.MapGet("/business-invoices/{receiptId:long}/pdf", CreditInvoicePdf);
+        credit.MapPost("/business-invoices/{receiptId:long}/exchange-estimate", (long businessId, long receiptId,
+            ExchangeEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config, IWebHostEnvironment environment) =>
+            UnifiedRefundEnabled(config, environment)
+                ? Exchange(businessId, receiptId, request with { PreviewPaymentAllocation = true }, user, db, config, null, credit: true)
+                : Task.FromResult(PaymentWorkflowPending()));
         credit.MapPost("/business-invoices/{receiptId:long}/return-estimate", (long businessId, long receiptId,
             ReturnEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config, IWebHostEnvironment environment) =>
             EstimateReturnCore(businessId, receiptId, request, user, db, config, environment, credit: true));
@@ -284,7 +289,7 @@ public static class RetailCashSales
         environment.IsDevelopment() && config.GetValue<bool>("RetailPayments:DevelopmentPostingEnabled");
 
     private static async Task<RetailRefundAllocation?> RefundQuote(AppDbContext db, RetailCashSale sale,
-        decimal earlierLineTotal, decimal amount, Business shop)
+        decimal earlierLineTotal, decimal amount, Business shop, bool forExchange = false)
     {
         var credit = sale.CreditDueDate.HasValue;
         var history = await db.RetailCashReturns.AsNoTracking().Where(x => x.BusinessId == sale.BusinessId &&
@@ -303,7 +308,8 @@ public static class RetailCashSales
         return RetailRefundAllocation.Quote(sale.Total - earlierLineTotal,
             cash - history.Sum(x => x.CashRefundAmount ?? (credit ? 0m : x.Total)),
             upi - history.Sum(x => x.UpiRefundAmount ?? 0m), amount,
-            shop.ReturnsEnabled && shop.CashRefundEnabled, shop.ReturnsEnabled && shop.UpiRefundEnabled);
+            forExchange || shop.ReturnsEnabled && shop.CashRefundEnabled,
+            forExchange || shop.ReturnsEnabled && shop.UpiRefundEnabled);
     }
 
     public sealed record ReturnEstimateRequest(long LocationId, List<ReturnEstimateLine>? Lines,
@@ -386,15 +392,17 @@ public static class RetailCashSales
     }
 
     public sealed record ExchangeEstimateRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements,
-        int? PricingRevision = null, decimal DiscountAmount = 0m);
+        int? PricingRevision = null, decimal DiscountAmount = 0m, bool PreviewPaymentAllocation = false);
 
     public sealed record ExchangePostRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements,
         string RequestKey, string Reason, decimal ExpectedSettlement, bool SettlementConfirmed,
         int? PricingRevision = null, decimal DiscountAmount = 0m);
 
     private static Task<IResult> EstimateExchange(long businessId, long receiptId,
-        ExchangeEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
-        Exchange(businessId, receiptId, request, user, db, config, null);
+        ExchangeEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config, IWebHostEnvironment environment) =>
+        request.PreviewPaymentAllocation && !UnifiedRefundEnabled(config, environment)
+            ? Task.FromResult(PaymentWorkflowPending())
+            : Exchange(businessId, receiptId, request, user, db, config, null);
 
     private static Task<IResult> PostExchange(long businessId, long receiptId,
         ExchangePostRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config) =>
@@ -435,8 +443,9 @@ public static class RetailCashSales
     // development posting request writes documents, within this one transaction.
     private static async Task<IResult> Exchange(long businessId, long receiptId,
         ExchangeEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config,
-        ExchangePostRequest? posting)
+        ExchangePostRequest? posting, bool credit = false)
     {
+        var previewAllocation = posting is null && request.PreviewPaymentAllocation;
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
             return Results.NotFound();
         var returns = request.Returns;
@@ -459,7 +468,8 @@ public static class RetailCashSales
         {
             var shop = await Shop(db, businessId, actor, request.LocationId, ownerOnly: true);
             if (shop is null) return Results.NotFound();
-            var original = await CashOnly(db).Include(x => x.Lines).SingleOrDefaultAsync(x =>
+            var original = await db.RetailCashSales.AsNoTracking().Where(x => x.CreditDueDate.HasValue == credit)
+                .Include(x => x.Lines).SingleOrDefaultAsync(x =>
                 x.BusinessId == businessId && x.Id == receiptId && x.LocationId == request.LocationId);
             if (original is null) return Results.NotFound();
             if (posting is not null)
@@ -498,9 +508,9 @@ public static class RetailCashSales
                     x.CashierId == actor && x.RequestKey == posting.RequestKey))
                     return Results.Conflict(new { message = "Exchange key belongs to an existing sale." });
             }
-            if (HasNewPaymentMethod(original) ||
+            if (!previewAllocation && (credit || HasNewPaymentMethod(original) ||
                 await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.SaleId == original.Id &&
-                    x.CashRefundAmount != null)) return PaymentWorkflowPending();
+                    x.CashRefundAmount != null))) return PaymentWorkflowPending();
             if (InventoryPolicy.HasUntrackedLines(original) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
             // Returns of replacement invoices are a separate settlement policy.
@@ -557,7 +567,8 @@ public static class RetailCashSales
                     stock.GetValueOrDefault(group.Key) + restocks.GetValueOrDefault(group.Key))
                     return Results.Conflict(new { message = "Insufficient replacement stock.", productId = group.Key });
 
-            var returnCosts = await OriginalStockCosts(db, businessId, request.LocationId, "CashSaleLine", record.Lines);
+            var returnCosts = await OriginalStockCosts(db, businessId, request.LocationId,
+                credit ? "CreditSaleLine" : "CashSaleLine", record.Lines);
             var restockValues = new Dictionary<long, (decimal Quantity, decimal? Value)>();
             foreach (var line in record.Lines.Where(x => x.Restock))
             {
@@ -572,6 +583,27 @@ public static class RetailCashSales
                 request.DiscountAmount, restockValues);
             if (pricingError is not null) return pricingError;
             var difference = replacement.Total - returnTotal;
+            if (previewAllocation)
+            {
+                // A return first reduces the original unpaid balance; only previously paid
+                // value can fund the new invoice. No money, stock or invoice is posted here.
+                var allocation = await RefundQuote(db, original, earlier.Sum(x => x.Amount), returnTotal, shop, forExchange: true);
+                var settlement = allocation is null ? null : RetailExchangeSettlement.Quote(allocation, replacement.Total,
+                    shop.CashSalesEnabled, shop.UpiPaymentsEnabled, shop.CashRefundEnabled, shop.UpiRefundEnabled);
+                if (settlement is null)
+                    return Results.Conflict(new { message = "Original payments or return history require reconciliation." });
+                await tx.CommitAsync();
+                return Results.Ok(new { receiptId, original.CurrencyCode, ReturnTotal = returnTotal,
+                    ReplacementTotal = replacement.Total, GrossDifference = difference,
+                    Difference = settlement.CollectionAmount - settlement.RefundAmount,
+                    Settlement = settlement.CollectionAmount > 0m ? "Collect" : settlement.RefundAmount > 0m ? "Refund" : "Even",
+                    PaymentAllocation = settlement, replacement.PricingRevision, replacement.DiscountAmount,
+                    MaximumDiscount = maximumDiscount, ReturnLines = returnLines,
+                    ReplacementLines = replacement.Lines.Select(x => new { x.ProductId, x.ProductName,
+                        x.Quantity, x.UnitCode, x.UnitPrice, Amount = x.LineTotal,
+                        BaseQuantity = x.Quantity * (x.ConversionFactor ?? 1m) }),
+                    CanPost = false, PreviewOnly = true });
+            }
             if (posting is not null)
             {
                 if (difference < 0m && !shop.CashRefundEnabled)

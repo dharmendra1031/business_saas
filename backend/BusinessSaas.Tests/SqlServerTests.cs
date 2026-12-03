@@ -4998,6 +4998,31 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(400m, await ExpectedCash());
         var updated = await owner.GetFromJsonAsync<JsonElement>(invoicePath + "?locationId=" + locationId);
         Assert.Equal(200m, updated.GetProperty("outstanding").GetDecimal());
+        // A 500 return offsets 200 unpaid credit, leaving only 300 toward
+        // a replacement invoice of 400. The actual collection is 100.
+        var exchangeRequest = new { locationId, previewPaymentAllocation = true,
+            returns = new[] { new { lineId, quantity = 5m, restock = true } },
+            replacements = new[] { new { productId, quantity = 4m, expectedUnitPrice = 100m, expectedInventoryMode = "StockManaged" } } };
+        var exchange = await ExpectPost(invoicePath + "/exchange-estimate", exchangeRequest);
+        Assert.False(exchange.GetProperty("canPost").GetBoolean());
+        Assert.True(exchange.GetProperty("previewOnly").GetBoolean());
+        Assert.Equal(-100m, exchange.GetProperty("grossDifference").GetDecimal());
+        Assert.Equal(100m, exchange.GetProperty("difference").GetDecimal());
+        var exchangeAllocation = exchange.GetProperty("paymentAllocation");
+        Assert.Equal(200m, exchangeAllocation.GetProperty("creditAdjustment").GetDecimal());
+        Assert.Equal(300m, exchangeAllocation.GetProperty("appliedToReplacement").GetDecimal());
+        Assert.Equal(100m, exchangeAllocation.GetProperty("collectionAmount").GetDecimal());
+        Assert.Equal(0m, exchangeAllocation.GetProperty("refundAmount").GetDecimal());
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, invoicePath + "/exchange-estimate", exchangeRequest)).StatusCode);
+        Assert.Equal(400m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId));
+            Assert.Equal(10m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+        }
         var quote = await ExpectPost(invoicePath + "/return-estimate",
             new { locationId, previewPaymentAllocation = true, lines = new[] { new { lineId, quantity = 5m } } });
         Assert.True(quote.GetProperty("canPost").GetBoolean());
