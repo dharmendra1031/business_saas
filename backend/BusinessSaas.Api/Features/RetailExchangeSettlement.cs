@@ -53,6 +53,27 @@ public sealed record RetailExchangeSettlement(decimal CreditAdjustment, decimal 
 public sealed record RetailExchangePostingAllocation(decimal CreditAdjustment, decimal AppliedToReplacement,
     decimal CashSettlement, decimal UpiSettlement)
 {
+    public static RetailExchangePostingAllocation? FromRecord(Data.RetailCashReturn record) =>
+        record.CreditAdjustmentAmount is decimal adjustment && record.ExchangeAppliedAmount is decimal applied &&
+        record.NetCashSettlement is decimal cash && record.NetUpiSettlement is decimal upi
+            ? new(adjustment, applied, cash, upi) : null;
+
+    public static bool MatchesPosted(Data.RetailCashReturn record, Data.RetailCashSale replacement)
+    {
+        if (record.BusinessId != replacement.BusinessId || record.ReplacementSaleId != replacement.Id ||
+            record.SaleId == replacement.Id || replacement.CreditDueDate.HasValue || record.Total < 0m ||
+            record.NetCashSettlement is not decimal cash || replacement.Tendered != Math.Max(0m, cash))
+            return false;
+        if (record.ExchangeAppliedAmount is null && record.NetUpiSettlement is null)
+            return record.CashRefundAmount is null && record.UpiRefundAmount is null &&
+                record.CreditAdjustmentAmount is null && cash == replacement.Total - record.Total;
+        var allocation = FromRecord(record);
+        return allocation is not null && allocation.MatchesDocuments(record.Total, replacement.Total) &&
+            record.CashRefundAmount == allocation.CashRefund && record.UpiRefundAmount == allocation.UpiRefund &&
+            record.RegisterSessionId == replacement.RegisterSessionId &&
+            (cash != 0m || record.RegisterSessionId is null);
+    }
+
     public decimal CashRefund => Math.Max(0m, -CashSettlement);
     public decimal UpiRefund => Math.Max(0m, -UpiSettlement);
     public decimal CashCollected => Math.Max(0m, CashSettlement);

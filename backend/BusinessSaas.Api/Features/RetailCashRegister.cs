@@ -274,13 +274,19 @@ public static class RetailCashRegister
             await linkedReturns.AnyAsync(r => r.BusinessId != businessId ||
                 r.ActorUserId != session.ActorUserId || r.PostedAtUtc < session.OpenedAtUtc ||
                 r.PostedAtUtc > cutoff ||
-                (r.CashRefundAmount == null ? !cashDocuments.Any(s => s.Id == r.SaleId) :
+                (r.ExchangeAppliedAmount != null ?
+                    r.NetCashSettlement == null || r.NetCashSettlement == 0m ||
+                    !sales.Any(s => s.Id == r.SaleId && s.BusinessId == businessId &&
+                        s.LocationId == locationId && s.CurrencyCode == session.CurrencyCode) :
+                    r.CashRefundAmount == null ? !cashDocuments.Any(s => s.Id == r.SaleId) :
                     r.CashRefundAmount <= 0m || !sales.Any(s => s.Id == r.SaleId && s.BusinessId == businessId &&
                         s.LocationId == locationId && s.CurrencyCode == session.CurrencyCode)) ||
                 (r.ReplacementSaleId == null && r.NetCashSettlement != null) ||
                 (r.ReplacementSaleId != null && (r.NetCashSettlement == null ||
                     !linkedSales.Any(s => s.Id == r.ReplacementSaleId &&
-                        s.Total - r.Total == r.NetCashSettlement))), cancellationToken) ||
+                        (r.ExchangeAppliedAmount == null ? s.Total - r.Total == r.NetCashSettlement :
+                            s.Total == r.ExchangeAppliedAmount + (r.NetCashSettlement > 0m ? r.NetCashSettlement : 0m) +
+                                (r.NetUpiSettlement > 0m ? r.NetUpiSettlement : 0m))))), cancellationToken) ||
             await payments.AnyAsync(x => x.Method != "Cash" || x.BusinessId != businessId || x.ActorUserId != session.ActorUserId ||
                 x.PostedAtUtc < session.OpenedAtUtc ||
                 x.PostedAtUtc > cutoff ||

@@ -25,7 +25,7 @@ public static class CreditCollections
     {
         var received = await Payments(db, businessId, saleId).SumAsync(x => (decimal?)x.Amount, cancellationToken) ?? 0m;
         var refunded = await db.RetailCashReturns.Where(x => x.BusinessId == businessId && x.SaleId == saleId)
-            .SumAsync(x => (decimal?)((x.CashRefundAmount ?? 0m) + (x.UpiRefundAmount ?? 0m)), cancellationToken) ?? 0m;
+            .SumAsync(x => (decimal?)((x.CashRefundAmount ?? 0m) + (x.UpiRefundAmount ?? 0m) + (x.ExchangeAppliedAmount ?? 0m)), cancellationToken) ?? 0m;
         return received - refunded;
     }
 

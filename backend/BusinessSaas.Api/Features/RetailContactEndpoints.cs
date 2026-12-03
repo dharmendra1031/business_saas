@@ -202,7 +202,7 @@ public static class RetailContactEndpoints
                                  where returned.BusinessId == businessId
                                  group returned by sale.CurrencyCode into amounts
                                  select new { CurrencyCode = amounts.Key, Returned = amounts.Sum(r => r.Total),
-                                     Refunded = amounts.Sum(r => (r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m)) })
+                                     Refunded = amounts.Sum(r => (r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m) + (r.ExchangeAppliedAmount ?? 0m)) })
                 .ToDictionaryAsync(x => x.CurrencyCode, cancellationToken);
             var items = await invoices.OrderByDescending(x => x.Id).Skip((page - 1) * size)
                 .Take(size + 1).Select(x => new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
@@ -211,7 +211,7 @@ public static class RetailContactEndpoints
                         (db.RetailCreditPayments.Where(p => p.BusinessId == businessId && p.SaleId == x.Id)
                             .Sum(p => (decimal?)p.Amount) ?? 0m) -
                         (db.RetailCashReturns.Where(r => r.BusinessId == businessId && r.SaleId == x.Id)
-                            .Sum(r => (decimal?)((r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m))) ?? 0m),
+                            .Sum(r => (decimal?)((r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m) + (r.ExchangeAppliedAmount ?? 0m))) ?? 0m),
                     Returned = db.RetailCashReturns.Where(r => r.BusinessId == businessId && r.SaleId == x.Id)
                         .Sum(r => (decimal?)r.Total) ?? 0m
                 }).ToListAsync(cancellationToken);

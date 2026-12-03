@@ -50,10 +50,7 @@ public sealed record RetailReceiptReportData(
                 line.ProductSku ?? "", line.UnitCode ?? ""))
             .ToArray();
         var credit = sale.CreditDueDate.HasValue;
-        if (exchange is not null && (credit || exchange.BusinessId != sale.BusinessId ||
-            exchange.ReplacementSaleId != sale.Id || exchange.SaleId == sale.Id || exchange.Total < 0m ||
-            exchange.NetCashSettlement != sale.Total - exchange.Total ||
-            sale.Tendered != Math.Max(0m, exchange.NetCashSettlement.GetValueOrDefault())))
+        if (exchange is not null && !RetailExchangePostingAllocation.MatchesPosted(exchange, sale))
             throw new InvalidOperationException("Posted exchange amounts require reconciliation.");
         var mixed = exchange is null && (sale.InitialUpiAmount > 0m || credit && sale.InitialCashAmount > 0m);
         RetailInitialPayment? payment = null;
@@ -77,7 +74,12 @@ public sealed record RetailReceiptReportData(
                 "\nPaid: " + Amount(payment.Cash + payment.Upi) + "\nOutstanding: " + Amount(payment.Outstanding) +
                 (credit ? "\nDue date: " + sale.CreditDueDate!.Value.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) : "") +
                 "\nStatus: " + (payment.Outstanding == 0m ? "Paid" : "Partial")
-            : "";
+            : exchange?.ExchangeAppliedAmount is not null
+                ? "Exchange payment at issue" + "\nCredit adjustment: " + Amount(exchange.CreditAdjustmentAmount!.Value) +
+                    "\nApplied to replacement: " + Amount(exchange.ExchangeAppliedAmount.Value) +
+                    "\nUPI collected: " + Amount(Math.Max(0m, exchange.NetUpiSettlement!.Value)) +
+                    "\nUPI refunded: " + Amount(Math.Max(0m, -exchange.NetUpiSettlement.Value))
+                : "";
 
         var receiptZone = sale.TimeZoneId is null
             ? timeZone : TimeZoneInfo.FindSystemTimeZoneById(sale.TimeZoneId);

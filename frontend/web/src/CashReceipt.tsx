@@ -28,7 +28,9 @@ export interface Receipt {
   paymentStatus?: 'Paid' | 'Partial' | 'Unpaid'
   netInvoiceAmount?: number
   netSettledAmount?: number
-  exchange?: { originalSaleId: number; returnId: number; returnTotal: number; difference: number } | null
+  exchange?: { originalSaleId: number; returnId: number; returnTotal: number; difference: number;
+    netCashSettlement?: number | null; netUpiSettlement?: number | null;
+    exchangeAppliedAmount?: number | null; creditAdjustmentAmount?: number | null } | null
   requestKey?: string
   businessName?: string | null
   locationName?: string | null
@@ -859,7 +861,11 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
     {receipt.exchange ? <p><strong>Replacement invoice total {money(receipt.total)}</strong><br />
       Original invoice #{receipt.exchange.originalSaleId} · Return #{receipt.exchange.returnId}<br />
       Return value {money(receipt.exchange.returnTotal)}<br />
-      {receipt.exchange.difference > 0 ? 'Cash collected ' + money(receipt.exchange.difference) :
+      {receipt.exchange.exchangeAppliedAmount != null ? <>
+        {t('posReturn.creditAdjustment')}: {money(receipt.exchange.creditAdjustmentAmount ?? 0)}<br />
+        {t('posExchange.appliedValue')}: {money(receipt.exchange.exchangeAppliedAmount)}<br />
+        Cash settlement: {money(receipt.exchange.netCashSettlement ?? 0)} · UPI settlement: {money(receipt.exchange.netUpiSettlement ?? 0)}
+      </> : receipt.exchange.difference > 0 ? 'Cash collected ' + money(receipt.exchange.difference) :
         receipt.exchange.difference < 0 ? 'Cash refunded ' + money(-receipt.exchange.difference) : 'No cash settlement'}</p> :
       mixed ? <p><strong>Total {money(receipt.total)}</strong><br />
       Cash payment {money(receipt.initialCashAmount ?? 0)} · UPI payment {money(receipt.initialUpiAmount ?? 0)}<br />
