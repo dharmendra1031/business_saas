@@ -272,6 +272,7 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.Property<bool>("ReturnsEnabled").HasColumnType("bit");
                     b.Property<bool>("CashRefundEnabled").HasColumnType("bit");
+                    b.Property<bool>("UpiRefundEnabled").HasColumnType("bit");
                     b.Property<bool>("UpiPaymentsEnabled").HasColumnType("bit");
                     b.Property<bool>("PartialPaymentsEnabled").HasColumnType("bit");
 

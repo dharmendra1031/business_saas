@@ -90,6 +90,7 @@ public sealed class Business
     public bool CreditSalesEnabled { get; set; }
     public bool ReturnsEnabled { get; set; } = true;
     public bool CashRefundEnabled { get; set; } = true;
+    public bool UpiRefundEnabled { get; set; }
     // Saved preferences only until the complete payment workflow is released.
     public bool UpiPaymentsEnabled { get; set; }
     public bool PartialPaymentsEnabled { get; set; }

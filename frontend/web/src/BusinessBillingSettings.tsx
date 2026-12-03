@@ -23,6 +23,8 @@ interface BillingSettings extends PricingSettings {
   creditSalesEnabled: boolean
   returnsEnabled?: boolean
   cashRefundEnabled?: boolean
+  upiRefundEnabled?: boolean
+  upiRefundAvailable?: boolean
   upiPaymentsEnabled?: boolean
   partialPaymentsEnabled?: boolean
   upiAvailable?: boolean
@@ -45,6 +47,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [creditEnabled, setCreditEnabled] = useState(false)
   const [returnsEnabled, setReturnsEnabled] = useState(true)
   const [cashRefundEnabled, setCashRefundEnabled] = useState(true)
+  const [upiRefundEnabled, setUpiRefundEnabled] = useState(false)
   const [upiEnabled, setUpiEnabled] = useState(false)
   const [partialEnabled, setPartialEnabled] = useState(false)
   const [pricing, setPricing] = useState<PricingSettings | null>(null)
@@ -60,6 +63,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
     returnsEnabled !== (settings.returnsEnabled ?? true) ||
     upiEnabled !== (settings.upiPaymentsEnabled ?? false) ||
     partialEnabled !== (settings.partialPaymentsEnabled ?? false) ||
+    upiRefundEnabled !== (settings.upiRefundEnabled ?? false) ||
     cashRefundEnabled !== (settings.cashRefundEnabled ?? true) || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
     pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit ||
     (!!settings.inventoryModesAvailable && inventoryMode !== (settings.defaultInventoryMode ?? 'StockManaged')))
@@ -79,6 +83,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
         setCreditEnabled(result.creditSalesEnabled)
         setReturnsEnabled(result.returnsEnabled ?? true)
         setCashRefundEnabled(result.cashRefundEnabled ?? true)
+        setUpiRefundEnabled(result.upiRefundEnabled ?? false)
         setUpiEnabled(result.upiPaymentsEnabled ?? false)
         setPartialEnabled(result.partialPaymentsEnabled ?? false)
         setInventoryMode(result.defaultInventoryMode ?? 'StockManaged')
@@ -104,6 +109,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
             ...(settings.cashRegisterEnabled !== undefined ? { cashRegisterEnabled: registerEnabled } : {}),
             creditSalesEnabled: creditEnabled,
             returnsEnabled, cashRefundEnabled,
+            ...(settings.upiRefundEnabled !== undefined ? { upiRefundEnabled } : {}),
             ...(settings.upiPaymentsEnabled !== undefined ? { upiPaymentsEnabled: upiEnabled } : {}),
             ...(settings.partialPaymentsEnabled !== undefined ? { partialPaymentsEnabled: partialEnabled } : {}),
             allowProductPriceEditing: pricing?.allowProductPriceEditing,
@@ -123,6 +129,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       setCreditEnabled(result.settings.creditSalesEnabled)
       setReturnsEnabled(result.settings.returnsEnabled ?? true)
       setCashRefundEnabled(result.settings.cashRefundEnabled ?? true)
+      setUpiRefundEnabled(result.settings.upiRefundEnabled ?? false)
       setUpiEnabled(result.settings.upiPaymentsEnabled ?? false)
       setPartialEnabled(result.settings.partialPaymentsEnabled ?? false)
       setInventoryMode(result.settings.defaultInventoryMode ?? 'StockManaged')
@@ -224,6 +231,12 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
             disabled={!returnsEnabled} onChange={event => setCashRefundEnabled(event.target.checked)} />
           <label htmlFor="billing-cash-refund-toggle" className="form-check-label">{t('refund.cash')}</label>
         </div>
+        {settings.upiRefundEnabled !== undefined && <div className="form-check form-switch mb-2">
+          <input id="billing-upi-refund-toggle" className="form-check-input" type="checkbox" checked={upiRefundEnabled}
+            disabled={!returnsEnabled} onChange={event => setUpiRefundEnabled(event.target.checked)} />
+          <label htmlFor="billing-upi-refund-toggle" className="form-check-label">{t('refund.upi')}</label>
+          {!settings.upiRefundAvailable && <span className="d-block small text-body-secondary">{t('refund.pendingRelease')}</span>}
+        </div>}
         <p className="small text-body-secondary mb-0">{t('refund.settingsHelp')}</p>
       </fieldset>}
       {settings.inventoryModesAvailable && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>

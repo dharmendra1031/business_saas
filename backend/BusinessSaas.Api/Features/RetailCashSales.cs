@@ -279,7 +279,8 @@ public static class RetailCashSales
     }
 
     public sealed record ReturnEstimateLine(long LineId, decimal Quantity);
-    public sealed record ReturnEstimateRequest(long LocationId, List<ReturnEstimateLine>? Lines);
+    public sealed record ReturnEstimateRequest(long LocationId, List<ReturnEstimateLine>? Lines,
+        bool PreviewPaymentAllocation = false);
 
     // Read-only estimate of the original sale; not a refund authorization or posting.
     private static Task<IResult> EstimateReturn(long businessId, long receiptId,
@@ -302,7 +303,7 @@ public static class RetailCashSales
             .Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
                 x.LocationId == request.LocationId);
         if (sale is null) return Results.NotFound();
-        if (HasNewPaymentMethod(sale)) return PaymentWorkflowPending();
+        if (HasNewPaymentMethod(sale) && !request.PreviewPaymentAllocation) return PaymentWorkflowPending();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
         if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
@@ -333,6 +334,33 @@ public static class RetailCashSales
             estimates.Add(new { item.LineId, item.Quantity, Amount = amount,
                 CanRestock = line.InventoryMode == "StockManaged" });
             total += amount;
+        }
+        if (request.PreviewPaymentAllocation)
+        {
+            // Quote only: legacy posting has no allocation fields and must not be
+            // used to post this quote. Exchanges retain their existing cash policy.
+            var history = await db.RetailCashReturns.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.SaleId == receiptId).Select(x => new { x.Total, x.ReplacementSaleId }).ToListAsync();
+            if (history.Any(x => x.ReplacementSaleId != null) || history.Sum(x => x.Total) != earlier.Sum(x => x.Amount))
+                return PaymentWorkflowPending();
+            var collected = credit ? await CreditCollections.Payments(db, businessId, receiptId)
+                .GroupBy(x => x.Method).Select(g => new { Method = g.Key, Amount = g.Sum(x => x.Amount) }).ToListAsync() : null;
+            if (collected?.Any(x => x.Method != "Cash" && x.Method != "UPI" || x.Amount < 0m) == true)
+                return Results.Conflict(new { message = "Payment history requires reconciliation." });
+            var cash = sale.InitialCashAmount ?? (credit ? 0m : sale.Total);
+            var upi = sale.InitialUpiAmount ?? 0m;
+            cash += collected?.Where(x => x.Method == "Cash").Sum(x => x.Amount) ?? 0m;
+            upi += collected?.Where(x => x.Method == "UPI").Sum(x => x.Amount) ?? 0m;
+            // Prior standalone legacy credit returns are unpaid adjustments;
+            // prior standalone legacy cash returns reduce the refundable cash.
+            var priorTotal = history.Sum(x => x.Total);
+            var quote = RetailRefundAllocation.Quote(sale.Total - priorTotal,
+                cash - (credit ? 0m : priorTotal), upi, total,
+                shop.ReturnsEnabled && shop.CashRefundEnabled, shop.ReturnsEnabled && shop.UpiRefundEnabled);
+            if (quote is null)
+                return Results.Conflict(new { message = "Payment or return balance requires reconciliation." });
+            return Results.Ok(new { receiptId, sale.CurrencyCode, total, lines = estimates,
+                paymentAllocation = quote, canPost = false, previewOnly = true });
         }
         if (credit)
         {
