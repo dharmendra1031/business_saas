@@ -3338,6 +3338,7 @@ try {
     await t.page.locator('#inline-master-code').fill('BOX')
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-unit')?.getAttribute('data-selected-id') === '32')
+    await t.page.getByText('Sale price / BOX (INR, optional)', { exact: true }).waitFor()
 
     await t.page.getByRole('button', { name: '+ Add brand' }).scrollIntoViewIfNeeded()
     const brandLayout = await productLayout()
@@ -3368,6 +3369,7 @@ try {
     await t.page.getByLabel('Conversion factor 1').fill('0')
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Conversion factor 1').fill('0.125')
+    await t.page.getByText('1 ITEM = 0.125 BOX', { exact: true }).waitFor()
     await t.page.getByLabel('Alternate selling price 1').fill('0')
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Alternate selling price 1').fill('150.25')

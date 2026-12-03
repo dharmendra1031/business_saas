@@ -421,7 +421,9 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     }
   }
 
-  const unitSelected = options.units.some(item => item.id === form.unitId)
+  const selectedStockUnit = options.units.find(item => item.id === form.unitId)
+  const baseUnitLabel = selectedStockUnit?.code ?? selectedStockUnit?.name ?? products.find(item => item.id === editingId)?.unitCode ?? 'base unit'
+  const unitSelected = Boolean(selectedStockUnit)
   const activeNodes = options.categories.filter(item => item.isActive)
   const groups = activeNodes.filter(item => item.parentId == null)
   const selectedTrail = classificationTrail(options.categories, form.categoryId)
@@ -482,11 +484,11 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onChange={event => changeForm('name', event.target.value)} />
           </div>
           <div>
-            <label className="form-label" htmlFor="product-price">Sale price ({currencyCode}, optional)</label>
+            <label className="form-label" htmlFor="product-price">Sale price / {baseUnitLabel} ({currencyCode}, optional)</label>
             <input id="product-price" className="form-control" type="number" min={0}
               max={9999999999.99} step="0.01" inputMode="decimal"
               value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
-            <small className="text-muted">Leave blank if not for sale yet. Set a positive price before billing.</small>
+            <small className="text-muted">Enter the price for one {baseUnitLabel}, not the purchase pack. Leave blank if not for sale yet. Set a positive price before billing.</small>
           </div>
           {options.inventoryModesAvailable && <div className="form-wide">
             <label className="form-label" htmlFor="product-inventory-mode">{t('inventory.title')}</label>
@@ -586,7 +588,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               max="9999999999.999" step="0.001" inputMode="decimal"
               disabled={form.inventoryMode === 'Untracked'}
               value={form.reorderLevel} onChange={event => changeForm('reorderLevel', event.target.value)} />
-            <div className="field-help">Leave blank to disable.</div>
+            <div className="field-help">Quantity in {baseUnitLabel}. Leave blank to disable.</div>
           </div>
             </div>
           </details>
@@ -612,7 +614,9 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
                       onChange={id => changeConversion(index, { unitId: id, factor: '', salePrice: '' })} /></td>
                     <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
                       aria-label={`Conversion factor ${index + 1}`} min="0.001" max="9999999.999" step="0.001"
-                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} /></td>
+                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} />
+                      {line.unitId > 0 && Number(line.factor) > 0 && Number.isFinite(Number(line.factor)) &&
+                        <small className="d-block mt-1">1 {options.units.find(unit => unit.id === line.unitId)?.code ?? options.units.find(unit => unit.id === line.unitId)?.name ?? 'alternate unit'} = {line.factor} {baseUnitLabel}</small>}</td>
                     <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
                       aria-label={`Alternate selling price ${index + 1}`} min="0.01" max="9999999999.99" step="0.01"
                       placeholder="Auto" value={line.salePrice}
