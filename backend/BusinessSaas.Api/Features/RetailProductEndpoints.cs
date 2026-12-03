@@ -156,9 +156,7 @@ public static class RetailProductEndpoints
 
             var sku = autoSku ? "" : request.Sku!.Trim().ToUpperInvariant();
             var barcode = NormalizeBarcode(request.Barcode);
-            if (await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
-                (x.Sku == sku || barcode != null && x.Barcode == barcode)))
-                return Results.Conflict(new { message = "SKU or barcode is already used in this business." });
+            var barcodeForms = GlobalProductEndpoints.BarcodeForms(barcode);
 
             if (!await ValidReferences(db, businessId, request.CategoryId, request.UnitId, request.BrandId, true))
                 return Results.BadRequest(new { message = "Select an active category and unit from this business." });
@@ -185,6 +183,11 @@ public static class RetailProductEndpoints
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
+                // Validate equivalent GTIN representations inside the same serializable transaction.
+                if (await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
+                    (x.Sku == sku || barcode != null && (x.Barcode == barcode ||
+                        x.Barcode != null && barcodeForms.Contains(x.Barcode)))))
+                    return Results.Conflict(new { message = "SKU or barcode is already used in this business." });
                 if (await RemainingProductSlots(db, businessId) is <= 0)
                     return ProductLimitConflict();
                 var defaultMode = await InventoryPolicy.ReadDefault(db, businessId);
@@ -297,8 +300,12 @@ public static class RetailProductEndpoints
                 var barcode = NormalizeBarcode(request.Barcode);
                 if (product.GlobalProductId != null && (product.UnitId != request.UnitId || product.Barcode != barcode))
                     return Results.Conflict(new { message = "Catalogue-linked barcode and stock unit cannot change." });
+                // Preserve edits to legacy records with unchanged barcode; never introduce a new alias collision.
+                var barcodeForms = barcode == product.Barcode ? Array.Empty<string>() :
+                    GlobalProductEndpoints.BarcodeForms(barcode);
                 if (await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
-                    x.Id != productId && (x.Sku == sku || barcode != null && x.Barcode == barcode)))
+                    x.Id != productId && (x.Sku == sku || barcode != null && (x.Barcode == barcode ||
+                        x.Barcode != null && barcodeForms.Contains(x.Barcode)))))
                     return Results.Conflict(new { message = "SKU or barcode is already used in this business." });
 
                 // Existing active products may retain inactive historical masters when editing.

@@ -416,6 +416,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(localId, lookup.GetProperty("items")[0].GetProperty("id").GetInt64());
         Assert.Equal("BOX", lookup.GetProperty("items")[0].GetProperty("unitCode").GetString());
         Assert.Empty(lookup.GetProperty("items")[0].GetProperty("conversions").EnumerateArray());
+        var adoptedItem = lookup.GetProperty("items")[0];
+        foreach (var equivalentBarcode in new[] { "96385074", "000096385074", "0000096385074", "00000096385074" })
+        {
+            using var duplicate = await Post(owner, $"/api/businesses/{ids[0]}/products", new
+            {
+                name = "Duplicate catalogue identity", sku = "QA-ALIAS-DUP", barcode = equivalentBarcode,
+                categoryId = adoptedItem.GetProperty("categoryId").GetInt64(),
+                unitId = adoptedItem.GetProperty("unitId").GetInt64(), salePrice = 15m
+            });
+            Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        }
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
