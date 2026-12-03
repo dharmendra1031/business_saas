@@ -1715,11 +1715,63 @@ try {
     await cart.getByText('Return #81 recorded: INR 50.00', { exact: true }).waitFor()
     await cart.getByText('Sold: 2 · Returned: 1 · Remaining: 1 PCS', { exact: true }).waitFor()
     assert.equal(posts, 1)
+    let exchangePosts = 0
+    let savedExchange = null
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42?*', route =>
+      response(route, 200, { ...invoice, businessId: 1, tendered: 100,
+        lines: [{ id: 1, productName: 'Return Test Item', unitCode: 'PCS', unitPrice: 50, quantity: 2,
+          lineTotal: 100, returnedQuantity: savedExchange ? 2 : 1, remainingQuantity: savedExchange ? 0 : 1,
+          returnedAmount: savedExchange ? 100 : 50, remainingAmount: savedExchange ? 0 : 50 }] }))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route => {
+      const request = route.request().postDataJSON()
+      assert.equal(request.locationId, 1)
+      assert.deepEqual(request.returns, [{ lineId: 1, quantity: 1, restock: true }])
+      assert.deepEqual(request.replacements, [{ productId: 451, quantity: 2, expectedUnitPrice: 50,
+        expectedBaseUnitCode: 'PCS', expectedInventoryMode: 'StockManaged' }])
+      return response(route, 200, { currencyCode: 'INR', returnTotal: 50, replacementTotal: 100,
+        difference: 50, settlement: 'Collect', canPost: true })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges', route => {
+      exchangePosts++
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedSettlement, 50)
+      assert.equal(request.settlementConfirmed, true)
+      savedExchange = { returnId: 82, originalSaleId: 42, replacementSaleId: 43,
+        requestKey: request.requestKey, reason: request.reason, currencyCode: 'INR',
+        returnTotal: 50, replacementTotal: 100, difference: 50, settlement: 'Collect' }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges?*', route => {
+      assert.equal(new URL(route.request().url()).searchParams.get('requestKey'), savedExchange.requestKey)
+      return response(route, 200, savedExchange)
+    })
+    await cart.getByRole('button', { name: 'Exchange', exact: true }).click()
+    const exchange = cart.getByRole('region', { name: 'Exchange estimate' })
+    const exchangeQty = exchange.getByRole('spinbutton', { name: 'Exchange quantity for Return Test Item' })
+    assert.equal(await exchangeQty.inputValue(), '0')
+    await exchangeQty.fill('1')
+    await exchange.getByLabel('Exchange condition for Return Test Item').selectOption('restock')
+    await exchange.getByRole('button', { name: 'Add replacement' }).click()
+    await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Return Test Item/ }).click()
+    await exchange.getByRole('spinbutton', { name: 'Replacement quantity for Return Test Item' }).fill('2')
+    await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
+    await exchange.getByText('Estimated collection: INR 50.00').waitFor()
+    assert.equal(exchangePosts, 0)
+    await exchange.getByLabel('Exchange reason').fill('Customer exchange')
+    await exchange.getByRole('checkbox').check()
+    await exchange.getByRole('button', { name: 'Record exchange' }).click()
+    const exchangeRecovery = cart.getByRole('region', { name: 'Exchange recovery' })
+    await exchangeRecovery.getByRole('alert').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'New Sale', exact: true }).isDisabled(), true)
+    await exchangeRecovery.getByRole('button', { name: 'Check posted exchange' }).click()
+    await cart.getByText('Exchange recorded: Return #82, replacement invoice #43.', { exact: true }).waitFor()
+    await cart.getByText('Sold: 2 · Returned: 2 · Remaining: 0 PCS', { exact: true }).waitFor()
+    assert.equal(exchangePosts, 1)
     await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
     await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
     await t.check()
     await t.context.close()
-    console.log('PASS Owner POS invoice search, return binding, quantity guard and refund recovery (mocked API)')
+    console.log('PASS Owner POS invoice search, return binding, quantity guard, refund and exchange recovery (mocked API)')
   }
 
   {
