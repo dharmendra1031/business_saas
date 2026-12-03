@@ -152,10 +152,11 @@ public static class RetailCashSales
         var lines = sale.Lines.OrderBy(x => x.Id).ToArray();
         // Older single-item checkout clients read these four fields from the receipt header.
         var first = lines.First();
-        var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, sale.CreditDueDate.HasValue,
-            creditPaid, returns?.Sum(x => x.Amount) ?? 0m);
+        var settlement = RetailInvoiceSettlement.FromPostedAmounts(sale.Total, sale.CreditDueDate.HasValue,
+            sale.InitialCashAmount, sale.InitialUpiAmount, creditPaid, returns?.Sum(x => x.Amount) ?? 0m);
         return new { sale.Id, sale.BusinessId, sale.LocationId, sale.CashierId, sale.RequestKey,
             sale.Tendered, sale.Total, sale.DiscountAmount, sale.PricingRevision,
+            sale.InitialCashAmount, sale.InitialUpiAmount,
             Subtotal = sale.Total + sale.DiscountAmount, sale.CurrencyCode, sale.CustomerId, sale.CustomerName,
             sale.BusinessName, sale.LocationName, sale.TimeZoneId, sale.CreditDueDate,
             paymentMethod = sale.CreditDueDate.HasValue ? "Credit" : "Cash",
@@ -324,7 +325,8 @@ public static class RetailCashSales
         if (credit)
         {
             var paid = await CreditCollections.PaidAsync(db, businessId, sale.Id) ?? 0m;
-            var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, earlier.Sum(x => x.Amount));
+            var settlement = RetailInvoiceSettlement.FromPostedAmounts(sale.Total, true,
+                sale.InitialCashAmount, sale.InitialUpiAmount, paid, earlier.Sum(x => x.Amount));
             if (!settlement.CanAdjustUnpaid(total))
                 return Results.Conflict(new { message = "Return exceeds unpaid credit. A separate refund settlement is required." });
         }
@@ -839,7 +841,8 @@ public static class RetailCashSales
             {
                 var paid = await CreditCollections.PaidAsync(db, businessId, sale.Id) ?? 0m;
                 var credited = await CreditCollections.ReturnedAsync(db, businessId, sale.Id) ?? 0m;
-                var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, credited);
+                var settlement = RetailInvoiceSettlement.FromPostedAmounts(sale.Total, true,
+                    sale.InitialCashAmount, sale.InitialUpiAmount, paid, credited);
                 if (credited != earlier.Sum(x => x.Amount) || !settlement.CanAdjustUnpaid(record.Total))
                     return Results.Conflict(new { code = "RETURN_REJECTED", message = "Return exceeds unpaid credit or requires reconciliation. Separate refund settlement is required." });
             }
@@ -952,7 +955,7 @@ public static class RetailCashSales
                     where status == "All" || returnStatus == status
                     select new { sale.Id, sale.LocationId, sale.LocationName, sale.CustomerId, sale.CustomerName,
                         sale.CurrencyCode, sale.Total, sale.PostedAtUtc, sale.CreditDueDate,
-                        Status = returnStatus };
+                        sale.InitialCashAmount, sale.InitialUpiAmount, Status = returnStatus };
 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         try
@@ -989,8 +992,8 @@ public static class RetailCashSales
             return Results.Ok(new { total, page, pageSize,
                 totals = totals.Select(x => new { x.CurrencyCode, x.Total, x.Cash, x.Credit }),
                 items = items.Select(x => {
-                    var settlement = RetailInvoiceSettlement.FromLegacy(x.Total, x.CreditDueDate.HasValue,
-                        paid.GetValueOrDefault(x.Id), returnedAmounts.GetValueOrDefault(x.Id));
+                    var settlement = RetailInvoiceSettlement.FromPostedAmounts(x.Total, x.CreditDueDate.HasValue,
+                        x.InitialCashAmount, x.InitialUpiAmount, paid.GetValueOrDefault(x.Id), returnedAmounts.GetValueOrDefault(x.Id));
                     return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
                         x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
                         x.Status, PaymentMethod = x.CreditDueDate == null ? "Cash" : "Credit",
@@ -1039,7 +1042,7 @@ public static class RetailCashSales
                     join link in exchangeLinks on (long?)sale.Id equals link.ReplacementSaleId into links
                     from link in links.DefaultIfEmpty()
                     select new { sale.CurrencyCode, Amount = sale.Total, Kind = 0,
-                        CashIn = link == null ? sale.Total : link.NetCashSettlement > 0 ? link.NetCashSettlement.Value : 0m,
+                        CashIn = link == null ? (sale.InitialCashAmount ?? sale.Total) : link.NetCashSettlement > 0 ? link.NetCashSettlement.Value : 0m,
                         CashOut = 0m };
         // Refunds belong to their own posting date, including returns of older sales.
         var refunds = from r in db.RetailCashReturns.AsNoTracking()
@@ -1054,7 +1057,7 @@ public static class RetailCashSales
         {
             var creditSales = scopedSales.Where(x => x.CreditDueDate != null &&
                 x.PostedAtUtc >= start && x.PostedAtUtc < end)
-                .Select(sale => new { sale.CurrencyCode, Amount = sale.Total, Kind = 2, CashIn = 0m, CashOut = 0m });
+                .Select(sale => new { sale.CurrencyCode, Amount = sale.Total, Kind = 2, CashIn = sale.InitialCashAmount ?? 0m, CashOut = 0m });
             var creditReturns = from r in db.RetailCashReturns.AsNoTracking()
                                 join sale in scopedSales.Where(x => x.CreditDueDate != null) on r.SaleId equals sale.Id
                                 where r.BusinessId == businessId && r.PostedAtUtc >= start && r.PostedAtUtc < end
@@ -1520,12 +1523,14 @@ public static class RetailCashSales
                     return Results.BadRequest(new { message = "Choose a due date between today and one year from today." });
                 var creditInvoices = CreditCollections.Invoices(db, businessId, customer!.Id);
                 if (await creditInvoices.AnyAsync(x => (x.CurrencyCode != shop.CurrencyCode || x.CreditDueDate < today) &&
-                    x.Total > (db.RetailCreditPayments.Where(p => p.BusinessId == businessId && p.SaleId == x.Id)
+                    x.Total > (x.InitialCashAmount ?? 0m) + (x.InitialUpiAmount ?? 0m) +
+                        (db.RetailCreditPayments.Where(p => p.BusinessId == businessId && p.SaleId == x.Id)
                         .Sum(p => (decimal?)p.Amount) ?? 0m) +
                         (db.RetailCashReturns.Where(r => r.BusinessId == businessId && r.SaleId == x.Id)
                         .Sum(r => (decimal?)r.Total) ?? 0m)))
                     return Results.Conflict(new { code = "CREDIT_OVERDUE", message = "Outstanding overdue or different-currency credit must be resolved first." });
-                var billed = await creditInvoices.SumAsync(x => (decimal?)x.Total) ?? 0m;
+                var billed = await creditInvoices.SumAsync(x => (decimal?)(x.Total -
+                    (x.InitialCashAmount ?? 0m) - (x.InitialUpiAmount ?? 0m))) ?? 0m;
                 var paid = await CreditCollections.CustomerPayments(db, businessId, customer.Id).SumAsync(x => (decimal?)x.Amount) ?? 0m;
                 var credited = await CreditCollections.CustomerReturns(db, businessId, customer.Id).SumAsync(x => (decimal?)x.Total) ?? 0m;
                 var outstanding = billed - paid - credited;

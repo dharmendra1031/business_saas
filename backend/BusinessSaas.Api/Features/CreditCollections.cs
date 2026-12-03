@@ -92,7 +92,8 @@ public static class CreditCollections
 
                 var paid = await PaidAsync(db, businessId, saleId) ?? 0m;
                 var returned = await ReturnedAsync(db, businessId, saleId) ?? 0m;
-                var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, true, paid, returned);
+                var settlement = RetailInvoiceSettlement.FromPostedAmounts(sale.Total, true,
+                    sale.InitialCashAmount, sale.InitialUpiAmount, paid, returned);
                 if (!settlement.CanCollect(request.Amount, request.ExpectedOutstanding))
                     return Results.Conflict(new { message = "Invoice outstanding changed. Reconcile the cash received before recording another payment." });
                 var (registerId, registerError) = await RetailCashRegister.PostingSession(db, config,
@@ -152,7 +153,8 @@ public static class CreditCollections
                            join returned in returnedByInvoice on sale.Id equals returned.SaleId into credits
                            from returned in credits.DefaultIfEmpty()
                            where sale.BusinessId == businessId && sale.CreditDueDate != null
-                           let outstanding = sale.Total - (payment.Paid ?? 0m) - (returned.Returned ?? 0m)
+                           let outstanding = sale.Total - (sale.InitialCashAmount ?? 0m) - (sale.InitialUpiAmount ?? 0m)
+                               - (payment.Paid ?? 0m) - (returned.Returned ?? 0m)
                            where outstanding > 0 && (!overdueOnly || sale.CreditDueDate < today)
                            select new { CustomerId = customer.Id, customer.Name, customer.IsActive,
                                sale.CurrencyCode, DueDate = sale.CreditDueDate!.Value, Outstanding = outstanding };

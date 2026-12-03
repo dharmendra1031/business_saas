@@ -22,6 +22,15 @@ public sealed record RetailInvoiceSettlement(decimal NetInvoiceAmount, decimal N
     public bool CanAdjustUnpaid(decimal amount) =>
         HasValidBalance && amount >= 0m && amount <= Outstanding;
 
+    public static RetailInvoiceSettlement FromPostedAmounts(decimal total, bool credit,
+        decimal? initialCash, decimal? initialUpi, decimal collected, decimal returned)
+    {
+        // A non-credit invoice is immediately settled; its existing refunds reduce
+        // both the invoice and settlement. Credit returns reduce unpaid debt only.
+        if (!credit) return FromLegacy(total, false, collected, returned);
+        return Calculate(total - returned, (initialCash ?? 0m) + (initialUpi ?? 0m) + collected);
+    }
+
     public static RetailInvoiceSettlement Calculate(decimal netInvoiceAmount, decimal netSettledAmount)
     {
         var outstanding = netInvoiceAmount - netSettledAmount;
