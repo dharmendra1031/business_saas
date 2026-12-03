@@ -1609,6 +1609,8 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailPurchaseOrderLine", b =>
                 {
+                    b.Property<decimal?>("ExpectedSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("ProposedSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1702,6 +1704,9 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailReceivingLine", b =>
                 {
+                    b.Property<decimal?>("PreviousSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("ResultingSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<string>("SalePriceOutcome").HasMaxLength(24).HasColumnType("nvarchar(24)");
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");

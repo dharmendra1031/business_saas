@@ -420,6 +420,8 @@ public sealed class RetailPurchaseOrderLine
     public long Id { get; set; }
     public long PurchaseOrderId { get; set; }
     public long ProductId { get; set; }
+    public decimal? ExpectedSalePrice { get; set; }
+    public decimal? ProposedSalePrice { get; set; }
     public decimal OrderedQuantity { get; set; }
     public decimal UnitCost { get; set; }
     public long? SelectedUnitId { get; set; }
@@ -446,6 +448,9 @@ public sealed class RetailReceivingLine
     public long ReceivingId { get; set; }
     public long PurchaseOrderLineId { get; set; }
     public decimal Quantity { get; set; }
+    public decimal? PreviousSalePrice { get; set; }
+    public decimal? ResultingSalePrice { get; set; }
+    public string? SalePriceOutcome { get; set; }
 }
 
 public sealed class RetailPurchaseReturn
@@ -1440,6 +1445,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailPurchaseOrderLine>(entity =>
         {
+            entity.Property(x => x.ExpectedSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.ProposedSalePrice).HasPrecision(18, 2);
             entity.Property(x => x.OrderedQuantity).HasPrecision(18, 3);
             entity.Property(x => x.SelectedUnitCode).HasMaxLength(12);
             entity.Property(x => x.ConversionFactor).HasPrecision(18, 3);
@@ -1508,6 +1515,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailReceivingLine>(entity =>
         {
+            entity.Property(x => x.PreviousSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.ResultingSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.SalePriceOutcome).HasMaxLength(24);
             entity.Property(x => x.Quantity).HasPrecision(18, 3);
             entity.HasIndex(x => new { x.ReceivingId, x.PurchaseOrderLineId }).IsUnique();
             entity.HasOne<RetailReceiving>().WithMany()

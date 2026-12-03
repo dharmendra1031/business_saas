@@ -71,12 +71,15 @@ public static class RetailPurchaseEndpoints
                 request.Lines.Count is < 1 or > 50 || request.Lines.Any(x => x is null) ||
                 request.Lines.Select(x => (x.ProductId, x.UnitId)).Distinct().Count() != request.Lines.Count ||
                 request.Lines.Any(x => x.ProductId <= 0 || !ValidQuantity(x.Quantity) ||
-                    !ValidCost(x.UnitCost) || x.UnitId is <= 0 ||
+                    !ValidCost(x.UnitCost) || !ValidSalePriceProposal(x) || x.UnitId is <= 0 ||
                     x.ExpectedBaseUnitCode is { Length: < 1 or > 12 } ||
                     (x.UnitId is null) != (x.ExpectedFactor is null) ||
                     x.ExpectedFactor is < 0.001m or > 9999999.999m ||
                     x.ExpectedFactor.HasValue && decimal.Round(x.ExpectedFactor.Value, 3) != x.ExpectedFactor.Value))
-                return Results.BadRequest(new { message = "Enter 1–50 distinct product/unit lines with valid quantities and costs." });
+                return Results.BadRequest(new { message = "Enter 1–50 distinct product/unit lines with valid quantities, costs and selling prices." });
+            if (request.Lines.GroupBy(x => x.ProductId).Any(g =>
+                g.Select(x => (x.ExpectedSalePrice, x.ProposedSalePrice)).Distinct().Count() != 1))
+                return Results.BadRequest(new { message = "Use one base-unit selling price per product, including alternate purchase units." });
 
             var requestKey = request.RequestKey?.Trim() ?? "";
             if (requestKey.Length is < 12 or > 80)
@@ -149,6 +152,9 @@ public static class RetailPurchaseEndpoints
                 foreach (var line in request.Lines)
                 {
                     var product = products[line.ProductId];
+                    if (line.ExpectedSalePrice.HasValue && product.SalePrice != line.ExpectedSalePrice.Value)
+                        return Results.Conflict(new { code = "PURCHASE_SALE_PRICE_CHANGED",
+                            message = "Master selling price changed. Reload the product and review the proposed selling price." });
                     if (!baseUnits.TryGetValue(product.UnitId, out var baseCode) ||
                         line.ExpectedBaseUnitCode is not null && line.ExpectedBaseUnitCode != baseCode)
                         return Results.Conflict(new { message = "Base stock unit changed. Refresh the product and verify its quantity and cost." });
@@ -170,7 +176,8 @@ public static class RetailPurchaseEndpoints
                     orderLines.Add(new RetailPurchaseOrderLine
                     {
                         ProductId = line.ProductId, OrderedQuantity = line.Quantity, UnitCost = line.UnitCost,
-                        SelectedUnitId = line.UnitId, SelectedUnitCode = unitCode, ConversionFactor = factor
+                        SelectedUnitId = line.UnitId, SelectedUnitCode = unitCode, ConversionFactor = factor,
+                        ExpectedSalePrice = line.ExpectedSalePrice, ProposedSalePrice = line.ProposedSalePrice
                     });
                 }
 
@@ -207,6 +214,8 @@ public static class RetailPurchaseEndpoints
                             line.OrderedQuantity * (line.ConversionFactor ?? 1m), "Receiving",
                             receiptLines[line.Id].Id, userId, incomingValue: StockPosting.RoundValue(line.OrderedQuantity * line.UnitCost)) is null)
                             return Results.Conflict(new { message = "Stock conflict. Purchase was not posted." });
+                    await ApplyPurchaseSalePrices(db, businessId, orderLines.ToDictionary(x => x.Id),
+                        receiptLines.Values, new Dictionary<long, decimal>());
                     var currency = await db.Businesses.Where(x => x.Id == businessId).Select(x => x.CurrencyCode).SingleAsync();
                     db.RetailSupplierDocuments.Add(new RetailSupplierDocument {
                         BusinessId = businessId, SupplierId = order.SupplierId, ReceivingId = receipt.Id,
@@ -269,7 +278,8 @@ public static class RetailPurchaseEndpoints
                                    UnitCode = line.SelectedUnitCode ?? unit.Code,
                                    BaseUnitCode = unit.Code, line.SelectedUnitId,
                                    ConversionFactor = line.ConversionFactor ?? 1m,
-                                   line.OrderedQuantity, line.UnitCost
+                                   line.OrderedQuantity, line.UnitCost, product.SalePrice,
+                                   line.ExpectedSalePrice, line.ProposedSalePrice
                                }).ToListAsync(cancellationToken);
 
             var received = await PostedQuantities(db, businessId, orderId, cancellationToken);
@@ -283,7 +293,7 @@ public static class RetailPurchaseEndpoints
                 BaseOrderedQuantity = line.OrderedQuantity * line.ConversionFactor,
                 BaseReceivedQuantity = received.GetValueOrDefault(line.Id) * line.ConversionFactor,
                 line.OrderedQuantity,
-                line.UnitCost,
+                line.UnitCost, line.SalePrice, line.ExpectedSalePrice, line.ProposedSalePrice,
                 ReceivedQuantity = received.GetValueOrDefault(line.Id),
                 RemainingQuantity = line.OrderedQuantity - received.GetValueOrDefault(line.Id)
             }).ToList();
@@ -293,7 +303,8 @@ public static class RetailPurchaseEndpoints
                 .OrderByDescending(x => x.Id)
                 .Select(x => new { x.Id, x.Status, x.CreatedAtUtc, x.PostedAtUtc,
                     Lines = db.RetailReceivingLines.Where(l => l.ReceivingId == x.Id)
-                        .OrderBy(l => l.Id).Select(l => new { l.PurchaseOrderLineId, l.Quantity }).ToList() })
+                        .OrderBy(l => l.Id).Select(l => new { l.PurchaseOrderLineId, l.Quantity,
+                            l.PreviousSalePrice, l.ResultingSalePrice, l.SalePriceOutcome }).ToList() })
                 .ToListAsync(cancellationToken);
             var validLineIds = lines.Select(line => line.Id).ToHashSet();
             if (receipts.Any(receipt => receipt.Lines.Any(line => !validLineIds.Contains(line.PurchaseOrderLineId))))
@@ -534,7 +545,7 @@ public static class RetailPurchaseEndpoints
 
                 var allLines = await db.RetailPurchaseOrderLines.AsNoTracking()
                     .Where(x => x.PurchaseOrderId == orderId).ToDictionaryAsync(x => x.Id);
-                var receiptLines = await db.RetailReceivingLines.AsNoTracking()
+                var receiptLines = await db.RetailReceivingLines
                     .Where(x => x.ReceivingId == receivingId).OrderBy(x => x.PurchaseOrderLineId)
                     .ToListAsync();
                 if (receiptLines.Count == 0 || receiptLines.Any(x => !allLines.ContainsKey(x.PurchaseOrderLineId)))
@@ -567,6 +578,10 @@ public static class RetailPurchaseEndpoints
                         return Results.Conflict(new { message = "Stock conflict. Refresh and retry." });
                 }
 
+                if (allLines.Values.Any(x => x.ProposedSalePrice.HasValue) && order.ApprovedByUserId is null)
+                    return Results.Conflict(new { message = "Selling price proposals require owner approval." });
+                await ApplyPurchaseSalePrices(db, businessId, allLines, receiptLines, received);
+                await db.SaveChangesAsync();
                 var postedAt = DateTime.UtcNow;
                 var updated = await db.RetailReceivings
                     .Where(x => x.Id == receivingId && x.BusinessId == businessId &&
@@ -674,6 +689,48 @@ public static class RetailPurchaseEndpoints
                 x.Reference == paymentReference && x.Amount == direct.PaidAmount));
     }
 
+    private static bool ValidSalePriceProposal(OrderLine line)
+    {
+        static bool Valid(decimal value) => value is >= 0m and <= 9999999999.99m && decimal.Round(value, 2) == value;
+        return line.ExpectedSalePrice is null && line.ProposedSalePrice is null ||
+            line.ExpectedSalePrice is decimal expected && line.ProposedSalePrice is decimal proposed &&
+            Valid(expected) && Valid(proposed) && proposed > 0m && proposed != expected;
+    }
+
+    // Apply one base-unit proposal per product at its first posted receipt.
+    // A newer master price is retained and its outcome recorded.
+    private static async Task ApplyPurchaseSalePrices(AppDbContext db, long businessId,
+        Dictionary<long, RetailPurchaseOrderLine> ordered, IEnumerable<RetailReceivingLine> receiptLines,
+        Dictionary<long, decimal> previouslyReceived)
+    {
+        var receivedProducts = ordered.Values.Where(x => previouslyReceived.GetValueOrDefault(x.Id) > 0m)
+            .Select(x => x.ProductId).ToHashSet();
+        var proposals = receiptLines.OrderBy(x => x.PurchaseOrderLineId)
+            .Where(x => ordered[x.PurchaseOrderLineId].ProposedSalePrice.HasValue &&
+                !receivedProducts.Contains(ordered[x.PurchaseOrderLineId].ProductId))
+            .GroupBy(x => ordered[x.PurchaseOrderLineId].ProductId).Select(g => g.First()).ToArray();
+        if (proposals.Length == 0) return;
+        var ids = proposals.Select(x => ordered[x.PurchaseOrderLineId].ProductId).ToArray();
+        var products = await db.RetailProducts.Where(x => x.BusinessId == businessId && ids.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id);
+        foreach (var line in proposals)
+        {
+            var proposal = ordered[line.PurchaseOrderLineId];
+            var product = products[proposal.ProductId];
+            line.PreviousSalePrice = product.SalePrice;
+            if (product.SalePrice == proposal.ProposedSalePrice)
+                line.SalePriceOutcome = "AlreadyCurrent";
+            else if (product.SalePrice != proposal.ExpectedSalePrice)
+                line.SalePriceOutcome = "SkippedPriceChanged";
+            else
+            {
+                product.SalePrice = proposal.ProposedSalePrice!.Value;
+                line.SalePriceOutcome = "Applied";
+            }
+            line.ResultingSalePrice = product.SalePrice;
+        }
+    }
+
     private static async Task<bool> SameOrderLines(AppDbContext db, long orderId, List<OrderLine> lines)
     {
         // A posted order prevents its product's base unit from changing.
@@ -682,12 +739,14 @@ public static class RetailPurchaseEndpoints
                            join unit in db.RetailUnits on product.UnitId equals unit.Id
                            where item.PurchaseOrderId == orderId
                            select new { item.ProductId, item.OrderedQuantity, item.UnitCost,
-                               item.SelectedUnitId, item.ConversionFactor, BaseUnitCode = unit.Code })
+                               item.SelectedUnitId, item.ConversionFactor, item.ExpectedSalePrice, item.ProposedSalePrice,
+                               BaseUnitCode = unit.Code })
             .ToDictionaryAsync(x => new { x.ProductId, x.SelectedUnitId });
         return saved.Count == lines.Count && lines.All(line =>
             saved.TryGetValue(new { line.ProductId, SelectedUnitId = line.UnitId }, out var item) &&
             item.OrderedQuantity == line.Quantity && item.UnitCost == line.UnitCost &&
             item.SelectedUnitId == line.UnitId && item.ConversionFactor == line.ExpectedFactor &&
+            item.ExpectedSalePrice == line.ExpectedSalePrice && item.ProposedSalePrice == line.ProposedSalePrice &&
             (line.ExpectedBaseUnitCode is null || item.BaseUnitCode == line.ExpectedBaseUnitCode));
     }
 
@@ -725,7 +784,8 @@ public static class RetailPurchaseEndpoints
     private sealed record DraftLineEdit(long LineId, decimal Quantity, decimal UnitCost, decimal ExpectedQuantity, decimal ExpectedUnitCost);
     private sealed record DraftEdit(List<DraftLineEdit>? Lines);
     private sealed record OrderLine(long ProductId, decimal Quantity, decimal UnitCost,
-        long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null);
+        long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null,
+        decimal? ExpectedSalePrice = null, decimal? ProposedSalePrice = null);
     private sealed record DirectPurchaseInvoice(string? Reference, decimal PaidAmount, string? PaymentReference, bool Confirmed);
     private sealed record CreateOrder(long LocationId, long SupplierId, List<OrderLine>? Lines, string? RequestKey,
         DirectPurchaseInvoice? DirectInvoice = null);
