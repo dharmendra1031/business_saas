@@ -825,7 +825,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       try { printTab?.close() } catch { /* The sale outcome is independent of the PDF tab. */ }
       printTab = null
     }
-    if (openPrint) {
+    if (openPrint && !isCredit) {
       try {
         printTab = window.open('about:blank', '_blank')
         if (printTab) {

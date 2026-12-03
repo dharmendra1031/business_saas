@@ -154,7 +154,7 @@ public static class RetailCashSales
         credit ? cash > 0m ? "Mixed" : "Credit" : "Cash";
 
     private static IResult PaymentWorkflowPending() => Results.Conflict(new {
-        code = "PAYMENT_WORKFLOW_PENDING", message = "This payment requires the new refund, exchange or print workflow." });
+        code = "PAYMENT_WORKFLOW_PENDING", message = "This payment requires the new refund or exchange workflow." });
 
     private static object Receipt(RetailCashSale sale, IReadOnlyList<RetailCashReturnLine>? returns = null,
         decimal creditPaid = 0m, RetailCashReturn? exchange = null, bool unifiedRefundAvailable = false)
@@ -172,7 +172,7 @@ public static class RetailCashSales
             paymentMethod = PaymentMethod(sale.CreditDueDate.HasValue, sale.InitialCashAmount, sale.InitialUpiAmount),
             settlement.Outstanding, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
             settlement.PaymentStatus, unifiedRefundAvailable,
-            printAvailable = OperatingSystem.IsWindows() && !HasNewPaymentMethod(sale),
+            printAvailable = OperatingSystem.IsWindows(),
             Exchange = exchange is null ? null : new { OriginalSaleId = exchange.SaleId, ReturnId = exchange.Id,
                 ReturnTotal = exchange.Total, Difference = exchange.NetCashSettlement },
             PostedAtUtc = DateTime.SpecifyKind(sale.PostedAtUtc, DateTimeKind.Utc),
@@ -216,7 +216,8 @@ public static class RetailCashSales
             .SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
                 x.LocationId == locationId && (ownerOnly || x.CashierId == actor), context.RequestAborted);
         if (sale is null) return Results.NotFound();
-        if (HasNewPaymentMethod(sale)) return PaymentWorkflowPending();
+        // Printing only reads immutable posted amounts. The renderer validates payment
+        // allocations independently; no sales, collection or refund posting flag is changed.
         var exchange = credit ? null : await db.RetailCashReturns.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.ReplacementSaleId == sale.Id, context.RequestAborted);
         if (exchange is not null && !await CashOnly(db).AnyAsync(x => x.Id == exchange.SaleId &&
@@ -1089,8 +1090,7 @@ public static class RetailCashSales
                         x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
                         x.Status, x.CreditDueDate, PaymentMethod = PaymentMethod(x.CreditDueDate.HasValue, x.InitialCashAmount, x.InitialUpiAmount),
                         settlement.PaymentStatus, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
-                        settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() &&
-                            !(x.InitialUpiAmount > 0m || x.CreditDueDate.HasValue && x.InitialCashAmount > 0m) };
+                        settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() };
                 }),
                 hasMore = (long)page * pageSize < total });
         }

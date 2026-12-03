@@ -839,7 +839,7 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
     {printNotice && <p role="status" className="small text-body-secondary">{printNotice}</p>}
     {receipt.printAvailable
       ? <a className="btn btn-outline-secondary me-2" href={pdfPath} target="_blank" rel="noopener noreferrer">{receipt.exchange ? 'Print exchange invoice' : credit ? 'Print credit invoice' : 'Print receipt'}</a>
-      : <p className="small text-body-secondary" role="status">{mixed ? 'Mixed payment printing is pending release.' : 'RDLC printing requires a Windows report host.'}</p>}
+      : <p className="small text-body-secondary" role="status">RDLC printing requires a Windows report host.</p>}
     {restoredExchange.error && <p role="alert" className="text-danger">{restoredExchange.error}</p>}
     {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && returnEstimate.canOperate && <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showEstimate}
       onClick={() => { setShowExchange(false); setShowEstimate(value => !value) }}>{showEstimate ? 'Close estimate' : 'Estimate return'}</button>}
