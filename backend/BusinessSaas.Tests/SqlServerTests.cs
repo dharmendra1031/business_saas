@@ -3619,6 +3619,103 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                     x.ProductId == productId && x.SourceType == "CashSaleLine"));
             }
             output.WriteLine($"10k POS sequential checkout (including CSRF): {samples.Count} samples; min {samples.Min():F1} ms; max {samples.Max():F1} ms");
+
+            // Read-path-only fixture in this isolated SQL test business.
+            // 200 posted receipts x 50 products = 10,000 historical lines,
+            // across 25 suppliers. Do not post synthetic stock or financial documents.
+            long[] priceProducts;
+            long[] priceSuppliers;
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var actor = await db.BusinessUsers.Where(x => x.BusinessId == id && x.RoleCode == "Owner")
+                    .Select(x => x.UserId).SingleAsync();
+                priceProducts = await db.RetailProducts.Where(x => x.BusinessId == id)
+                    .OrderBy(x => x.Id).Select(x => x.Id).Take(50).ToArrayAsync();
+                Assert.Equal(50, priceProducts.Length);
+                var suppliers = Enumerable.Range(0, 25).Select(n => new RetailSupplier
+                {
+                    BusinessId = id, Name = $"Benchmark supplier {n:D2}", NameKey = $"BENCHMARK SUPPLIER {n:D2}"
+                }).ToArray();
+                db.RetailSuppliers.AddRange(suppliers);
+                await db.SaveChangesAsync();
+                priceSuppliers = suppliers.Select(x => x.Id).ToArray();
+                var start = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+                for (var offset = 0; offset < 200; offset += 20)
+                {
+                    var orders = Enumerable.Range(offset, 20).Select(n => new RetailPurchaseOrder
+                    {
+                        BusinessId = id, LocationId = locationId, SupplierId = priceSuppliers[n % 25],
+                        CreatedByUserId = actor, ApprovedByUserId = actor, Status = "Closed",
+                        CreatedAtUtc = start.AddHours(n), ApprovedAtUtc = start.AddHours(n),
+                        CreationKey = $"scale-purchase-history-{n:D3}"
+                    }).ToArray();
+                    db.RetailPurchaseOrders.AddRange(orders);
+                    await db.SaveChangesAsync();
+                    var lines = orders.SelectMany((order, i) => priceProducts.Select(pid => new RetailPurchaseOrderLine
+                    {
+                        PurchaseOrderId = order.Id, ProductId = pid, OrderedQuantity = 2m,
+                        UnitCost = offset + i + 1m
+                    })).ToArray();
+                    var receipts = orders.Select((order, i) => new RetailReceiving
+                    {
+                        BusinessId = id, PurchaseOrderId = order.Id, CreatedByUserId = actor, PostedByUserId = actor,
+                        Status = "Posted", PostedAtUtc = start.AddHours(offset + i), CreatedAtUtc = start.AddHours(offset + i)
+                    }).ToArray();
+                    db.RetailPurchaseOrderLines.AddRange(lines);
+                    db.RetailReceivings.AddRange(receipts);
+                    await db.SaveChangesAsync();
+                    var receiptIds = receipts.ToDictionary(x => x.PurchaseOrderId, x => x.Id);
+                    db.RetailReceivingLines.AddRange(lines.Select(x => new RetailReceivingLine
+                    {
+                        ReceivingId = receiptIds[x.PurchaseOrderId], PurchaseOrderLineId = x.Id, Quantity = 2m
+                    }));
+                    await db.SaveChangesAsync();
+                    db.ChangeTracker.Clear();
+                }
+            }
+            var historyRoot = prefix + "/purchase-price-history?locationId=" + locationId +
+                "&supplierId=" + priceSuppliers[0] + "&productIds=";
+            var batchPath = historyRoot + string.Join(",", priceProducts);
+            var comparisonPath = historyRoot + priceProducts[0] + "&compare=true";
+            async Task<JsonElement> MeasurePriceHistory(string label, string url)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var result = await owner.GetFromJsonAsync<JsonElement>(url);
+                output.WriteLine($"10,000 purchase history lines | {label}: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                return result;
+            }
+            for (var round = 1; round <= 3; round++)
+            {
+                var batch = await MeasurePriceHistory($"50 products, round {round}", batchPath);
+                Assert.Equal(50, batch.GetProperty("products").GetArrayLength());
+                var rows = batch.GetProperty("items").EnumerateArray().ToArray();
+                Assert.Equal(50, rows.Length);
+                Assert.Equal(priceProducts.OrderBy(x => x).ToArray(),
+                    rows.Select(x => x.GetProperty("productId").GetInt64()).OrderBy(x => x).ToArray());
+                Assert.All(rows, row =>
+                {
+                    Assert.Equal(priceSuppliers[0], row.GetProperty("supplierId").GetInt64());
+                    Assert.Equal(176m, row.GetProperty("baseRate").GetDecimal());
+                    Assert.Equal(352m, row.GetProperty("amount").GetDecimal());
+                });
+                var firstPage = await MeasurePriceHistory($"supplier comparison page 1, round {round}", comparisonPath);
+                var secondPage = await MeasurePriceHistory($"supplier comparison page 2, round {round}", comparisonPath + "&page=2");
+                Assert.True(firstPage.GetProperty("hasMore").GetBoolean());
+                Assert.False(secondPage.GetProperty("hasMore").GetBoolean());
+                Assert.Equal(20, firstPage.GetProperty("items").GetArrayLength());
+                Assert.Equal(5, secondPage.GetProperty("items").GetArrayLength());
+                var supplierRows = firstPage.GetProperty("items").EnumerateArray()
+                    .Concat(secondPage.GetProperty("items").EnumerateArray()).ToArray();
+                Assert.Equal(25, supplierRows.Select(x => x.GetProperty("supplierId").GetInt64()).Distinct().Count());
+                for (var n = 0; n < 25; n++)
+                {
+                    var row = supplierRows.Single(x => x.GetProperty("supplierId").GetInt64() == priceSuppliers[n]);
+                    Assert.Equal(176m + n, row.GetProperty("baseRate").GetDecimal());
+                }
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(batchPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(batchPath)).StatusCode);
         }
     }
 
