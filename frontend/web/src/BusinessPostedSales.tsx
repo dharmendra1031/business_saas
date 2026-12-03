@@ -84,7 +84,7 @@ export default function BusinessPostedSales({ dashboard, userId, initialScope }:
         ? `/businesses/${business.id}/credit-sales/business-invoices/${receipt.id}` : base + '/' + receipt.id,
       productSearchPath: `/businesses/${business.id}/cash-sales/products`,
       locationId: selected.locationId, userId, canOperate: dashboard.canOperate,
-      businessId: business.id, registerRequired: selected.paymentMethod === 'Cash' && dashboard.cashRegisterRequired,
+      businessId: business.id, registerRequired: dashboard.cashRegisterRequired,
       creditAdjustment: (selected.paymentMethod === 'Credit' || !!selected.creditDueDate),
       onRecorded: (id, total) => {
         setReturnNotice(`Return #${id} recorded: ${receipt.currencyCode} ${total.toFixed(2)}.`)

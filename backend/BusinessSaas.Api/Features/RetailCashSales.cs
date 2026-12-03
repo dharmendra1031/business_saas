@@ -92,24 +92,24 @@ public static class RetailCashSales
     }
 
     private static async Task<IResult> BusinessCreditInvoice(long businessId, long receiptId, long locationId,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken)
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken, IConfiguration config, IWebHostEnvironment environment)
     {
         if (await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user, cancellationToken) is null)
             return Results.NotFound();
         var sale = await db.RetailCashSales.AsNoTracking().Include(x => x.Lines).SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.Id == receiptId && x.LocationId == locationId && x.CreditDueDate != null, cancellationToken);
         if (sale is null) return Results.NotFound();
-        return await ReadCreditReceipt(db, sale, cancellationToken);
+        return await ReadCreditReceipt(db, sale, cancellationToken, UnifiedRefundEnabled(config, environment));
     }
 
     private static async Task<IResult> ReadCreditReceipt(AppDbContext db, RetailCashSale sale,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool unifiedRefundAvailable = false)
     {
         var earlier = await ReturnedLines(db, sale.BusinessId, sale.Id, cancellationToken);
         if (!ReturnLinesMatchSale(sale, earlier))
             return Results.Conflict(new { message = "Return lines require reconciliation." });
         var paid = await CreditCollections.PaidAsync(db, sale.BusinessId, sale.Id, cancellationToken) ?? 0m;
-        return Results.Ok(Receipt(sale, earlier, creditPaid: paid));
+        return Results.Ok(Receipt(sale, earlier, creditPaid: paid, unifiedRefundAvailable: unifiedRefundAvailable));
     }
 
     private static async Task<IResult> Latest(long businessId, long locationId, ClaimsPrincipal user, AppDbContext db)
@@ -134,7 +134,7 @@ public static class RetailCashSales
     }
 
     private static async Task<IResult> ReadCashReceipt(AppDbContext db, RetailCashSale sale,
-        IReadOnlyList<RetailCashReturnLine>? returns = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<RetailCashReturnLine>? returns = null, CancellationToken cancellationToken = default, bool unifiedRefundAvailable = false)
     {
         var exchange = await db.RetailCashReturns.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == sale.BusinessId && x.ReplacementSaleId == sale.Id, cancellationToken);
@@ -143,7 +143,7 @@ public static class RetailCashSales
         returns ??= await ReturnedLines(db, sale.BusinessId, sale.Id, cancellationToken);
         if (!ReturnLinesMatchSale(sale, returns))
             return Results.Conflict(new { message = "Return lines require reconciliation." });
-        return Results.Ok(Receipt(sale, returns, exchange: exchange));
+        return Results.Ok(Receipt(sale, returns, exchange: exchange, unifiedRefundAvailable: unifiedRefundAvailable));
     }
 
     private static bool HasNewPaymentMethod(RetailCashSale sale) =>
@@ -157,7 +157,7 @@ public static class RetailCashSales
         code = "PAYMENT_WORKFLOW_PENDING", message = "This payment requires the new refund, exchange or print workflow." });
 
     private static object Receipt(RetailCashSale sale, IReadOnlyList<RetailCashReturnLine>? returns = null,
-        decimal creditPaid = 0m, RetailCashReturn? exchange = null)
+        decimal creditPaid = 0m, RetailCashReturn? exchange = null, bool unifiedRefundAvailable = false)
     {
         var lines = sale.Lines.OrderBy(x => x.Id).ToArray();
         // Older single-item checkout clients read these four fields from the receipt header.
@@ -171,7 +171,7 @@ public static class RetailCashSales
             sale.BusinessName, sale.LocationName, sale.TimeZoneId, sale.CreditDueDate,
             paymentMethod = PaymentMethod(sale.CreditDueDate.HasValue, sale.InitialCashAmount, sale.InitialUpiAmount),
             settlement.Outstanding, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
-            settlement.PaymentStatus,
+            settlement.PaymentStatus, unifiedRefundAvailable,
             printAvailable = OperatingSystem.IsWindows() && !HasNewPaymentMethod(sale),
             Exchange = exchange is null ? null : new { OriginalSaleId = exchange.SaleId, ReturnId = exchange.Id,
                 ReturnTotal = exchange.Total, Difference = exchange.NetCashSettlement },
@@ -248,7 +248,7 @@ public static class RetailCashSales
     }
 
     private static async Task<IResult> BusinessReceiptById(long businessId, long locationId, long receiptId,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken)
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken, IConfiguration config, IWebHostEnvironment environment)
     {
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
             await Shop(db, businessId, actor, locationId, ownerOnly: true, cancellationToken: cancellationToken) is null) return Results.NotFound();
@@ -258,7 +258,7 @@ public static class RetailCashSales
         var earlier = await ReturnedLines(db, businessId, receiptId, cancellationToken);
         if (!ReturnLinesMatchSale(sale, earlier))
             return Results.Conflict(new { message = "Return lines require reconciliation." });
-        return await ReadCashReceipt(db, sale, earlier, cancellationToken);
+        return await ReadCashReceipt(db, sale, earlier, cancellationToken, UnifiedRefundEnabled(config, environment));
     }
 
     private static Task<List<RetailCashReturnLine>> ReturnedLines(AppDbContext db, long businessId, long receiptId, CancellationToken cancellationToken = default) =>

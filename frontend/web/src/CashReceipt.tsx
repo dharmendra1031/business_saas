@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiResponseError, operationKey, post } from './api'
 import { baseQuantity } from './stockQuantity'
+import { moneyCents } from './posMoney'
 import LookupDialog from './LookupDialog'
 import CashRegisterOpening from './CashRegisterOpening'
 import { useLocalization } from './Localization'
@@ -18,6 +19,7 @@ export interface Receipt {
   currencyCode: string
   postedAtUtc: string
   printAvailable?: boolean
+  unifiedRefundAvailable?: boolean
   paymentMethod?: 'Cash' | 'Credit' | 'UPI' | 'Mixed'
   initialCashAmount?: number | null
   initialUpiAmount?: number | null
@@ -48,15 +50,36 @@ interface ReturnOptions {
 }
 interface ReturnRequest {
   locationId: number; requestKey: string; reason: string; expectedRefund: number;
-  cashRefundConfirmed: boolean; creditAdjustmentConfirmed?: boolean; lines: { lineId: number; quantity: number; restock: boolean }[]
+  cashRefundConfirmed: boolean; creditAdjustmentConfirmed?: boolean; upiRefundConfirmed?: boolean;
+  cashRefundAmount?: number; upiRefundAmount?: number; creditAdjustmentAmount?: number;
+  lines: { lineId: number; quantity: number; restock: boolean }[]
 }
 interface PostedReturn {
   id: number; saleId: number; requestKey: string; total: number; reason: string; postedAtUtc: string;
   replacementSaleId?: number | null; netCashSettlement?: number | null;
+  cashRefundAmount?: number | null; upiRefundAmount?: number | null; creditAdjustmentAmount?: number | null;
   lines: { saleLineId: number; quantity: number; amount: number; restock: boolean }[]
 }
 interface ReturnPage { items: PostedReturn[]; hasMore: boolean }
-interface Estimate { total: number; currencyCode: string; canPost: boolean; lines: { lineId: number; amount: number; canRestock?: boolean }[] }
+interface RefundAllocation { returnAmount: number; creditAdjustment: number; refundAmount: number;
+  cashCapacity: number; upiCapacity: number; minimumCashRefund: number; maximumCashRefund: number; canAllocate: boolean }
+interface Estimate { total: number; currencyCode: string; canPost: boolean; paymentAllocation?: RefundAllocation;
+  lines: { lineId: number; amount: number; canRestock?: boolean }[] }
+
+function hasAllocation(request: ReturnRequest) {
+  return request.cashRefundAmount !== undefined || request.upiRefundAmount !== undefined ||
+    request.creditAdjustmentAmount !== undefined || request.upiRefundConfirmed !== undefined
+}
+function validReturnConfirmation(request: ReturnRequest, credit: boolean) {
+  if (!hasAllocation(request)) return request.cashRefundConfirmed === !credit && !!request.creditAdjustmentConfirmed === credit
+  const cash = moneyCents(request.cashRefundAmount ?? NaN)
+  const upi = moneyCents(request.upiRefundAmount ?? NaN)
+  const adjustment = moneyCents(request.creditAdjustmentAmount ?? NaN)
+  return [cash, upi, adjustment, cash + upi + adjustment].every(Number.isSafeInteger) &&
+    cash + upi + adjustment === moneyCents(request.expectedRefund) &&
+    request.cashRefundConfirmed === (cash > 0) && !!request.upiRefundConfirmed === (upi > 0) &&
+    !!request.creditAdjustmentConfirmed === (adjustment > 0) && (credit || adjustment === 0)
+}
 
 function returnStorageKey(options: ReturnOptions) {
   return `cash-return:${options.userId}:${options.locationId}:${options.path}`
@@ -76,8 +99,8 @@ function readPending(options: ReturnOptions): { request: ReturnRequest | null; e
         Math.abs(Math.round(line.quantity * 1000) - line.quantity * 1000) > 0.000001 ||
         typeof line.restock !== 'boolean') ||
       new Set(request.lines.map(line => line.lineId)).size !== request.lines.length ||
-      request.cashRefundConfirmed !== !options.creditAdjustment ||
-      !!request.creditAdjustmentConfirmed !== !!options.creditAdjustment || !Number.isFinite(request.expectedRefund) || request.expectedRefund < 0)
+      !validReturnConfirmation(request, !!options.creditAdjustment) ||
+      !Number.isFinite(request.expectedRefund) || request.expectedRefund < 0)
       throw new Error('Invalid pending return')
     return { request, error: '' }
   } catch {
@@ -118,7 +141,9 @@ function ReturnHistory({ receipt, options, timeZone }: {
                 {receipt.lines.find(x => x.id === line.saleLineId)?.productName ?? 'Line #' + line.saleLineId}: {line.quantity} {receipt.lines.find(x => x.id === line.saleLineId)?.unitCode ?? ''} · {money(line.amount)} · {line.restock ? 'Restocked' : 'Not restocked'}
               </div>)}</div>}</td>
             <td>{new Date(item.postedAtUtc).toLocaleString(undefined, { timeZone })}</td>
-            <td>{item.reason}{item.replacementSaleId != null && <small className="d-block">
+            <td>{item.reason}{item.cashRefundAmount != null && <small className="d-block">
+              Cash: {money(item.cashRefundAmount)} · UPI: {money(item.upiRefundAmount ?? 0)} · Credit adjustment: {money(item.creditAdjustmentAmount ?? 0)}
+              </small>}{item.replacementSaleId != null && <small className="d-block">
               Exchange · Invoice #{item.replacementSaleId} · {
                 item.netCashSettlement == null ? 'Settlement requires reconciliation' :
                 item.netCashSettlement > 0 ? 'Cash collected: ' + money(item.netCashSettlement) :
@@ -150,7 +175,20 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
   const [registerRejected, setRegisterRejected] = useState(false)
   const [registerRefresh, setRegisterRefresh] = useState(0)
   const credit = options.creditAdjustment === true
-  const registerRequired = !credit && (options.registerRequired === true || registerRejected)
+  const unified = receipt.unifiedRefundAvailable === true || receipt.paymentMethod === 'Mixed' || receipt.paymentMethod === 'UPI'
+  const allocation = estimate?.paymentAllocation
+  const [cashRefund, setCashRefund] = useState('0')
+  const cashCents = moneyCents(cashRefund)
+  const refundCents = moneyCents(allocation?.refundAmount ?? 0)
+  const upiCents = refundCents - cashCents
+  const allocationValid = !!allocation && allocation.canAllocate &&
+    [cashCents, refundCents, upiCents, moneyCents(allocation.creditAdjustment)].every(Number.isSafeInteger) &&
+    cashCents >= moneyCents(allocation.minimumCashRefund) && cashCents <= moneyCents(allocation.maximumCashRefund) &&
+    upiCents >= 0 && upiCents <= moneyCents(allocation.upiCapacity) &&
+    refundCents + moneyCents(allocation.creditAdjustment) === moneyCents(estimate?.total ?? NaN)
+  const needsCash = pending ? hasAllocation(pending) ? (pending.cashRefundAmount ?? 0) > 0 : !credit :
+    unified ? cashCents > 0 : !credit
+  const registerRequired = needsCash && (options.registerRequired === true || registerRejected)
   useEffect(() => { if (registerRequired && !registerReady) setConfirmed(false) }, [registerRequired, registerReady])
   const registerPanel = registerRequired && <CashRegisterOpening key={registerRefresh}
     userId={options.userId} businessId={options.businessId} locationId={options.locationId}
@@ -173,7 +211,11 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
   function finish(record: PostedReturn, request: ReturnRequest) {
     if (!Number.isSafeInteger(record.id) || record.id <= 0 || record.saleId !== receipt.id ||
       record.requestKey !== request.requestKey || record.total !== request.expectedRefund ||
-      record.reason !== request.reason || record.lines.length !== request.lines.length ||
+      record.reason !== request.reason ||
+      (record.cashRefundAmount ?? null) !== (request.cashRefundAmount ?? null) ||
+      (record.upiRefundAmount ?? null) !== (request.upiRefundAmount ?? null) ||
+      (record.creditAdjustmentAmount ?? null) !== (request.creditAdjustmentAmount ?? null) ||
+      record.lines.length !== request.lines.length ||
       !request.lines.every(line => record.lines.some(saved => saved.saleLineId === line.lineId &&
         saved.quantity === line.quantity && saved.restock === line.restock)))
       throw new Error('Return response could not be verified.')
@@ -190,7 +232,7 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
           locationId: String(options.locationId), requestKey: request.requestKey
         }))
         if (!result.items.length) {
-          setError(credit ? 'No posted credit adjustment found. Retry recording with the same request.' : 'No matching posted return found yet. Do not pay cash again. Retry recording with the same request.')
+          setError('No matching posted return found yet. Do not refund again. Retry recording with the same request.')
           return
         }
         finish(result.items[0], request)
@@ -204,18 +246,19 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       if (cause instanceof ApiResponseError && cause.code === 'REGISTER_REQUIRED') {
         setRegisterRejected(true); setRegisterReady(false); setRegisterRefresh(x => x + 1)
         setError('Open your cash register and retry the same recording. Do not refund cash again.')
-      } else if (cause instanceof ApiResponseError && cause.code === 'RETURN_REJECTED') {
+      } else if (!hasAllocation(request) && cause instanceof ApiResponseError && cause.code === 'RETURN_REJECTED') {
         try { sessionStorage.removeItem(key); setPending(null); setEstimate(null); setConfirmed(false) } catch { /* Keep recovery available. */ }
         setError(cause.message + (credit ? ' Recalculate the credit adjustment before retrying.' : ' Reconcile cash already refunded before making any new return.'))
       } else {
         setError((cause instanceof Error ? cause.message : 'Unable to verify return.') +
-          (credit ? ' Check return history or retry the same adjustment.' : ' Check return history or retry the same recording. Do not refund cash again.'))
+          ' Check return history or retry the same recording. Do not refund again.')
       }
     } finally { lock.current = false; setBusy(false) }
   }
   if (pending) return <section className="border rounded p-2 mb-3" aria-label="Return recovery">
     <h3 className="h6">Verify previous return</h3>
-    <p>{credit ? "Credit adjustment" : "Refund amount"}: <strong>{receipt.currencyCode} {pending.expectedRefund.toFixed(2)}</strong>. {credit ? "No cash refund." : "Do not refund cash again."}</p>
+    <p>Return value: <strong>{receipt.currencyCode} {pending.expectedRefund.toFixed(2)}</strong>. Do not refund again.</p>
+    {hasAllocation(pending) && <p className="small">Cash: {pending.cashRefundAmount} · UPI: {pending.upiRefundAmount} · Credit adjustment: {pending.creditAdjustmentAmount}</p>}
     {registerPanel}
     {error && <p role="alert" className="text-danger">{error}</p>}
     <div className="d-flex flex-wrap gap-2">
@@ -226,10 +269,10 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
   const canRestock = (line: Receipt['lines'][number]) =>
     line.inventoryMode !== 'Untracked' && estimate?.lines.find(item => item.lineId === line.id)?.canRestock !== false
   const canRecord = !!estimate?.canPost && options.canOperate && valid && !busy && !restored.error &&
-    reason.trim().length >= 5 && confirmed && (!registerRequired || registerReady) && selected.every(line => !canRestock(line) || !!dispositions[line.id])
+    reason.trim().length >= 5 && confirmed && (!unified || allocationValid) && (!registerRequired || registerReady) && selected.every(line => !canRestock(line) || !!dispositions[line.id])
   return <section className="border rounded p-2 mb-3" aria-label="Return estimate">
     <h3 className="h6">Return estimate</h3>
-    <p className="small mb-2">{credit ? "Reduce unpaid customer credit only. Returns exceeding outstanding require separate refund settlement." : "Calculate the amount before confirming a cash refund. No money is transferred by the software."}</p>
+    <p className="small mb-2">{unified ? "Reduce unpaid credit first, then allocate the refund to the original payment methods. No money is transferred by the software." : credit ? "Reduce unpaid customer credit only. Returns exceeding outstanding require separate refund settlement." : "Calculate the amount before confirming a cash refund. No money is transferred by the software."}</p>
     <button type="button" className="btn btn-outline-secondary btn-sm mb-2" disabled={busy || !receipt.lines.some(line => available(line) > 0)}
       onClick={() => change(Object.fromEntries(receipt.lines.map(line => [line.id, String(available(line))])))}>
       Select remaining quantity
@@ -239,8 +282,11 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       if (!valid || busy || lock.current) return
       lock.current = true; setBusy(true); setError(''); setEstimate(null); setConfirmed(false)
       try {
-        setEstimate(await post<Estimate>(options.path + '/return-estimate', { locationId: options.locationId,
-          lines: selected.map(line => ({ lineId: line.id, quantity: Number(quantities[line.id]) })) }))
+        const quote = await post<Estimate>(options.path + '/return-estimate', { locationId: options.locationId,
+          ...(unified ? { previewPaymentAllocation: true } : {}),
+          lines: selected.map(line => ({ lineId: line.id, quantity: Number(quantities[line.id]) })) })
+        setCashRefund(String(quote.paymentAllocation?.minimumCashRefund ?? 0))
+        setEstimate(quote)
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'Unable to calculate return estimate.')
       } finally { lock.current = false; setBusy(false) }
@@ -269,6 +315,16 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       </button>
     </form>
     {estimate && !estimate.canPost && <p className="small mt-2 mb-0">Preview only. Return posting is not enabled.</p>}
+    {allocation && <div className="border rounded p-2 my-2">
+      <p className="mb-1">Credit adjustment: <strong>{receipt.currencyCode} {allocation.creditAdjustment.toFixed(2)}</strong></p>
+      <p className="mb-1">Actual refund: <strong>{receipt.currencyCode} {allocation.refundAmount.toFixed(2)}</strong></p>
+      <label className="form-label" htmlFor="return-cash-allocation">Cash refund ({receipt.currencyCode})</label>
+      <input id="return-cash-allocation" className="form-control" type="number" step="0.01"
+        min={allocation.minimumCashRefund} max={allocation.maximumCashRefund} value={cashRefund}
+        disabled={busy || !estimate?.canPost} onChange={event => { setCashRefund(event.target.value); setConfirmed(false) }} />
+      <p className="small mt-1">UPI refund: {receipt.currencyCode} {Number.isSafeInteger(upiCents) && upiCents >= 0 ? (upiCents / 100).toFixed(2) : '—'}</p>
+      {!allocationValid && <p role="status" className="text-danger small mb-0">Refund allocation is outside the allowed payment balances or methods.</p>}
+    </div>}
     {estimate?.canPost && options.canOperate && <div className="border-top mt-3 pt-2">
       {registerPanel}
       {selected.map(line => !canRestock(line) ? <p key={line.id} className="small mb-2">
@@ -285,16 +341,20 @@ function ReturnEstimate({ receipt, options }: { receipt: Receipt; options: Retur
       </label>
       <label className="form-check mb-2"><input className="form-check-input" type="checkbox" checked={confirmed && (!registerRequired || registerReady)} disabled={busy || registerRequired && !registerReady}
         onChange={event => setConfirmed(event.target.checked)} />
-        {credit ? "I confirm the goods return and reduction of unpaid credit. No cash refund was issued." : "I confirm the stated cash refund has already been settled with the customer."}
+        {unified ? "I confirm the goods return, credit adjustment and any stated cash or UPI refund already settled with the customer." : credit ? "I confirm the goods return and reduction of unpaid credit. No cash refund was issued." : "I confirm the stated cash refund has already been settled with the customer."}
       </label>
       <button className="btn btn-primary" type="button" disabled={!canRecord}
         onClick={() => {
           if (!canRecord || !estimate) return
           void recordReturn({ locationId: options.locationId, requestKey: operationKey(), reason: reason.trim(),
-            expectedRefund: estimate.total, cashRefundConfirmed: !credit, ...(credit ? { creditAdjustmentConfirmed: true } : {}), lines: selected.map(line => ({
+            expectedRefund: estimate.total, cashRefundConfirmed: unified ? cashCents > 0 : !credit,
+            ...(unified && allocation ? { cashRefundAmount: cashCents / 100, upiRefundAmount: upiCents / 100,
+              creditAdjustmentAmount: allocation.creditAdjustment, upiRefundConfirmed: upiCents > 0,
+              creditAdjustmentConfirmed: allocation.creditAdjustment > 0 } : credit ? { creditAdjustmentConfirmed: true } : {}),
+            lines: selected.map(line => ({
               lineId: line.id, quantity: Number(quantities[line.id]), restock: canRestock(line) && dispositions[line.id] === 'restock'
             })) })
-        }}>{credit ? "Record credit return" : "Record return"}</button>
+        }}>{credit && !unified ? "Record credit return" : "Record return"}</button>
     </div>}
   </section>
 }
@@ -671,15 +731,15 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
       ? <a className="btn btn-outline-secondary me-2" href={pdfPath} target="_blank" rel="noopener noreferrer">{receipt.exchange ? 'Print exchange invoice' : credit ? 'Print credit invoice' : 'Print receipt'}</a>
       : <p className="small text-body-secondary" role="status">{mixed ? 'Mixed payment printing is pending release.' : 'RDLC printing requires a Windows report host.'}</p>}
     {restoredExchange.error && <p role="alert" className="text-danger">{restoredExchange.error}</p>}
-    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && returnEstimate.canOperate && <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showEstimate}
+    {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && returnEstimate.canOperate && <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showEstimate}
       onClick={() => { setShowExchange(false); setShowEstimate(value => !value) }}>{showEstimate ? 'Close estimate' : 'Estimate return'}</button>}
-    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && !returnRecovery?.request &&
+    {!mixed && !receipt.unifiedRefundAvailable && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && !returnRecovery?.request &&
       !returnRecovery?.error && returnEstimate.canOperate && !credit && receipt.lines.some(line => (line.remainingQuantity ?? 0) > 0) && !showEstimate &&
       <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showExchange}
         onClick={() => setShowExchange(value => !value)}>{showExchange ? 'Close exchange' : 'Estimate exchange'}</button>}
     <button type="button" className="btn btn-primary" onClick={onBack}>{backLabel}</button>
     {returnNotice && <p className="alert alert-success mt-3" role="status">{returnNotice}</p>}
-    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && showEstimate && <div className="mt-3"><ReturnEstimate receipt={receipt}
+    {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && showEstimate && <div className="mt-3"><ReturnEstimate receipt={receipt}
       options={returnEstimate} /></div>}
     {!mixed && returnEstimate && (showExchange || pendingExchange) && !restoredExchange.error && <div className="mt-3">
       <ExchangeEstimate receipt={receipt} options={returnEstimate} pending={pendingExchange} onPending={setPendingExchange} /></div>}
