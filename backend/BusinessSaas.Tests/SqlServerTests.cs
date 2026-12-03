@@ -4568,6 +4568,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             movement.QuantityChange = -6m;
             await db.SaveChangesAsync();
         }
+        using var invalidDetail = await owner.GetAsync(detailPath);
+        Assert.Equal(HttpStatusCode.Conflict, invalidDetail.StatusCode);
+        Assert.Equal("TRANSFER_RECONCILIATION_REQUIRED",
+            (await invalidDetail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var invalidDispatch = await Post(owner, detailPath + "/receive", receipt);
         Assert.Equal(HttpStatusCode.Conflict, invalidDispatch.StatusCode);
         Assert.Equal("TRANSFER_RECONCILIATION_REQUIRED",
@@ -4609,6 +4613,14 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferDispatch"));
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferReceive"));
         }
+        // Count before dispatch; the returned goods will restore the exact same quantity.
+        var adjustmentPath = stock + "/locations/" + from + "/adjustments";
+        var countRequest = new { productId, systemQuantity = 3m, countedQuantity = 2m, reason = "Physical Count" };
+        var counted = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.Created, counted.StatusCode);
+        var countId = (await counted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + countId + "/review",
+            new { approve = true })).StatusCode);
         var dispatchAgain = await Post(owner, path, request with {
             requestKey = "sql-transfer-return-dispatch", lines = new[] { new { productId, quantity = 2m } }
         });
@@ -4639,6 +4651,34 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(5m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == to &&
                 x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferReturn"));
+        }
+        var stalePost = await Post(owner, adjustmentPath + "/" + countId + "/post", new { });
+        Assert.Equal(HttpStatusCode.Conflict, stalePost.StatusCode);
+        Assert.Equal("ADJUSTMENT_STALE_COUNT",
+            (await stalePost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        var recount = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.Created, recount.StatusCode);
+        var recountId = (await recount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.NotEqual(countId, recountId);
+        var retry = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(recountId, (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + recountId + "/review",
+            new { approve = true })).StatusCode);
+        var postingRace = await Task.WhenAll(Post(owner, adjustmentPath + "/" + recountId + "/post", new { }),
+            Post(owner, adjustmentPath + "/" + recountId + "/post", new { }));
+        Assert.Contains(postingRace, x => x.StatusCode == HttpStatusCode.OK);
+        Assert.All(postingRace, x => Assert.True(x.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict));
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + recountId + "/post", new { })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == from &&
+                x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(2m, await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.LocationId == from &&
+                x.ProductId == productId).SumAsync(x => x.QuantityChange));
+            Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId &&
+                x.SourceType == "Adjustment" && x.SourceId == recountId));
         }
     }
 

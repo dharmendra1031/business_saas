@@ -98,12 +98,16 @@ public static class RetailAdjustmentEndpoints
                     return Results.Conflict(new { message = "Stock changed. Reload and recount before submitting." });
 
                 var actor = UserId(user);
-                // A retry of the same outstanding count must not create a second approval voucher.
+                var latestMovement = await db.RetailStockMovements.AsNoTracking()
+                    .Where(x => x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == request.ProductId)
+                    .OrderByDescending(x => x.Id).Select(x => (DateTime?)x.PostedAtUtc).FirstOrDefaultAsync();
+                // Reuse only a count from the current stock history, not an obsolete equal quantity.
                 var existing = await db.RetailStockAdjustments.AsNoTracking()
                     .Where(x => x.BusinessId == businessId && x.LocationId == locationId &&
                         x.ProductId == request.ProductId && x.RequestedByUserId == actor &&
                         x.SystemQuantity == request.SystemQuantity && x.CountedQuantity == request.CountedQuantity &&
                         x.Reason == reason && x.Remarks == remarks &&
+                        (latestMovement == null || x.RequestedAtUtc > latestMovement.Value) &&
                         (x.Status == "Pending Approval" || x.Status == "Approved"))
                     .OrderByDescending(x => x.Id).FirstOrDefaultAsync();
                 if (existing is not null)
@@ -195,6 +199,13 @@ public static class RetailAdjustmentEndpoints
                 if (!await db.RetailProducts.AsNoTracking().AnyAsync(x =>
                     x.Id == adjustment.ProductId && x.BusinessId == businessId && x.IsActive && x.InventoryMode == "StockManaged"))
                     return Results.Conflict(new { message = "This product is no longer active or stock-managed." });
+
+                // Quantity alone cannot detect a dispatch and return that restore the same balance.
+                if (await db.RetailStockMovements.AsNoTracking().AnyAsync(x =>
+                    x.BusinessId == businessId && x.LocationId == locationId &&
+                    x.ProductId == adjustment.ProductId && x.PostedAtUtc >= adjustment.RequestedAtUtc))
+                    return Results.Conflict(new { code = "ADJUSTMENT_STALE_COUNT",
+                        message = "Stock moved since the count. Recount and create a new adjustment." });
 
                 var postedAt = DateTime.UtcNow;
                 var change = adjustment.CountedQuantity - adjustment.SystemQuantity;
