@@ -5050,6 +5050,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
             builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
             builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:MovementsEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -5212,6 +5217,193 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         }
         Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync("/api/businesses/" + snacksId + "/dashboard")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await snacks.GetAsync("/api/businesses/" + kiranaId + "/dashboard")).StatusCode);
+
+        // Keep the browser's first-sale fixtures unchanged. This separate tenant
+        // compresses 30 trading cycles into one CI run; it does not fake calendar dates.
+        using var month = factory.CreateClient();
+        const string monthEmail = "sql-shop-month@example.test";
+        await CreateAccount(monthEmail);
+        var monthId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Kirana Month", monthEmail, 1, 1, "shop-lifecycle-month"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Post(month, "/api/auth/login",
+            new { email = monthEmail, password = "TestPassword123!" })).StatusCode);
+        var root = "/api/businesses/" + monthId;
+        var setup = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", new
+        {
+            cashSalesEnabled = true, creditSalesEnabled = true, cashRegisterEnabled = true,
+            defaultInventoryMode = "StockManaged", preventSellingBelowCost = true,
+            enableDiscount = true, discountType = "FixedAmount", maximumDiscountLimit = 10m,
+            expectedRevision = setup.GetProperty("revision").GetInt32(), reason = "Month trading acceptance"
+        })).StatusCode);
+        var revision = (await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings")).GetProperty("revision").GetInt32();
+        var dash = await month.GetFromJsonAsync<JsonElement>(root + "/dashboard");
+        var shop = Assert.Single(dash.GetProperty("locations").EnumerateArray()).GetProperty("id").GetInt64();
+        long warehouse;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var branch = new BusinessLocation { BusinessId = monthId, Code = "STORE", Name = "Godown" };
+            db.BusinessLocations.Add(branch);
+            await db.SaveChangesAsync();
+            warehouse = branch.Id;
+        }
+        var opts = await month.GetFromJsonAsync<JsonElement>(root + "/products/options");
+        var cat = Assert.Single(opts.GetProperty("categories").EnumerateArray()).GetProperty("id").GetInt64();
+        var uom = await Create(month, root + "/units", new { name = "Kilogram", code = "MONTHKG" });
+        var pid = await Create(month, root + "/products", new {
+            name = "Loose rice", sku = "MONTH-RICE", categoryId = cat, unitId = uom,
+            salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
+        });
+        var supplier = await Create(month, root + "/suppliers", new { name = "Month wholesaler" });
+        var customer = await Create(month, root + "/customers", new { name = "Regular credit customer", phone = "9999999901" });
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/customers/" + customer + "/credit-limit",
+            new { limit = 500m, expectedLimit = 0m, reason = "Verified regular customer" })).StatusCode);
+        var stockRoot = root + "/stock/locations/" + shop;
+        await ExpectPost(month, stockRoot + "/opening", new { productId = pid, quantity = 100m, openingUnitCost = 30m }, HttpStatusCode.Created);
+        decimal expectedStock = 100m, expectedWarehouse = 0m, expectedCredit = 0m, expectedSupplier = 0m;
+        decimal totalNetCashSales = 0m, totalCollections = 0m, totalCashIn = 0m, totalCashOut = 0m;
+        var due = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"))).AddDays(30);
+        var monthTimer = System.Diagnostics.Stopwatch.StartNew();
+        for (var day = 1; day <= 30; day++)
+        {
+            var key = $"month-cycle-{day:D2}";
+            var session = await ExpectPost(month, root + "/cash-register/open",
+                new { locationId = shop, openingCash = 2000m, requestKey = key + "-open" }, HttpStatusCode.OK);
+            var registerPath = root + "/cash-register/" + session.GetProperty("id").GetInt64();
+            decimal expectedCash = 2000m;
+            if (day % 7 == 0)
+            {
+                var buy = new {
+                    locationId = shop, supplierId = supplier, requestKey = key + "-purchase",
+                    lines = new[] { new { productId = pid, quantity = 10m, unitCost = 30m } },
+                    directInvoice = new { reference = key + "-invoice", paidAmount = 100m, paymentReference = key + "-payment", confirmed = true }
+                };
+                var orderId = await Create(month, root + "/purchase-orders", buy);
+                var repeated = await ExpectPost(month, root + "/purchase-orders", buy, HttpStatusCode.OK);
+                Assert.Equal(orderId, repeated.GetProperty("id").GetInt64());
+                var orderPath = root + "/purchase-orders/" + orderId;
+                var order = await month.GetFromJsonAsync<JsonElement>(orderPath);
+                var receivingId = Assert.Single(order.GetProperty("receivings").EnumerateArray()).GetProperty("id").GetInt64();
+                var account = await month.GetFromJsonAsync<JsonElement>(orderPath + "/receivings/" + receivingId + "/supplier-account");
+                Assert.Equal(200m, account.GetProperty("outstanding").GetDecimal());
+                expectedStock += 10m; expectedSupplier += 200m;
+            }
+            var discount = day % 3 == 0 ? 0m : 5m;
+            var saleBody = new {
+                locationId = shop, requestKey = key + "-sale", tendered = 100m - discount,
+                pricingRevision = revision, discountAmount = discount,
+                lines = new[] { new { productId = pid, quantity = 2m, expectedUnitPrice = 50m, expectedBaseUnitCode = "MONTHKG" } }
+            };
+            var sold = await ExpectPost(month, root + "/cash-sales", saleBody, HttpStatusCode.OK);
+            Assert.Equal(100m - discount, sold.GetProperty("total").GetDecimal());
+            if (day % 5 == 0)
+            {
+                var repeated = await ExpectPost(month, root + "/cash-sales", saleBody, HttpStatusCode.OK);
+                Assert.Equal(sold.GetProperty("id").GetInt64(), repeated.GetProperty("id").GetInt64());
+            }
+            expectedStock -= 2m; expectedCash += 100m - discount; totalNetCashSales += 100m - discount;
+            if (day % 3 == 0)
+            {
+                var returned = new {
+                    locationId = shop, requestKey = key + "-refund", reason = "Customer returned sellable rice",
+                    expectedRefund = 25m, cashRefundConfirmed = true,
+                    lines = new[] { new { lineId = sold.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 0.5m, restock = true } }
+                };
+                var returnUrl = root + "/cash-sales/business-receipts/" + sold.GetProperty("id").GetInt64() + "/returns";
+                await ExpectPost(month, returnUrl, returned, HttpStatusCode.OK);
+                await ExpectPost(month, returnUrl, returned, HttpStatusCode.OK);
+                expectedStock += 0.5m; expectedCash -= 25m; totalNetCashSales -= 25m;
+            }
+            if (day % 5 == 0)
+            {
+                var credit = await ExpectPost(month, root + "/credit-sales", new {
+                    locationId = shop, customerId = customer, requestKey = key + "-credit", dueDate = due, pricingRevision = revision,
+                    lines = new[] { new { productId = pid, quantity = 1m, expectedUnitPrice = 50m, expectedBaseUnitCode = "MONTHKG" } }
+                }, HttpStatusCode.OK);
+                var invoiceId = credit.GetProperty("id").GetInt64();
+                await ExpectPost(month, root + "/credit-sales/business-invoices/" + invoiceId + "/returns", new {
+                    locationId = shop, requestKey = key + "-credit-return", reason = "Unpaid quantity returned",
+                    expectedRefund = 25m, cashRefundConfirmed = false, creditAdjustmentConfirmed = true,
+                    lines = new[] { new { lineId = credit.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 0.5m, restock = true } }
+                }, HttpStatusCode.OK);
+                var collection = new { requestKey = key + "-collection", amount = 20m, expectedOutstanding = 25m, cashReceivedConfirmed = true };
+                var collectionPath = root + "/customers/" + customer + "/credit-invoices/" + invoiceId + "/payments";
+                await ExpectPost(month, collectionPath, collection, HttpStatusCode.OK);
+                await ExpectPost(month, collectionPath, collection, HttpStatusCode.OK);
+                expectedStock -= 0.5m; expectedCredit += 5m; expectedCash += 20m; totalCollections += 20m;
+            }
+            if (day == 10)
+            {
+                var transfer = await ExpectPost(month, root + "/stock/transfers", new {
+                    fromLocationId = shop, toLocationId = warehouse, reason = "Move stock to godown",
+                    requestKey = key + "-transfer", dispatchNow = true, lines = new[] { new { productId = pid, quantity = 2m } }
+                }, HttpStatusCode.OK);
+                var transferPath = root + "/stock/transfers/" + transfer.GetProperty("id").GetInt64();
+                var details = await month.GetFromJsonAsync<JsonElement>(transferPath);
+                await ExpectPost(month, transferPath + "/receive", new {
+                    lineId = details.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 2m,
+                    kind = "Received", reason = "", expectedRemaining = 2m, requestKey = key + "-receive"
+                }, HttpStatusCode.OK);
+                expectedStock -= 2m; expectedWarehouse += 2m;
+            }
+            if (day == 20)
+            {
+                var adjustmentPath = stockRoot + "/adjustments";
+                var adj = await Create(month, adjustmentPath, new { productId = pid, systemQuantity = expectedStock,
+                    countedQuantity = expectedStock - 1m, reason = "Damage" });
+                await ExpectPost(month, adjustmentPath + "/" + adj + "/review", new { approve = true }, HttpStatusCode.OK);
+                await ExpectPost(month, adjustmentPath + "/" + adj + "/post", new { }, HttpStatusCode.OK);
+                expectedStock -= 1m;
+            }
+            if (day % 7 == 0)
+            {
+                await ExpectPost(month, registerPath + "/movements", new { locationId = shop, isCashIn = true,
+                    amount = 15m, reason = "Owner added change", requestKey = key + "-cash-in" }, HttpStatusCode.OK);
+                await ExpectPost(month, registerPath + "/movements", new { locationId = shop, isCashIn = false,
+                    amount = 10m, reason = "Shop cleaning expense", requestKey = key + "-cash-out" }, HttpStatusCode.OK);
+                expectedCash += 5m; totalCashIn += 15m; totalCashOut += 10m;
+            }
+            var recon = await month.GetFromJsonAsync<JsonElement>(stockRoot + "/reconciliation/" + pid);
+            Assert.Equal("Matched", recon.GetProperty("status").GetString());
+            Assert.Equal("Matched", recon.GetProperty("valueStatus").GetString());
+            Assert.Equal(expectedStock, recon.GetProperty("recordedQuantity").GetDecimal());
+            Assert.Equal(expectedStock * 30m, recon.GetProperty("recordedValue").GetDecimal());
+            var ledger = await month.GetFromJsonAsync<JsonElement>(root + "/customers/" + customer + "/credit-ledger");
+            Assert.Equal(expectedCredit, ledger.GetProperty("totals").EnumerateArray().Sum(x => x.GetProperty("outstanding").GetDecimal()));
+            var summary = await month.GetFromJsonAsync<JsonElement>(registerPath + "/summary?locationId=" + shop);
+            Assert.Equal(expectedCash, summary.GetProperty("expectedCash").GetDecimal());
+            var close = await ExpectPost(month, registerPath + "/close", new {
+                locationId = shop, expectedCash, actualCash = expectedCash, reason = "", requestKey = key + "-close"
+            }, HttpStatusCode.OK);
+            Assert.Equal(0m, close.GetProperty("variance").GetDecimal());
+        }
+        Assert.Equal(79m, expectedStock);
+        Assert.Equal(2m, expectedWarehouse);
+        Assert.Equal(30m, expectedCredit);
+        Assert.Equal(800m, expectedSupplier);
+        Assert.Equal(2650m, totalNetCashSales);
+        Assert.Equal(120m, totalCollections);
+        Assert.Equal(60m, totalCashIn);
+        Assert.Equal(40m, totalCashOut);
+        var warehouseRecon = await month.GetFromJsonAsync<JsonElement>(root + "/stock/locations/" + warehouse + "/reconciliation/" + pid);
+        Assert.Equal("Matched", warehouseRecon.GetProperty("valueStatus").GetString());
+        Assert.Equal(2m, warehouseRecon.GetProperty("recordedQuantity").GetDecimal());
+        Assert.Equal(60m, warehouseRecon.GetProperty("recordedValue").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(36, await db.RetailCashSales.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(16, await db.RetailCashReturns.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(30, await db.RetailCashRegisterSessions.CountAsync(x => x.BusinessId == monthId && x.ClosedAtUtc != null));
+            Assert.Equal(6, await db.RetailCreditPayments.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(4, await db.RetailPurchaseOrders.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(81m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.Quantity));
+            Assert.Equal(2430m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.InventoryValue));
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync(stockRoot)).StatusCode);
+        output.WriteLine($"30 compressed trading cycles | stock {expectedStock + expectedWarehouse}, value 2430, credit {expectedCredit}, supplier {expectedSupplier}, elapsed {monthTimer.Elapsed.TotalSeconds:F1}s");
     }
 
     private static async Task RegisterAndLogin(HttpClient client, string email)
