@@ -579,6 +579,7 @@ try {
       if (supplierPosts === 1) return response(route, 409, { message: 'Supplier name already exists.' })
       return response(route, 201, { id: 22, name: 'New Trading', phone: '9876543210', email: '', isActive: true })
     })
+    await t.page.getByText('No purchase history', { exact: true }).waitFor()
     const filledLayout = await purchaseLayout()
     await t.page.getByRole('button', { name: '+ New supplier' }).click()
     await supplierForm.locator('#new-supplier-name').fill('New Trading')
@@ -594,6 +595,7 @@ try {
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).inputValue(), '4')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).inputValue(), '25')
     assert.equal(supplierPosts, 2)
+    await t.page.getByText('No purchase history', { exact: true }).waitFor()
     assert.deepEqual(await purchaseLayout(), filledLayout, 'Supplier save must preserve the purchase layout')
     await t.screenshot('purchase-entry-compact-desktop')
     for (const width of [768, 360]) {

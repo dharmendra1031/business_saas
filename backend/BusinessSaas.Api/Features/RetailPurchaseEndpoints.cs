@@ -646,8 +646,8 @@ public static class RetailPurchaseEndpoints
             .Take(compare == true ? 21 : 50).ToListAsync(ct);
         var rowIds = rows.Select(x => x.Id).ToArray();
         var values = await db.RetailStockMovements.AsNoTracking().Where(x => x.BusinessId == businessId &&
-                x.LocationId == locationId && x.SourceType == "Receiving" && rowIds.Contains(x.SourceId))
-            .ToDictionaryAsync(x => x.SourceId, x => x.MovementValue, ct);
+                x.LocationId == locationId && x.SourceType == "Receiving" && x.SourceId.HasValue && rowIds.Contains(x.SourceId.Value))
+            .ToDictionaryAsync(x => x.SourceId!.Value, x => x.MovementValue, ct);
         return Results.Ok(new { products, items = rows.Take(compare == true ? 20 : 50).Select(x => new {
             x.ProductId, x.SupplierId, x.SupplierName, x.PostedAtUtc, x.Quantity, x.UnitCost, x.Factor, x.UnitCode,
             amount = values.GetValueOrDefault(x.Id) ?? StockPosting.RoundValue(x.Quantity * x.UnitCost), baseRate = x.UnitCost / x.Factor

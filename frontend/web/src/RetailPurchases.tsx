@@ -240,7 +240,8 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const shownHistory = history?.context === historyContext ? history : null
   const shownComparison = comparisonData?.context === comparisonContext ? comparisonData : null
   useEffect(() => {
-    if (!creating || !historyIds || !supplierId || !locationId) return
+    if (!creating || !historyIds || !supplierId || !locationId || supplierFormOpen || lookup !== null || catalogueOpen || privateProductOpen) return
+    if (history?.context === historyContext && history.data) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       api<PriceHistory>(historyPath + '?' + new URLSearchParams({
@@ -252,7 +253,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       })
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [creating, historyIds, supplierId, locationId, historyPath, historyContext])
+  }, [creating, historyIds, supplierId, locationId, historyPath, historyContext, supplierFormOpen, lookup, catalogueOpen, privateProductOpen])
   useEffect(() => {
     if (!creating || !comparison || !activeComparison || !supplierId || !locationId) return
     const controller = new AbortController()
@@ -789,11 +790,11 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   min="0" max="99999999.99" step="0.01" required disabled={busy} value={line.unitCost}
                   onChange={event => setLines(values => values.map(x =>
                     x.productId === line.productId && x.selectedUnitId === line.selectedUnitId ? { ...x, unitCost: event.target.value } : x))}/>
-                  {supplierId > 0 && <small className="d-block mt-1 text-secondary">
+                  {supplierId > 0 && <small className="d-block mt-1 text-secondary" aria-live="polite">
                     {lastRate !== null ? <>Last purchase: {money(lastRate)} / {rateUnit} · {previous!.postedAtUtc.slice(0, 10)}
                       <span className="d-block">{previous!.quantity} {previous!.unitCode} · {money(previous!.amount)}</span>
                       {difference !== null && <span className="d-block">Rate difference: {difference > 0 ? '+' : ''}{money(difference)}{lastRate > 0 ? ' (' + (difference / lastRate * 100).toFixed(2) + '%)' : ''}</span>}
-                    </> : shownHistory?.failed ? 'Purchase history unavailable' : shownHistory?.data ? 'No previous posted purchase from selected supplier' : 'Loading purchase history…'}
+                    </> : shownHistory?.failed ? 'Purchase history unavailable' : shownHistory?.data ? 'No purchase history' : 'Loading history…'}
                   </small>}
                   {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
                     Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
