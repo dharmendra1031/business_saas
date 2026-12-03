@@ -756,6 +756,36 @@ public sealed class RetailPurchaseTests
                 .Select(x => x.Quantity).SingleAsync());
         }
 
+        var draftOrderId = await CreateId(owner, orders, keyedOrder with { requestKey = "purchase-edit-draft-001" });
+        var draftPath = orders + "/" + draftOrderId;
+        var draftDetail = await owner.GetFromJsonAsync<JsonElement>(draftPath);
+        var draftLineId = draftDetail.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var draftChange = new { lines = new[] { new { lineId = draftLineId, quantity = 12m, unitCost = 90m,
+            expectedQuantity = 100m, expectedUnitCost = 80m } } };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(other, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, draftPath + "/draft", new {
+            lines = new[] { draftChange.lines[0] with { quantity = 13m } }
+        })).StatusCode);
+        var edited = (await owner.GetFromJsonAsync<JsonElement>(draftPath)).GetProperty("lines")[0];
+        Assert.Equal(12m, edited.GetProperty("orderedQuantity").GetDecimal());
+        Assert.Equal(90m, edited.GetProperty("unitCost").GetDecimal());
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, draftPath + "/approve", new { })).StatusCode);
+        Assert.Equal("Cancelled", (await owner.GetFromJsonAsync<JsonElement>(draftPath)).GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orderPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, orderPath + "/draft", draftChange)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailReceivings.AnyAsync(x => x.BusinessId == businessId && x.PurchaseOrderId == draftOrderId));
+        }
+
         var directBox = await CreateId(owner, $"/api/businesses/{businessId}/units", new { code = "DBOX", name = "Direct purchase box" });
         var directProduct = await CreateId(owner, $"/api/businesses/{businessId}/products", new {
             name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 150m, taxClassification = "",

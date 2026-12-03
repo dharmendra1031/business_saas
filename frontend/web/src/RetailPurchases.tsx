@@ -211,6 +211,8 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const receiveOnOpen = useRef(false)
   const [detail, setDetail] = useState<OrderDetail | null>(null)
   const [detailError, setDetailError] = useState('')
+  const [draftEdit, setDraftEdit] = useState<Record<number, { quantity: string; unitCost: string }> | null>(null)
+  const [cancelArmed, setCancelArmed] = useState(false)
   const [receiving, setReceiving] = useState<Record<number, string>>({})
   const [receivingOpen, setReceivingOpen] = useState(false)
   const [returnReceiptId, setReturnReceiptId] = useState<number | null>(null)
@@ -304,6 +306,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     if (selectedId === null) return
     const controller = new AbortController()
     setDetail(null)
+    setDraftEdit(null); setCancelArmed(false)
     setDetailError('')
     api<OrderDetail>(basePath + '/' + selectedId, { signal: controller.signal })
       .then(value => {
@@ -375,7 +378,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     }
     if (lines.some(x => x.productId === product.id && x.selectedUnitId === 0) || lines.length >= 50) return
     setLookup(null)
-    focusQuantity.current = `${product.id}:0`
+    focusQuantity.current = String(product.id)
     setLines(value => [...value, {
       productId: product.id, name: product.name, sku: product.sku,
       unitCode: product.unitCode, alternateUnits: (product.conversions ?? []).filter(x => x.isActive && x.unitCode),
@@ -494,7 +497,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       setPendingWrite(operation)
       const path = operation.kind === 'order' ? basePath : basePath + '/' + operation.orderId + '/receivings'
       const result = await post<{ id: number; status: string }>(path, operation.request)
-      const statuses = operation.kind === 'order' ? ['Draft', 'Approved', 'Closed'] : ['Draft', 'Posted']
+      const statuses = operation.kind === 'order' ? ['Draft', 'Approved', 'Closed', 'Cancelled'] : ['Draft', 'Posted']
       if (!result || !Number.isSafeInteger(result.id) || result.id <= 0 || !statuses.includes(result.status))
         throw new UncertainWriteError('Purchase confirmation could not be verified. Retry the original request.')
       if (operation.kind === 'order' && operation.request.directInvoice && result.status !== 'Closed')
@@ -503,7 +506,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       if (operation.kind === 'order') {
         const approve = operation.approveNow && roleCode === 'Owner'
         if (approve && result.status === 'Draft') await post(basePath + '/' + savedId + '/approve', {})
-        setNotice(operation.request.directInvoice ? 'Purchase invoice, stock and supplier account posted.' : approve
+        setNotice(result.status === 'Cancelled' ? 'This purchase order was cancelled. No stock was posted.' : operation.request.directInvoice ? 'Purchase invoice, stock and supplier account posted.' : approve
           ? 'Purchase order saved and approved. Stock changes only when goods are received.'
           : roleCode === 'Manager' ? 'Purchase order submitted for Owner approval.' : 'Purchase order saved as Draft.')
         if (approve || operation.request.directInvoice) setApprovalsOnly(false)
@@ -540,6 +543,35 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
           }
         } catch { setError('Unable to clear saved purchase recovery. Retry only the original request.') }
       }
+      writeLock.current = false; setBusy(false)
+    }
+  }
+
+  const validDraftEdit = !!detail && !!draftEdit && detail.lines.every(line => {
+    const entry = draftEdit[line.id]
+    return !!entry && baseQuantity(Number(entry.quantity), line.conversionFactor ?? 1) !== null &&
+      Number.isFinite(moneyCents(entry.unitCost)) && moneyCents(entry.unitCost) <= 9999999999
+  })
+  async function updateDraft(cancel = false) {
+    if (!detail || detail.status !== 'Draft' || roleCode !== 'Owner' || !canOperate ||
+        writeLock.current || busy || (cancel ? !cancelArmed : !validDraftEdit || !draftEdit)) return
+    writeLock.current = true; setBusy(true); setError(''); setNotice('')
+    try {
+      const result = cancel
+        ? await post<{ id: number; status: string }>(basePath + '/' + detail.id + '/cancel', {})
+        : await api<{ id: number; status: string }>(basePath + '/' + detail.id + '/draft', {
+            method: 'PUT', body: JSON.stringify({
+              lines: detail.lines.map(line => ({ lineId: line.id, quantity: Number(draftEdit![line.id].quantity),
+                unitCost: Number(draftEdit![line.id].unitCost), expectedQuantity: line.orderedQuantity, expectedUnitCost: line.unitCost }))
+            })
+          })
+      if (result.id !== detail.id || result.status !== (cancel ? 'Cancelled' : 'Draft'))
+        throw new UncertainWriteError('Draft confirmation could not be verified.')
+      setNotice(cancel ? 'Purchase draft cancelled. Stock has not changed.' : 'Purchase draft updated. Stock has not changed.')
+    } catch (cause) {
+      if (!(cause instanceof SessionExpiredError)) setError(message(cause) + ' Check the order status before trying again.')
+    } finally {
+      setDraftEdit(null); setCancelArmed(false); setReload(x => x + 1)
       writeLock.current = false; setBusy(false)
     }
   }
@@ -683,7 +715,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                       {unit.unitCode} = {unit.factor} {line.unitCode}
                     </option>)}
                   </select> : <span className="product-secondary">{line.unitCode}</span>}</td>
-                <td><input id={`purchase-qty-${line.productId}:${line.selectedUnitId}`} type="number" className="form-control" aria-label={`${line.name} quantity`}
+                <td><input id={`purchase-qty-${line.productId}${line.selectedUnitId === 0 ? "" : ":" + line.selectedUnitId}`} type="number" className="form-control" aria-label={`${line.name} quantity`}
                   disabled={busy} min="0.001" max="9999999.999" step="0.001" required value={line.quantity}
                   onChange={event => setLines(values => values.map(x =>
                     x.productId === line.productId && x.selectedUnitId === line.selectedUnitId ? { ...x, quantity: event.target.value } : x))}/>
@@ -888,9 +920,24 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         {!detail && !detailError && <p role="status">Loading order…</p>}
         {detail && !receivingOpen && <>
           <p>Status: <strong>{detail.status === 'Draft' && roleCode === 'Manager' ? 'Awaiting owner approval' : statusLabel(detail.status)}</strong></p>
-          {canOperate && roleCode === 'Owner' && detail.status === 'Draft' &&
-            <button type="button" className="btn btn-primary mb-3" disabled={busy}
-              onClick={() => void approve()}>{busy ? 'Saving…' : 'Approve purchase order'}</button>}
+          {canOperate && roleCode === 'Owner' && detail.status === 'Draft' && <div className="d-flex gap-2 flex-wrap mb-3">
+            {!draftEdit && !cancelArmed && <>
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void approve()}>Approve purchase order</button>
+              <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setDraftEdit(
+                Object.fromEntries(detail.lines.map(line => [line.id, { quantity: String(line.orderedQuantity), unitCost: String(line.unitCost) }]))
+              )}>Edit draft quantities and rates</button>
+              <button type="button" className="btn btn-outline-danger" disabled={busy} onClick={() => setCancelArmed(true)}>Cancel purchase draft</button>
+            </>}
+            {draftEdit && <>
+              <button type="button" className="btn btn-primary" disabled={busy || !validDraftEdit} onClick={() => void updateDraft()}>Save draft changes</button>
+              <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setDraftEdit(null)}>Discard changes</button>
+            </>}
+            {cancelArmed && <>
+              <span role="status">Cancel this draft? Its history will be retained.</span>
+              <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void updateDraft(true)}>Confirm cancellation</button>
+              <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={() => setCancelArmed(false)}>Keep draft</button>
+            </>}
+          </div>}
           <div className="table-responsive">
             <table className="table table-sm align-middle business-record-table">
               <thead><tr><th>Product</th><th className="text-end">Ordered</th>
@@ -898,20 +945,24 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 <th className="text-end">Unit cost</th></tr></thead>
               <tbody>{detail.lines.map(line => <tr key={line.id}>
                 <td>{line.name}<span className="product-secondary">{line.sku}{line.unitCode ? ` · ${line.unitCode}` : ''}</span></td>
-                <td className="text-end">{line.orderedQuantity.toFixed(3)}
+                <td className="text-end">{draftEdit ? <input className="form-control form-control-sm" type="number" min="0.001" step="0.001" disabled={busy}
+                  aria-label={`Draft quantity for ${line.name} ${line.unitCode ?? ""}`} value={draftEdit[line.id]?.quantity ?? ""}
+                  onChange={event => setDraftEdit(value => value && ({ ...value, [line.id]: { ...value[line.id], quantity: event.target.value } }))} /> : line.orderedQuantity.toFixed(3)}
                   {line.conversionFactor != null && line.conversionFactor !== 1 &&
-                    <small className="d-block">{line.baseOrderedQuantity} {line.baseUnitCode}</small>}</td>
+                    <small className="d-block">{draftEdit ? baseQuantity(Number(draftEdit[line.id]?.quantity), line.conversionFactor) ?? "—" : line.baseOrderedQuantity} {line.baseUnitCode}</small>}</td>
                 <td className="text-end">{line.receivedQuantity.toFixed(3)}
                   {line.conversionFactor != null && line.conversionFactor !== 1 &&
                     <small className="d-block">{line.baseReceivedQuantity} {line.baseUnitCode}</small>}</td>
-                <td className="text-end"><strong>{line.remainingQuantity.toFixed(3)}</strong></td>
-                <td className="text-end">{line.unitCost.toFixed(2)} {currencyCode}</td>
+                <td className="text-end"><strong>{draftEdit ? draftEdit[line.id]?.quantity : line.remainingQuantity.toFixed(3)}</strong></td>
+                <td className="text-end">{draftEdit ? <input className="form-control form-control-sm" type="number" min="0" step="0.01" disabled={busy}
+                  aria-label={`Draft rate for ${line.name} ${line.unitCode ?? ""}`} value={draftEdit[line.id]?.unitCost ?? ""}
+                  onChange={event => setDraftEdit(value => value && ({ ...value, [line.id]: { ...value[line.id], unitCost: event.target.value } }))} /> : `${line.unitCost.toFixed(2)} ${currencyCode}`}</td>
               </tr>)}</tbody>
             </table>
           </div>
           <p className="text-end">
             <strong>Ordered value: {money(detail.lines.reduce((sum, line) =>
-              sum + line.orderedQuantity * line.unitCost, 0))}</strong>
+              sum + (draftEdit ? Number(draftEdit[line.id]?.quantity) * Number(draftEdit[line.id]?.unitCost) : line.orderedQuantity * line.unitCost), 0))}</strong>
             <span className="product-secondary">
               Received value: {money(detail.lines.reduce((sum, line) =>
                 sum + line.receivedQuantity * line.unitCost, 0))}

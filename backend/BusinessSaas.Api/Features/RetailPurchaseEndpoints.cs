@@ -305,9 +305,89 @@ public static class RetailPurchaseEndpoints
             });
         });
 
+        group.MapPut("/{orderId:long}/draft", async (long businessId, long orderId, DraftEdit request,
+            ClaimsPrincipal user, AppDbContext db) =>
+        {
+            if (request.Lines is null || request.Lines.Count is < 1 or > 50 ||
+                request.Lines.Any(x => x is null || x.LineId <= 0 || !ValidQuantity(x.Quantity) ||
+                    !ValidCost(x.UnitCost) || !ValidQuantity(x.ExpectedQuantity) || !ValidCost(x.ExpectedUnitCost)) ||
+                request.Lines.Select(x => x.LineId).Distinct().Count() != request.Lines.Count)
+                return Results.BadRequest(new { message = "Enter valid draft quantities and rates." });
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                var order = await db.RetailPurchaseOrders.AsNoTracking().SingleOrDefaultAsync(x =>
+                    x.BusinessId == businessId && x.Id == orderId);
+                if (order is null) return Results.NotFound();
+                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true,
+                    locationId: order.LocationId, ownerOnly: true);
+                if (denied is not null) return denied;
+                if (order.Status != "Draft" || await db.RetailReceivings.AnyAsync(x =>
+                    x.BusinessId == businessId && x.PurchaseOrderId == orderId))
+                    return Results.Conflict(new { message = "Only an unreceived draft can be edited." });
+                var lines = await db.RetailPurchaseOrderLines.Where(x => x.PurchaseOrderId == orderId)
+                    .ToDictionaryAsync(x => x.Id);
+                if (lines.Count != request.Lines.Count || request.Lines.Any(x => !lines.ContainsKey(x.LineId)))
+                    return Results.Conflict(new { message = "Draft lines changed. Refresh before editing." });
+                if (request.Lines.Any(x => !StockPosting.ValidBaseQuantity(x.Quantity, lines[x.LineId].ConversionFactor ?? 1m)))
+                    return Results.BadRequest(new { message = "Quantity cannot be represented exactly in the base stock unit." });
+                // A lost response can safely be retried without a second write.
+                if (request.Lines.All(x => lines[x.LineId].OrderedQuantity == x.Quantity &&
+                    lines[x.LineId].UnitCost == x.UnitCost))
+                    return Results.Ok(new { id = orderId, status = "Draft" });
+                if (request.Lines.Any(x => lines[x.LineId].OrderedQuantity != x.ExpectedQuantity ||
+                    lines[x.LineId].UnitCost != x.ExpectedUnitCost))
+                    return Results.Conflict(new { message = "Draft changed. Refresh before editing." });
+                foreach (var item in request.Lines)
+                {
+                    lines[item.LineId].OrderedQuantity = item.Quantity;
+                    lines[item.LineId].UnitCost = item.UnitCost;
+                }
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Results.Ok(new { id = orderId, status = "Draft" });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error))
+            {
+                return Results.Conflict(new { message = "Draft is being updated. Refresh and verify." });
+            }
+        });
+
+        group.MapPost("/{orderId:long}/cancel", async (long businessId, long orderId,
+            ClaimsPrincipal user, AppDbContext db) =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                var order = await db.RetailPurchaseOrders.AsNoTracking().SingleOrDefaultAsync(x =>
+                    x.BusinessId == businessId && x.Id == orderId);
+                if (order is null) return Results.NotFound();
+                var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true,
+                    locationId: order.LocationId, ownerOnly: true);
+                if (denied is not null) return denied;
+                if (order.Status == "Cancelled") return Results.Ok(new { id = orderId, status = "Cancelled" });
+                if (order.Status != "Draft" || await db.RetailReceivings.AnyAsync(x =>
+                    x.BusinessId == businessId && x.PurchaseOrderId == orderId))
+                    return Results.Conflict(new { message = "Only an unreceived draft can be cancelled." });
+                var updated = await db.RetailPurchaseOrders.Where(x => x.Id == orderId &&
+                    x.BusinessId == businessId && x.Status == "Draft")
+                    .ExecuteUpdateAsync(set => set.SetProperty(x => x.Status, "Cancelled"));
+                if (updated != 1) return Results.Conflict(new { message = "Draft changed. Refresh." });
+                await transaction.CommitAsync();
+                return Results.Ok(new { id = orderId, status = "Cancelled" });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error))
+            {
+                return Results.Conflict(new { message = "Draft is being updated. Refresh and verify." });
+            }
+        });
+
         group.MapPost("/{orderId:long}/approve", async (long businessId, long orderId,
             ClaimsPrincipal user, AppDbContext db) =>
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
             var order = await db.RetailPurchaseOrders.AsNoTracking().SingleOrDefaultAsync(x =>
                 x.BusinessId == businessId && x.Id == orderId);
             if (order is null) return Results.NotFound();
@@ -332,9 +412,14 @@ public static class RetailPurchaseEndpoints
                     .SetProperty(x => x.Status, "Approved")
                     .SetProperty(x => x.ApprovedByUserId, UserId(user))
                     .SetProperty(x => x.ApprovedAtUtc, DateTime.UtcNow));
-            return updated == 1
-                ? Results.Ok(new { id = orderId, status = "Approved" })
-                : Results.Conflict(new { message = "Only draft orders can be approved." });
+            if (updated != 1) return Results.Conflict(new { message = "Only draft orders can be approved." });
+            await transaction.CommitAsync();
+            return Results.Ok(new { id = orderId, status = "Approved" });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error))
+            {
+                return Results.Conflict(new { message = "Draft is being updated. Refresh and verify." });
+            }
         });
 
         group.MapPost("/{orderId:long}/receivings", async (long businessId, long orderId,
@@ -576,6 +661,8 @@ public static class RetailPurchaseEndpoints
     private static long UserId(ClaimsPrincipal user) =>
         long.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    private sealed record DraftLineEdit(long LineId, decimal Quantity, decimal UnitCost, decimal ExpectedQuantity, decimal ExpectedUnitCost);
+    private sealed record DraftEdit(List<DraftLineEdit>? Lines);
     private sealed record OrderLine(long ProductId, decimal Quantity, decimal UnitCost,
         long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null);
     private sealed record DirectPurchaseInvoice(string? Reference, decimal PaidAmount, string? PaymentReference, bool Confirmed);
