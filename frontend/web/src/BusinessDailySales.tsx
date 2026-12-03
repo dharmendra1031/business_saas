@@ -8,7 +8,8 @@ interface Report {
   timeZoneId: string
   totals: { currencyCode: string; receiptCount: number; salesTotal: number;
     returnCount: number; refundTotal: number; netSales: number; cashCollected: number; cashRefunded: number; cashSales?: number; cashReturns?: number;
-    creditSales?: number; creditReturns?: number; creditCollections?: number }[]
+    creditSales?: number; creditReturns?: number; creditCollections?: number;
+    upiCollected?: number; upiRefunded?: number; creditAdjusted?: number }[]
 }
 
 export default function BusinessDailySales({ dashboard, initialScope }: { dashboard: RetailDashboard; initialScope?: DashboardReportScope }) {
@@ -43,6 +44,9 @@ export default function BusinessDailySales({ dashboard, initialScope }: { dashbo
     return () => { active = false; controller.abort() }
   }, [business.id, locationId, date, reload, locations.length, includeCredit])
 
+  const showUpi = report?.totals.some(total => (total.upiCollected ?? 0) !== 0 || (total.upiRefunded ?? 0) !== 0)
+  const showAdjustment = includeCredit && report?.totals.some(total => (total.creditAdjusted ?? 0) !== 0)
+
   return <>
     <div className="platform-search mb-3">
       <div><label className="form-label" htmlFor={locations.length > 1 ? 'daily-sales-location' : undefined}>Location</label>
@@ -62,7 +66,7 @@ export default function BusinessDailySales({ dashboard, initialScope }: { dashbo
         onClick={() => setReload(value => value + 1)}>Retry</button></div> :
       report && <>
         <p>{report.date} · {report.timeZoneId} · {locationId === 0 ? 'All locations' : locations.find(x => x.id === locationId)?.name}</p>
-        <p className="small">{includeCredit ? 'Sales and returns use their own posting dates. Credit collections count as cash received, not new sales. Register opening balances and other cash movements are excluded.' : 'Cash sales and cash-sale returns only. Credit sales, credit collections and register opening balances are excluded.'}</p>
+        <p className="small">{includeCredit ? 'Sales and returns use their own posting dates. Credit collections count as payments received, not new sales. Cash and UPI are reported separately. Register opening balances and other cash movements are excluded.' : 'Non-credit sales and their returns only, including UPI. Credit sales, credit collections and register opening balances are excluded.'}</p>
         {report.totals.length === 0 ? <p>{includeCredit ? 'No posted sales, returns or collections for this date and location.' : 'No posted cash receipts or returns for this date and location.'}</p> :
           <div className="table-responsive"><table className="table table-sm">
             <thead><tr><th scope="col">Currency</th><th scope="col">Receipts</th><th scope="col">Returns</th>
@@ -73,7 +77,9 @@ export default function BusinessDailySales({ dashboard, initialScope }: { dashbo
                 <th scope="col" className="text-end">Credit sales</th><th scope="col" className="text-end">Credit returns</th>
                 <th scope="col" className="text-end">Credit collections</th></>}
               <th scope="col" className="text-end">Cash collected</th>
-              <th scope="col" className="text-end">Cash refunded</th></tr></thead>
+              <th scope="col" className="text-end">Cash refunded</th>
+              {showUpi && <><th scope="col" className="text-end">UPI collected</th><th scope="col" className="text-end">UPI refunded</th></>}
+              {showAdjustment && <th scope="col" className="text-end">Credit adjusted</th>}</tr></thead>
             <tbody>{report.totals.map(total => <tr key={total.currencyCode}>
               <td>{total.currencyCode}</td><td>{total.receiptCount.toLocaleString()}</td>
               <td>{total.returnCount.toLocaleString()}</td>
@@ -85,6 +91,9 @@ export default function BusinessDailySales({ dashboard, initialScope }: { dashbo
                 <td className="text-end">{total.creditCollections?.toFixed(2)}</td></>}
               <td className="text-end">{total.cashCollected.toFixed(2)}</td>
               <td className="text-end">{total.cashRefunded.toFixed(2)}</td>
+              {showUpi && <><td className="text-end">{(total.upiCollected ?? 0).toFixed(2)}</td>
+                <td className="text-end">{(total.upiRefunded ?? 0).toFixed(2)}</td></>}
+              {showAdjustment && <td className="text-end">{(total.creditAdjusted ?? 0).toFixed(2)}</td>}
             </tr>)}</tbody>
           </table></div>}
       </>}

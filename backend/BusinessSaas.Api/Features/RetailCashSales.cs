@@ -1135,30 +1135,36 @@ public static class RetailCashSales
                     from link in links.DefaultIfEmpty()
                     select new { sale.CurrencyCode, Amount = sale.Total, Kind = 0,
                         CashIn = link == null ? (sale.InitialCashAmount ?? sale.Total) : link.NetCashSettlement > 0 ? link.NetCashSettlement.Value : 0m,
-                        CashOut = 0m };
+                        CashOut = 0m, UpiIn = link == null ? (sale.InitialUpiAmount ?? 0m) : 0m,
+                        UpiOut = 0m, CreditAdjustment = 0m };
         // Refunds belong to their own posting date, including returns of older sales.
         var refunds = from r in db.RetailCashReturns.AsNoTracking()
                       join sale in scopedSales.Where(x => x.CreditDueDate == null) on r.SaleId equals sale.Id
                       where r.BusinessId == businessId && r.PostedAtUtc >= start && r.PostedAtUtc < end
                       select new { sale.CurrencyCode, Amount = r.Total, Kind = 1,
                           CashIn = 0m, CashOut = r.ReplacementSaleId == null ? (r.CashRefundAmount ?? r.Total) :
-                              r.NetCashSettlement < 0 ? -r.NetCashSettlement.Value : 0m };
+                              r.NetCashSettlement < 0 ? -r.NetCashSettlement.Value : 0m,
+                          UpiIn = 0m, UpiOut = r.UpiRefundAmount ?? 0m, CreditAdjustment = 0m };
         // Collection events have their own posting date and must never inflate sales.
         var events = sales.Concat(refunds);
         if (includeCredit)
         {
             var creditSales = scopedSales.Where(x => x.CreditDueDate != null &&
                 x.PostedAtUtc >= start && x.PostedAtUtc < end)
-                .Select(sale => new { sale.CurrencyCode, Amount = sale.Total, Kind = 2, CashIn = sale.InitialCashAmount ?? 0m, CashOut = 0m });
+                .Select(sale => new { sale.CurrencyCode, Amount = sale.Total, Kind = 2, CashIn = sale.InitialCashAmount ?? 0m, CashOut = 0m,
+                    UpiIn = sale.InitialUpiAmount ?? 0m, UpiOut = 0m, CreditAdjustment = 0m });
             var creditReturns = from r in db.RetailCashReturns.AsNoTracking()
                                 join sale in scopedSales.Where(x => x.CreditDueDate != null) on r.SaleId equals sale.Id
                                 where r.BusinessId == businessId && r.PostedAtUtc >= start && r.PostedAtUtc < end
-                                select new { sale.CurrencyCode, Amount = r.Total, Kind = 3, CashIn = 0m, CashOut = r.CashRefundAmount ?? 0m };
+                                select new { sale.CurrencyCode, Amount = r.Total, Kind = 3, CashIn = 0m, CashOut = r.CashRefundAmount ?? 0m,
+                                    UpiIn = 0m, UpiOut = r.UpiRefundAmount ?? 0m,
+                                    CreditAdjustment = r.CreditAdjustmentAmount ?? r.Total };
             var collections = from p in db.RetailCreditPayments.AsNoTracking()
                               join sale in scopedSales.Where(x => x.CreditDueDate != null) on p.SaleId equals sale.Id
                               where p.BusinessId == businessId && p.PostedAtUtc >= start && p.PostedAtUtc < end
                               select new { sale.CurrencyCode, Amount = p.Amount, Kind = 4,
-                                  CashIn = p.Method == "Cash" ? p.Amount : 0m, CashOut = 0m };
+                                  CashIn = p.Method == "Cash" ? p.Amount : 0m, CashOut = 0m,
+                                  UpiIn = p.Method == "UPI" ? p.Amount : 0m, UpiOut = 0m, CreditAdjustment = 0m };
             events = events.Concat(creditSales).Concat(creditReturns).Concat(collections);
         }
         var totals = await events
@@ -1172,6 +1178,9 @@ public static class RetailCashSales
                 NetSales = x.Sum(s => s.Kind == 0 || s.Kind == 2 ? s.Amount : s.Kind == 1 || s.Kind == 3 ? -s.Amount : 0m),
                 CashCollected = x.Sum(s => s.CashIn),
                 CashRefunded = x.Sum(s => s.CashOut),
+                UpiCollected = x.Sum(s => s.UpiIn),
+                UpiRefunded = x.Sum(s => s.UpiOut),
+                CreditAdjusted = x.Sum(s => s.CreditAdjustment),
                 CashSales = x.Sum(s => s.Kind == 0 ? s.Amount : 0m),
                 CashReturns = x.Sum(s => s.Kind == 1 ? s.Amount : 0m),
                 CreditSales = x.Sum(s => s.Kind == 2 ? s.Amount : 0m),

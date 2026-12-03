@@ -5026,6 +5026,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(500m, totals.GetProperty("paid").GetDecimal());
         Assert.Equal(500m, totals.GetProperty("returned").GetDecimal());
         Assert.Equal(0m, totals.GetProperty("outstanding").GetDecimal());
+        var daily = await owner.GetFromJsonAsync<JsonElement>(prefix + "/cash-sales/daily-report?locationId=" +
+            locationId + "&includeCredit=true&date=" + dueDate.AddDays(-7).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var dailyTotals = Assert.Single(daily.GetProperty("totals").EnumerateArray());
+        Assert.Equal(1000m, dailyTotals.GetProperty("salesTotal").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("refundTotal").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("netSales").GetDecimal());
+        Assert.Equal(300m, dailyTotals.GetProperty("cashCollected").GetDecimal());
+        Assert.Equal(100m, dailyTotals.GetProperty("cashRefunded").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("upiCollected").GetDecimal());
+        Assert.Equal(200m, dailyTotals.GetProperty("upiRefunded").GetDecimal());
+        Assert.Equal(200m, dailyTotals.GetProperty("creditAdjusted").GetDecimal());
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
