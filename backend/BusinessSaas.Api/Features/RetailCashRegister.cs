@@ -261,6 +261,10 @@ public static class RetailCashRegister
         if (await linkedSales.AnyAsync(x => x.BusinessId != businessId || x.LocationId != locationId ||
                 x.CurrencyCode != session.CurrencyCode || x.CashierId != session.ActorUserId ||
                 x.CreditDueDate != null || x.PostedAtUtc < session.OpenedAtUtc ||
+                (x.InitialCashAmount == null) != (x.InitialUpiAmount == null) ||
+                (x.InitialCashAmount != null && (x.InitialCashAmount < 0m ||
+                    x.InitialUpiAmount < 0m || x.InitialCashAmount + x.InitialUpiAmount != x.Total ||
+                    x.InitialCashAmount > x.Tendered)) ||
                 x.PostedAtUtc > cutoff ||
                 returns.Any(r => r.ReplacementSaleId == x.Id &&
                     (r.BusinessId != businessId || r.RegisterSessionId != session.Id)), cancellationToken) ||
@@ -281,7 +285,7 @@ public static class RetailCashRegister
 
         // A replacement invoice is not another cash sale. Its return records the net exchange settlement.
         var cashSales = await linkedSales.Where(s => !returns.Any(r => r.ReplacementSaleId == s.Id))
-            .SumAsync(s => (decimal?)s.Total, cancellationToken) ?? 0m;
+            .SumAsync(s => s.InitialCashAmount ?? (decimal?)s.Total, cancellationToken) ?? 0m;
         var refunds = await linkedReturns.Where(r => r.ReplacementSaleId == null)
             .SumAsync(r => (decimal?)r.Total, cancellationToken) ?? 0m;
         var exchangeSettlement = await linkedReturns.Where(r => r.ReplacementSaleId != null)

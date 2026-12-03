@@ -1532,8 +1532,14 @@ public static class RetailCashSales
                 if (customer!.CreditLimit <= 0 || sale.Total > customer.CreditLimit - outstanding)
                     return Results.Conflict(new { code = "CREDIT_LIMIT_EXCEEDED", message = "Customer credit limit would be exceeded." });
             }
-            else if (request.Tendered < sale.Total)
-                return Results.BadRequest(new { message = "Cash received is less than the basket total." });
+            // The current endpoints still accept only fully paid cash or fully unpaid
+            // credit. Persist their actual allocations inside the existing transaction.
+            var payment = RetailInitialPayment.TryCreate(sale.Total,
+                isCredit ? 0m : sale.Total, 0m, request.Tendered, isCredit);
+            if (payment is null)
+                return Results.BadRequest(new { message = "Cash received is less than the basket total or the payment is invalid." });
+            sale.InitialCashAmount = payment.Cash;
+            sale.InitialUpiAmount = payment.Upi;
             if (!isCredit)
             {
                 var (registerId, registerError) = await RetailCashRegister.PostingSession(db, config,

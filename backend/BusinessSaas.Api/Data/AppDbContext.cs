@@ -1193,6 +1193,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.CurrencyCode).HasMaxLength(3);
             entity.Property(x => x.Total).HasPrecision(18, 2);
             entity.Property(x => x.Tendered).HasPrecision(18, 2);
+            entity.Property(x => x.InitialCashAmount).HasPrecision(18, 2);
+            entity.Property(x => x.InitialUpiAmount).HasPrecision(18, 2);
             entity.HasIndex(x => new { x.BusinessId, x.PostedAtUtc, x.Id });
             entity.HasIndex(x => new { x.BusinessId, x.CustomerId, x.CreditDueDate });
             entity.HasIndex(x => new { x.BusinessId, x.CashierId, x.RequestKey }).IsUnique();

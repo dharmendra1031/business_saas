@@ -27,6 +27,10 @@ public sealed class RetailCashSale
     public int? PricingRevision { get; set; }
     public string? PricingPolicy { get; set; }
     public decimal Tendered { get; set; }
+    // Actual initial payment allocations, excluding cash change. Null on legacy
+    // invoices and exchanges; these retain their existing reconciliation rules.
+    public decimal? InitialCashAmount { get; set; }
+    public decimal? InitialUpiAmount { get; set; }
     // Null identifies an immediately settled cash sale; credit is a separate receivable.
     public DateOnly? CreditDueDate { get; set; }
     public DateTime PostedAtUtc { get; set; }
