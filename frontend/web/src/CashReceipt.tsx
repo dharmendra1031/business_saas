@@ -222,6 +222,22 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
   function change(next: Record<number, string>) {
     setQuantities(next); setEstimate(null); setConfirmed(false); setError('')
   }
+  function previewCents(line: Receipt['lines'][number]) {
+    const quantity = Number(quantities[line.id] ?? 0)
+    if (quantity === 0) return 0
+    const sold = Math.round(line.quantity * 1000)
+    const earlier = Math.round((line.returnedQuantity ?? 0) * 1000)
+    const requested = Math.round(quantity * 1000)
+    const amount = moneyCents(line.lineTotal ?? NaN)
+    const previouslyReturned = moneyCents(line.returnedAmount ?? 0)
+    if (![sold, earlier, requested, amount, previouslyReturned].every(Number.isSafeInteger) ||
+      sold <= 0 || earlier < 0 || requested <= 0 || requested > sold - earlier ||
+      baseQuantity(quantity, line.conversionFactor ?? 1) === null) return NaN
+    const numerator = BigInt(amount) * BigInt(earlier + requested)
+    const cumulative = Number((numerator * 2n + BigInt(sold)) / (2n * BigInt(sold)))
+    return cumulative >= previouslyReturned ? cumulative - previouslyReturned : NaN
+  }
+  const previewTotal = pos ? receipt.lines.reduce((sum, line) => sum + previewCents(line), 0) : 0
   function finish(record: PostedReturn, request: ReturnRequest) {
     if (!Number.isSafeInteger(record.id) || record.id <= 0 || record.saleId !== receipt.id ||
       record.requestKey !== request.requestKey || record.total !== request.expectedRefund ||
@@ -331,12 +347,18 @@ export function ReturnEstimate({ receipt, options, pos = false, onBlocked }: {
                 : `${baseQuantity(Number(quantities[line.id]), line.conversionFactor)} ${line.baseUnitCode ?? 'base units'} stock equivalent`}
               </small>}</td>
           <td className="text-end">{estimate?.lines.some(item => item.lineId === line.id)
-            ? estimate.currencyCode + ' ' + estimate.lines.find(item => item.lineId === line.id)!.amount.toFixed(2) : '—'}</td>
+            ? estimate.currencyCode + ' ' + estimate.lines.find(item => item.lineId === line.id)!.amount.toFixed(2)
+            : pos && Number.isSafeInteger(previewCents(line)) ? receipt.currencyCode + ' ' + (previewCents(line) / 100).toFixed(2) : '—'}</td>
         </tr>)}</tbody>
       </table></div>
       {(restored.error || error) && <p role="alert" className="text-danger">{restored.error || error}</p>}
       {estimate && <p role="status"><strong>Estimated return amount: {estimate.currencyCode} {estimate.total.toFixed(2)}</strong></p>}
-      {pos && <div className="pos-subtotal-row"><span>Original Invoice Total</span><strong>{receipt.currencyCode} {receipt.total.toFixed(2)}</strong></div>}
+      {pos && <>
+        <div className="pos-subtotal-row"><span>Original Invoice Total</span><strong>{receipt.currencyCode} {receipt.total.toFixed(2)}</strong></div>
+        <div className="pos-total-row"><span>Estimated return value</span><strong>{Number.isSafeInteger(previewTotal)
+          ? receipt.currencyCode + ' ' + (previewTotal / 100).toFixed(2) : '—'}</strong></div>
+        <p className="small text-body-secondary mb-1">Final amount verified by the server before refund.</p>
+      </>}
       <button type="submit" className={pos ? 'btn btn-primary pos-record-button w-100' : 'btn btn-outline-primary btn-sm'} disabled={!valid || busy || (pos && (!!restored.error || !options.canOperate))}>
         {busy ? 'Calculating…' : pos ? 'Refund / Return' : 'Calculate estimate'}
       </button>

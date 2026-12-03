@@ -1634,6 +1634,92 @@ try {
   }
 
   {
+    const t = await scenario('owner-pos-return-cart', { role: 'Owner', hasProducts: true, ownerPos: true })
+    const invoice = { id: 42, locationId: 1, customerName: 'Sample Customer', customerPhone: '9876543210',
+      paymentMethod: 'Cash', paymentStatus: 'Paid', status: 'Posted', total: 100, currencyCode: 'INR',
+      postedAtUtc: '2026-11-23T06:00:00Z' }
+    const searches = []
+    let postedReturn = null
+    let posts = 0
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Owner', true, 0, 1, 1, false, false, true),
+      cashPaymentEnabled: true, cashRegisterRequired: false, cashRegisterOpeningEnabled: false
+    }))
+    await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [{
+      id: 451, name: 'Return Test Item', sku: 'RET-451', barcode: null, salePrice: 50, available: 5, unitCode: 'PCS'
+    }]))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      assert.equal(params.get('locationId'), '1')
+      assert.equal(params.get('payment'), 'All')
+      searches.push(params.get('search'))
+      return response(route, 200, { items: [invoice], hasMore: false })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42?*', route =>
+      response(route, 200, { ...invoice, businessId: 1, tendered: 100,
+        lines: [{ id: 1, productName: 'Return Test Item', unitCode: 'PCS', unitPrice: 50, quantity: 2,
+          lineTotal: 100, returnedQuantity: postedReturn ? 1 : 0, remainingQuantity: postedReturn ? 1 : 2,
+          returnedAmount: postedReturn ? 50 : 0, remainingAmount: postedReturn ? 50 : 100 }] }))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/return-estimate', route => {
+      assert.deepEqual(route.request().postDataJSON(), { locationId: 1, lines: [{ lineId: 1, quantity: 1 }] })
+      return response(route, 200, { receiptId: 42, currencyCode: 'INR', total: 50,
+        lines: [{ lineId: 1, quantity: 1, amount: 50, canRestock: true }], canPost: true })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/returns', route => {
+      posts++
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedRefund, 50)
+      assert.equal(request.cashRefundConfirmed, true)
+      assert.deepEqual(request.lines, [{ lineId: 1, quantity: 1, restock: true }])
+      postedReturn = { id: 81, saleId: 42, requestKey: request.requestKey, total: 50, reason: request.reason,
+        postedAtUtc: '2026-11-23T07:00:00Z', lines: [{ saleLineId: 1, quantity: 1, amount: 50, restock: true }] }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/returns?*', route =>
+      response(route, 200, { items: postedReturn ? [postedReturn] : [], hasMore: false }))
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
+    await t.page.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    const lookup = t.page.getByRole('region', { name: 'Original invoice search' })
+    const cart = t.page.getByRole('region', { name: 'Return cart' })
+    for (const term of ['42', '9876543210', 'Sample Customer']) {
+      await lookup.getByLabel('Invoice number, mobile or customer name').fill(term)
+      const searched = t.page.waitForResponse(r => r.url().includes('/business-receipts?') &&
+        new URL(r.url()).searchParams.get('search') === term)
+      await lookup.getByRole('button', { name: 'Search', exact: true }).click()
+      await searched
+      await lookup.getByRole('button', { name: '#42', exact: true }).waitFor()
+    }
+    assert.deepEqual(searches, ['42', '9876543210', 'Sample Customer'])
+    await lookup.getByRole('button', { name: '#42', exact: true }).click()
+    const qty = cart.getByRole('spinbutton', { name: 'Return quantity for Return Test Item' })
+    await qty.waitFor()
+    assert.equal(await qty.inputValue(), '0')
+    await qty.fill('3')
+    assert.equal(await cart.getByRole('button', { name: 'Refund / Return', exact: true }).isDisabled(), true)
+    await qty.fill('1')
+    await cart.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    const settlement = t.page.getByRole('dialog', { name: 'Refund settlement' })
+    await settlement.waitFor()
+    await settlement.getByLabel('Stock disposition — Return Test Item').selectOption('restock')
+    await settlement.getByLabel('Return reason').fill('Customer return')
+    await settlement.getByRole('checkbox').check()
+    await settlement.getByRole('button', { name: 'Confirm Refund' }).click()
+    const recovery = cart.getByRole('region', { name: 'Return recovery' })
+    await recovery.getByRole('alert').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'New Sale', exact: true }).isDisabled(), true)
+    await recovery.getByRole('button', { name: 'Check posted return' }).click()
+    await cart.getByText('Return #81 recorded: INR 50.00', { exact: true }).waitFor()
+    await cart.getByText('Sold: 2 · Returned: 1 · Remaining: 1 PCS', { exact: true }).waitFor()
+    assert.equal(posts, 1)
+    await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
+    await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
+    await t.check()
+    await t.context.close()
+    console.log('PASS Owner POS invoice search, return binding, quantity guard and refund recovery (mocked API)')
+  }
+
+  {
     const t = await scenario('owner-billing-load-failure-recovery', {
       role: 'Owner', hasProducts: true, ownerPos: true
     })
