@@ -5255,7 +5255,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             name = "Loose rice", sku = "MONTH-RICE", categoryId = cat, unitId = uom,
             salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
         });
-        var supplier = await Create(month, root + "/suppliers", new { name = "Month wholesaler" });
+        var supplier = await Create(month, root + "/suppliers", new { name = "Month wholesaler", email = "month-wholesaler@example.test" });
         var customer = await Create(month, root + "/customers", new { name = "Regular credit customer", phone = "9999999901" });
         Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/customers/" + customer + "/credit-limit",
             new { limit = 500m, expectedLimit = 0m, reason = "Verified regular customer" })).StatusCode);
@@ -5387,6 +5387,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(120m, totalCollections);
         Assert.Equal(60m, totalCashIn);
         Assert.Equal(40m, totalCashOut);
+        var supplierLedger = await month.GetFromJsonAsync<JsonElement>(root + "/suppliers/" + supplier + "/ledger");
+        var supplierTotals = Assert.Single(supplierLedger.GetProperty("totals").EnumerateArray());
+        Assert.Equal(1200m, supplierTotals.GetProperty("billed").GetDecimal());
+        Assert.Equal(400m, supplierTotals.GetProperty("paid").GetDecimal());
+        Assert.Equal(expectedSupplier, supplierTotals.GetProperty("outstanding").GetDecimal());
         var warehouseRecon = await month.GetFromJsonAsync<JsonElement>(root + "/stock/locations/" + warehouse + "/reconciliation/" + pid);
         Assert.Equal("Matched", warehouseRecon.GetProperty("valueStatus").GetString());
         Assert.Equal(2m, warehouseRecon.GetProperty("recordedQuantity").GetDecimal());
