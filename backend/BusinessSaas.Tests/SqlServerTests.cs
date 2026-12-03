@@ -2920,6 +2920,90 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(2450m, balance.InventoryValue);
         }
 
+        // Mixed-unit billing must share stock and cost, including the GP discount budget.
+        var wheatKgId = await Created(prefix + "/units", new { name = "Pricing wheat kilogram", code = "PWKG" });
+        var wheatQtlId = await Created(prefix + "/units", new { name = "Pricing wheat quintal", code = "PWQTL" });
+        var wheatPricingId = await Created(prefix + "/products", new {
+            name = "Wheat pricing reconciliation", sku = "SQL-WHEAT-PRICING", categoryId, unitId = wheatKgId,
+            salePrice = 30m, taxClassification = "",
+            conversions = new[] { new { unitId = wheatQtlId, factor = 100m, salePrice = 2800m } }
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
+            new { productId = wheatPricingId, quantity = 1000m, openingUnitCost = 25m })).StatusCode);
+        var wheatPricingLines = new[]
+        {
+            new { productId = wheatPricingId, quantity = 1m, expectedUnitPrice = 2800m,
+                unitId = (long?)wheatQtlId, expectedFactor = (decimal?)100m,
+                expectedBaseUnitCode = "PWKG", editedUnitPrice = (decimal?)null },
+            new { productId = wheatPricingId, quantity = 5m, expectedUnitPrice = 30m,
+                unitId = (long?)null, expectedFactor = (decimal?)null,
+                expectedBaseUnitCode = "PWKG", editedUnitPrice = (decimal?)null }
+        };
+        var wheatPricingBasket = new { locationId, pricingRevision, discountAmount = 130m,
+            tendered = 2820m, requestKey = "sql-wheat-gp-pricing", lines = wheatPricingLines };
+        async Task VerifyWheatPricingStock(decimal quantity, decimal value, int count)
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId);
+            Assert.Equal(quantity, balance.Quantity);
+            Assert.Equal(value, balance.InventoryValue);
+            var movements = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId).ToListAsync();
+            Assert.Equal(count, movements.Count);
+            Assert.Equal(quantity, movements.Sum(x => x.QuantityChange));
+            Assert.Equal(value, movements.Sum(x => x.MovementValue));
+        }
+        using var wheatQuote = await Post(cashier, pricingPath, wheatPricingBasket);
+        Assert.Equal(HttpStatusCode.OK, wheatQuote.StatusCode);
+        var wheatQuoteData = await wheatQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2950m, wheatQuoteData.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(130m, wheatQuoteData.GetProperty("maximumDiscount").GetDecimal());
+        Assert.Equal(2820m, wheatQuoteData.GetProperty("total").GetDecimal());
+        using var wheatExcessDiscount = await Post(owner, packSalePath, wheatPricingBasket with { discountAmount = 130.01m });
+        Assert.Equal(HttpStatusCode.BadRequest, wheatExcessDiscount.StatusCode);
+        Assert.Equal("DISCOUNT_LIMIT", (await wheatExcessDiscount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var wheatBelowCost = await Post(cashier, pricingPath, wheatPricingBasket with {
+            discountAmount = 0m, lines = new[] { wheatPricingLines[0] with { editedUnitPrice = 2499.99m }, wheatPricingLines[1] }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatBelowCost.StatusCode);
+        Assert.Equal("BELOW_COST", (await wheatBelowCost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var wheatOversellQuote = await Post(cashier, pricingPath, wheatPricingBasket with {
+            discountAmount = 0m, lines = new[] { wheatPricingLines[0] with { quantity = 10m }, wheatPricingLines[1] }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatOversellQuote.StatusCode);
+        await VerifyWheatPricingStock(1000m, 25000m, 1);
+        using var wheatPricedReceipt = await Post(owner, packSalePath, wheatPricingBasket);
+        Assert.Equal(HttpStatusCode.OK, wheatPricedReceipt.StatusCode);
+        var wheatPricedSale = await wheatPricedReceipt.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2820m, wheatPricedSale.GetProperty("total").GetDecimal());
+        var wheatPricedLines = wheatPricedSale.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(2, wheatPricedLines.Length);
+        Assert.Equal(130m, wheatPricedLines.Sum(x => x.GetProperty("allocatedDiscount").GetDecimal()));
+        Assert.Equal(105m, wheatPricedLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+        using var wheatPricingReplay = await Post(owner, packSalePath, wheatPricingBasket with { lines = wheatPricingLines.Reverse().ToArray() });
+        Assert.Equal(HttpStatusCode.OK, wheatPricingReplay.StatusCode);
+        Assert.Equal(wheatPricedSale.GetProperty("id").GetInt64(),
+            (await wheatPricingReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        await VerifyWheatPricingStock(895m, 22375m, 3);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var costs = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId &&
+                x.SourceType == "CashSaleLine").ToListAsync();
+            Assert.Equal(2, costs.Count);
+            Assert.Equal(-2625m, costs.Sum(x => x.MovementValue));
+            foreach (var line in wheatPricedLines)
+            {
+                var movement = costs.Single(x => x.SourceId == line.GetProperty("id").GetInt64());
+                Assert.Equal(-line.GetProperty("baseQuantity").GetDecimal() * 25m, movement.MovementValue);
+                Assert.True(line.GetProperty("lineTotal").GetDecimal() >= -movement.MovementValue!.Value);
+            }
+            Assert.Equal(195m, wheatPricedSale.GetProperty("total").GetDecimal() + costs.Sum(x => x.MovementValue));
+        }
+
         var lowMarginProduct = await Created(prefix + "/products", new {
             name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId, salePrice = 500m, taxClassification = ""
         });
