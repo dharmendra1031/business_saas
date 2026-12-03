@@ -103,6 +103,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   const writeLock = useRef(false)
   const [savedId, setSavedId] = useState<number | null>(null)
   const [needsReview, setNeedsReview] = useState(false)
+  const [unitReview, setUnitReview] = useState<'none' | 'required' | 'confirmed'>('none')
   const [verificationError, setVerificationError] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [options, setOptions] = useState<CatalogOptions>({ categories: [], units: [], brands: [] })
@@ -206,6 +207,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startCreate() {
+    setUnitReview('none')
     setNeedsReview(false)
     setEditingId(null)
     setInlineType(null)
@@ -215,6 +217,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startEdit(item: Product) {
+    setUnitReview('none')
     setNeedsReview(false)
     setEditingId(item.id)
     setInlineType(null)
@@ -245,6 +248,16 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     if (field === 'sku' || field === 'barcode') setSkuError('')
   }
 
+  function changeBaseUnit(id: number) {
+    if (id === form.unitId) return
+    // The values belong to the previous unit. Retain them for deliberate review,
+    // rather than silently clearing prices or reinterpreting stock quantities.
+    if (editingId !== null || unitReview !== 'none' || form.salePrice.trim() ||
+        form.reorderLevel.trim() || form.untrackedUnitCost.trim() || form.conversions.length)
+      setUnitReview('required')
+    changeForm('unitId', id)
+  }
+
   const conversionValid = form.conversions.length <= 10 &&
     new Set(form.conversions.map(x => x.unitId)).size === form.conversions.length &&
     form.conversions.every(x => x.unitId > 0 && x.unitId !== form.unitId &&
@@ -263,7 +276,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!canOperate || writeLock.current || savedId !== null || needsReview || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid) return
+    if (!canOperate || writeLock.current || savedId !== null || needsReview || unitReview === 'required' || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid) return
 
     writeLock.current = true
     setSaving(true)
@@ -404,7 +417,8 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       ...(type === 'units' ? { code } : {}),
       ...(type === 'categories' ? { parentId: parentId || null } : {}) }
     setOptions(current => ({ ...current, [type]: [...current[type], option] }))
-    setForm(current => ({ ...current, [field]: added.id }))
+    if (type === 'units') changeBaseUnit(added.id)
+    else setForm(current => ({ ...current, [field]: added.id }))
     closeInline()
     setInlineNeedsReview(false)
     setInlineName('')
@@ -534,7 +548,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
               options={[...options.units, ...(!unitSelected && form.unitId > 0
                 ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
-              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={id => changeForm('unitId', id)} />
+              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={changeBaseUnit} />
             {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
             <p className="field-help mb-0">Stock is counted in this unit. Choose KG for loose weight, LTR for loose liquids, or ITEM for individual packs.</p>
           </div>
@@ -637,6 +651,14 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
             </section>
           </div>
+          {unitReview !== 'none' && <div className="form-wide">
+            <div className="field-help">Base stock unit changed. Previous rates, stock alert, configured cost and alternate unit factors may no longer be correct. Review them for {baseUnitLabel} before saving.</div>
+            <label className="form-check d-flex align-items-start gap-2">
+              <input id="product-unit-review" type="checkbox" className="form-check-input"
+                checked={unitReview === 'confirmed'} onChange={event => setUnitReview(event.target.checked ? 'confirmed' : 'required')} />
+              <span>I have reviewed the values for the selected base unit.</span>
+            </label>
+          </div>}
         </fieldset>
         {needsReview && <p role="alert">Creation status is unknown. Close and search My Products before attempting to create this item again.</p>}
         <div className="form-footer">
@@ -652,7 +674,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
                 setFormOpen(false); setSkuError(''); setNeedsReview(false)
               }
             }}>{needsReview && !embedded ? 'Review My Products' : 'Cancel'}</button>
-          <ActionButton busy={saving} disabled={needsReview || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid}>Save product</ActionButton>
+          <ActionButton busy={saving} disabled={needsReview || unitReview === 'required' || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid}>Save product</ActionButton>
         </div>
       </form>}
 

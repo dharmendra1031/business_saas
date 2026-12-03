@@ -3339,6 +3339,9 @@ try {
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-unit')?.getAttribute('data-selected-id') === '32')
     await t.page.getByText('Sale price / BOX (INR, optional)', { exact: true }).waitFor()
+    assert.equal(await t.page.locator('#product-price').inputValue(), '1299')
+    assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
+    await t.page.locator('#product-unit-review').check()
 
     await t.page.getByRole('button', { name: '+ Add brand' }).scrollIntoViewIfNeeded()
     const brandLayout = await productLayout()
