@@ -329,7 +329,9 @@ public static class RetailCashSales
             .Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
                 x.LocationId == request.LocationId);
         if (sale is null) return Results.NotFound();
-        if (HasNewPaymentMethod(sale) && !request.PreviewPaymentAllocation) return PaymentWorkflowPending();
+        if (!request.PreviewPaymentAllocation && (HasNewPaymentMethod(sale) ||
+            await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.SaleId == receiptId &&
+                x.CashRefundAmount != null))) return PaymentWorkflowPending();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
         if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))

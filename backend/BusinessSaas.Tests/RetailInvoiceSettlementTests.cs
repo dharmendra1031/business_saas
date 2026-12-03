@@ -22,6 +22,31 @@ public sealed class RetailInvoiceSettlementTests
     }
 
     [Theory]
+    [InlineData(500, 100, 100, 500, 500, 0)]
+    [InlineData(200, 0, 0, 800, 700, 100)]
+    [InlineData(1000, 300, 400, 0, 0, 0)]
+    public void Mixed_refund_reduces_net_paid_and_invoice_without_creating_credit(
+        int returned, int cashRefund, int upiRefund, int netInvoice, int netPaid, int outstanding)
+    {
+        var settlement = RetailInvoiceSettlement.FromPostedAmounts(1000m, true, 300m, 400m,
+            -(cashRefund + upiRefund), returned);
+        Assert.True(settlement.HasValidBalance);
+        Assert.Equal((decimal)netInvoice, settlement.NetInvoiceAmount);
+        Assert.Equal((decimal)netPaid, settlement.NetSettledAmount);
+        Assert.Equal((decimal)outstanding, settlement.Outstanding);
+    }
+
+    [Fact]
+    public void Repeated_refund_uses_remaining_payment_capacity()
+    {
+        var first = RetailRefundAllocation.Quote(1000m, 300m, 400m, 500m, true, true)!;
+        Assert.True(first.Allows(100m, 100m));
+        var next = RetailRefundAllocation.Quote(500m, 200m, 300m, 500m, true, true)!;
+        Assert.True(next.Allows(200m, 300m));
+        Assert.False(next.Allows(300m, 200m));
+    }
+
+    [Theory]
     [InlineData(400, 600, 600, true)]
     [InlineData(600, 600, 600, true)]
     [InlineData(601, 600, 600, false)]
