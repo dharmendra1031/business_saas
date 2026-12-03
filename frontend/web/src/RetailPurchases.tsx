@@ -117,7 +117,7 @@ function readPendingPurchase(key: string): { operation: PendingPurchase | null; 
             (line.unitId !== undefined && !id(line.unitId)) ||
             (line.unitId !== undefined) !== (line.expectedFactor !== undefined) ||
             baseQuantity(line.quantity, line.expectedFactor ?? 1) === null) ||
-          new Set(operation.request.lines.map(line => line.productId)).size !== operation.request.lines.length) throw new Error()
+          new Set(operation.request.lines.map(line => `${line.productId}:${line.unitId ?? 0}`)).size !== operation.request.lines.length) throw new Error()
     } else if (operation.kind === 'receiving') {
       if (!id(operation.orderId) || typeof operation.draftOnly !== 'boolean' ||
           operation.request.lines.some(line => !id(line.purchaseOrderLineId) || !quantity(line.quantity)) ||
@@ -200,7 +200,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const [productSearch, setProductSearch] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [lines, setLines] = useState<NewLine[]>([])
-  const focusQuantity = useRef<number | null>(null)
+  const focusQuantity = useRef<string | null>(null)
 
   useEffect(() => {
     if (focusQuantity.current === null) return
@@ -373,9 +373,9 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       setError('Only stock-managed products can be purchased.')
       return
     }
-    if (lines.some(x => x.productId === product.id) || lines.length >= 50) return
+    if (lines.some(x => x.productId === product.id && x.selectedUnitId === 0) || lines.length >= 50) return
     setLookup(null)
-    focusQuantity.current = product.id
+    focusQuantity.current = `${product.id}:0`
     setLines(value => [...value, {
       productId: product.id, name: product.name, sku: product.sku,
       unitCode: product.unitCode, alternateUnits: (product.conversions ?? []).filter(x => x.isActive && x.unitCode),
@@ -396,7 +396,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       // Exact lookup includes both SKU and barcode. Never pick an ambiguous match.
       const match = result.total === 1 ? result.items[0] : undefined
       if (match?.isActive) {
-        if (lines.some(line => line.productId === match.id)) setError('This item is already in the order.')
+        if (lines.some(line => line.productId === match.id && line.selectedUnitId === 0)) setError('This base unit is already in the order. Adjust its quantity or select another unit.')
         else addLine(match)
       } else {
         // Always offer local name search before catalogue adoption.
@@ -668,21 +668,25 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 const enteredRate = Number(line.unitCost)
                 const baseRate = purchaseUnit && purchaseUnit.factor > 0 && line.unitCost.trim() !== '' && Number.isFinite(enteredRate) && enteredRate >= 0
                   ? enteredRate / purchaseUnit.factor : null
-                return <tr key={line.productId}>
+                return <tr key={`${line.productId}:${line.selectedUnitId}`}>
                 <td>{line.sku}</td><td>{line.name}</td>
                 <td>{line.alternateUnits.length > 0 ? <select className="form-select form-select-sm mt-1"
                     aria-label={`Purchase unit for ${line.name}`} value={line.selectedUnitId} disabled={busy}
-                    onChange={event => setLines(values => values.map(x => x.productId === line.productId
-                      ? { ...x, selectedUnitId: Number(event.target.value), quantity: '1', unitCost: '' } : x))}>
-                    <option value={0}>{line.unitCode ?? 'Base unit'}</option>
-                    {line.alternateUnits.map(unit => <option key={unit.unitId} value={unit.unitId}>
+                    onChange={event => {
+                      const id = Number(event.target.value)
+                      if (lines.some(x => x.productId === line.productId && x.selectedUnitId === id)) return
+                      setLines(values => values.map(x => x.productId === line.productId && x.selectedUnitId === line.selectedUnitId
+                        ? { ...x, selectedUnitId: id, quantity: '1', unitCost: '' } : x))
+                    }}>
+                    <option value={0} disabled={line.selectedUnitId !== 0 && lines.some(x => x.productId === line.productId && x.selectedUnitId === 0)}>{line.unitCode ?? 'Base unit'}</option>
+                    {line.alternateUnits.map(unit => <option key={unit.unitId} value={unit.unitId} disabled={line.selectedUnitId !== unit.unitId && lines.some(x => x.productId === line.productId && x.selectedUnitId === unit.unitId)}>
                       {unit.unitCode} = {unit.factor} {line.unitCode}
                     </option>)}
                   </select> : <span className="product-secondary">{line.unitCode}</span>}</td>
-                <td><input id={'purchase-qty-' + line.productId} type="number" className="form-control" aria-label={`${line.name} quantity`}
+                <td><input id={`purchase-qty-${line.productId}:${line.selectedUnitId}`} type="number" className="form-control" aria-label={`${line.name} quantity`}
                   disabled={busy} min="0.001" max="9999999.999" step="0.001" required value={line.quantity}
                   onChange={event => setLines(values => values.map(x =>
-                    x.productId === line.productId ? { ...x, quantity: event.target.value } : x))}/>
+                    x.productId === line.productId && x.selectedUnitId === line.selectedUnitId ? { ...x, quantity: event.target.value } : x))}/>
                   {line.selectedUnitId !== 0 && <small className="d-block mt-1">
                     {convertedQuantity === null
                       ? 'Enter an exact base stock quantity.'
@@ -692,14 +696,14 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   <input type="number" className="form-control" aria-label={`${line.name} unit cost`}
                   min="0" max="99999999.99" step="0.01" required disabled={busy} value={line.unitCost}
                   onChange={event => setLines(values => values.map(x =>
-                    x.productId === line.productId ? { ...x, unitCost: event.target.value } : x))}/>
+                    x.productId === line.productId && x.selectedUnitId === line.selectedUnitId ? { ...x, unitCost: event.target.value } : x))}/>
                   {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
                     Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
                   </small>}</td>
                 <td className="text-end text-nowrap">{line.unitCost.trim() === '' ? '—' : money(Number(line.quantity || 0) * Number(line.unitCost))}</td>
                 <td><button className="btn btn-sm btn-outline-secondary" type="button" disabled={busy}
                   onClick={() => setLines(values => values.filter(x =>
-                    x.productId !== line.productId))}>Remove</button></td>
+                    (x.productId !== line.productId || x.selectedUnitId !== line.selectedUnitId)))}>Remove</button></td>
               </tr>
               })}
               {lines.length < 50 && <tr>
@@ -725,7 +729,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
             onClick={() => setCatalogueOpen(true)}>Add from Global Catalogue</button>}
           {canOperate && lines.length < 50 && <button type="button" className="btn btn-sm btn-outline-secondary ms-2" disabled={busy || resolving}
             onClick={() => setPrivateProductOpen(true)}>New Private Product</button>}
-          {lines.length >= 50 && <p className="field-help" role="status">Maximum 50 products per purchase order.</p>}
+          {lines.length >= 50 && <p className="field-help" role="status">Maximum 50 product/unit lines per purchase order.</p>}
           {lines.length > 0 && <p className="text-end mb-0">
             <strong>Total: {money(lines.reduce((sum, line) =>
               sum + Number(line.quantity || 0) * Number(line.unitCost || 0), 0))}</strong>
@@ -781,10 +785,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         {lookup === 'product' && <LookupDialog title="Search items" searchId="purchase-item-search"
           search={productSearch} placeholder="Item code, name or barcode" columns={['Item code', 'Item name', 'Unit', 'Available stock']}
           context={locations.find(location => location.id === locationId)?.name}
-          rows={products.filter(item => !lines.some(line => line.productId === item.id))
+          rows={products.filter(item => !lines.some(line => line.productId === item.id && line.selectedUnitId === 0))
             .map(item => ({ id: item.id, cells: [item.sku, item.name, item.unitCode ?? '—',
               item.availableStock == null ? '—' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(item.availableStock)] }))}
-          status={lookupLoading ? 'Searching…' : lookupError || (products.some(item => !lines.some(line => line.productId === item.id)) ? '' : 'No selectable items on this page')}
+          status={lookupLoading ? 'Searching…' : lookupError || (products.some(item => !lines.some(line => line.productId === item.id && line.selectedUnitId === 0)) ? '' : 'No selectable items on this page')}
           pagination={{ page: lookupPage, hasMore: lookupPage * lookupPageSize < lookupTotal, busy: lookupLoading, onChange: changeLookupPage }}
           onSearch={value => { setProductSearch(value); setLookupPage(1); setProducts([]); setLookupLoading(true) }}
           onSelect={id => { const item = products.find(x => x.id === id); if (item) addLine(item) }}

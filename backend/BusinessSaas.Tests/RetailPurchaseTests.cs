@@ -756,18 +756,29 @@ public sealed class RetailPurchaseTests
                 .Select(x => x.Quantity).SingleAsync());
         }
 
+        var directBox = await CreateId(owner, $"/api/businesses/{businessId}/units", new { code = "DBOX", name = "Direct purchase box" });
         var directProduct = await CreateId(owner, $"/api/businesses/{businessId}/products", new {
-            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 150m, taxClassification = ""
+            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 150m, taxClassification = "",
+            conversions = new[] { new { unitId = directBox, factor = 10m } }
         });
         var direct = new { locationId, supplierId, requestKey = "direct-purchase-test-001",
-            lines = new[] { new { productId = directProduct, quantity = 10m, unitCost = 80m } },
+            lines = new[] {
+                new { productId = directProduct, quantity = 1m, unitCost = 800m, unitId = (long?)directBox, expectedFactor = (decimal?)10m },
+                new { productId = directProduct, quantity = 2m, unitCost = 90m, unitId = (long?)null, expectedFactor = (decimal?)null }
+            },
             directInvoice = new { reference = "DIRECT-INV-001", paidAmount = 300m, paymentReference = "DIRECT-PAY-001", confirmed = true } };
         Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, orders, direct)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
-            directInvoice = direct.directInvoice with { paidAmount = 801m }
+            directInvoice = direct.directInvoice with { paidAmount = 981m }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            lines = new[] { direct.lines[0], direct.lines[0] }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            lines = new[] { direct.lines[1], direct.lines[1] }
         })).StatusCode);
         var directId = await CreateId(owner, orders, direct);
-        var directReplay = await Send(owner, orders, direct);
+        var directReplay = await Send(owner, orders, direct with { lines = direct.lines.Reverse().ToArray() });
         Assert.Equal(HttpStatusCode.OK, directReplay.StatusCode);
         Assert.Equal(directId, (await directReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
@@ -782,17 +793,20 @@ public sealed class RetailPurchaseTests
         Assert.Equal("Posted", directReceipt.GetProperty("status").GetString());
         var directAccount = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId + "/receivings/" +
             directReceipt.GetProperty("id").GetInt64() + "/supplier-account");
-        Assert.Equal(800m, directAccount.GetProperty("billed").GetDecimal());
+        Assert.Equal(980m, directAccount.GetProperty("billed").GetDecimal());
         Assert.Equal(300m, directAccount.GetProperty("paid").GetDecimal());
-        Assert.Equal(500m, directAccount.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(680m, directAccount.GetProperty("outstanding").GetDecimal());
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
                 x.LocationId == locationId && x.ProductId == directProduct);
-            Assert.Equal(10m, balance.Quantity);
-            Assert.Equal(800m, balance.InventoryValue);
-            Assert.Single(await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.ProductId == directProduct).ToListAsync());
+            Assert.Equal(12m, balance.Quantity);
+            Assert.Equal(980m, balance.InventoryValue);
+            var directMovements = await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.ProductId == directProduct).ToListAsync();
+            Assert.Equal(2, directMovements.Count);
+            Assert.Equal(12m, directMovements.Sum(x => x.QuantityChange));
+            Assert.Equal(980m, directMovements.Sum(x => x.MovementValue));
         }
 
         using (var scope = factory.Services.CreateScope())

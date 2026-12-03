@@ -67,14 +67,14 @@ public static class RetailPurchaseEndpoints
 
             if (request.SupplierId <= 0 || request.Lines is null ||
                 request.Lines.Count is < 1 or > 50 || request.Lines.Any(x => x is null) ||
-                request.Lines.Select(x => x.ProductId).Distinct().Count() != request.Lines.Count ||
+                request.Lines.Select(x => (x.ProductId, x.UnitId)).Distinct().Count() != request.Lines.Count ||
                 request.Lines.Any(x => x.ProductId <= 0 || !ValidQuantity(x.Quantity) ||
                     !ValidCost(x.UnitCost) || x.UnitId is <= 0 ||
                     x.ExpectedBaseUnitCode is { Length: < 1 or > 12 } ||
                     (x.UnitId is null) != (x.ExpectedFactor is null) ||
                     x.ExpectedFactor is < 0.001m or > 9999999.999m ||
                     x.ExpectedFactor.HasValue && decimal.Round(x.ExpectedFactor.Value, 3) != x.ExpectedFactor.Value))
-                return Results.BadRequest(new { message = "Enter 1–50 distinct products with valid quantities and costs." });
+                return Results.BadRequest(new { message = "Enter 1–50 distinct product/unit lines with valid quantities and costs." });
 
             var requestKey = request.RequestKey?.Trim() ?? "";
             if (requestKey.Length is < 12 or > 80)
@@ -124,7 +124,7 @@ public static class RetailPurchaseEndpoints
                     ((x.Kind == "Invoice" && x.Reference == invoiceReference) ||
                      (direct.PaidAmount > 0 && x.Kind == "Payment" && x.Reference == paymentReference))))
                     return Results.Conflict(new { message = "Supplier invoice or payment reference already recorded." });
-                var ids = request.Lines.Select(x => x.ProductId).ToArray();
+                var ids = request.Lines.Select(x => x.ProductId).Distinct().ToArray();
                 var products = await db.RetailProducts.AsNoTracking()
                     .Where(x => x.BusinessId == businessId && x.IsActive && ids.Contains(x.Id))
                     .Include(x => x.Conversions).ToDictionaryAsync(x => x.Id);
@@ -200,7 +200,7 @@ public static class RetailPurchaseEndpoints
                         ReceivingId = receipt.Id, PurchaseOrderLineId = x.Id, Quantity = x.OrderedQuantity });
                     db.RetailReceivingLines.AddRange(receiptLines.Values);
                     await db.SaveChangesAsync();
-                    foreach (var line in orderLines.OrderBy(x => x.ProductId))
+                    foreach (var line in orderLines.OrderBy(x => x.ProductId).ThenBy(x => x.SelectedUnitId))
                         if (await StockPosting.ApplyAsync(db, businessId, order.LocationId, line.ProductId,
                             line.OrderedQuantity * (line.ConversionFactor ?? 1m), "Receiving",
                             receiptLines[line.Id].Id, userId, incomingValue: StockPosting.RoundValue(line.OrderedQuantity * line.UnitCost)) is null)
@@ -321,7 +321,7 @@ public static class RetailPurchaseEndpoints
 
             var productIds = await db.RetailPurchaseOrderLines.AsNoTracking()
                 .Where(x => x.PurchaseOrderId == orderId)
-                .Select(x => x.ProductId).ToArrayAsync();
+                .Select(x => x.ProductId).Distinct().ToArrayAsync();
             if (productIds.Length == 0 || await db.RetailProducts.AsNoTracking().CountAsync(x =>
                     x.BusinessId == businessId && x.IsActive && x.InventoryMode == "StockManaged" && productIds.Contains(x.Id)) != productIds.Length)
                 return Results.Conflict(new { message = "An ordered product is no longer active or stock-managed." });
@@ -537,9 +537,9 @@ public static class RetailPurchaseEndpoints
                            where item.PurchaseOrderId == orderId
                            select new { item.ProductId, item.OrderedQuantity, item.UnitCost,
                                item.SelectedUnitId, item.ConversionFactor, BaseUnitCode = unit.Code })
-            .ToDictionaryAsync(x => x.ProductId);
+            .ToDictionaryAsync(x => new { x.ProductId, x.SelectedUnitId });
         return saved.Count == lines.Count && lines.All(line =>
-            saved.TryGetValue(line.ProductId, out var item) &&
+            saved.TryGetValue(new { line.ProductId, SelectedUnitId = line.UnitId }, out var item) &&
             item.OrderedQuantity == line.Quantity && item.UnitCost == line.UnitCost &&
             item.SelectedUnitId == line.UnitId && item.ConversionFactor == line.ExpectedFactor &&
             (line.ExpectedBaseUnitCode is null || item.BaseUnitCode == line.ExpectedBaseUnitCode));

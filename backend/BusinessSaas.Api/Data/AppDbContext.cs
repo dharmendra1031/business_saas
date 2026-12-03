@@ -1426,7 +1426,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.SelectedUnitCode).HasMaxLength(12);
             entity.Property(x => x.ConversionFactor).HasPrecision(18, 3);
             entity.Property(x => x.UnitCost).HasPrecision(18, 2);
-            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId }).IsUnique();
+            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId }).IsUnique()
+                .HasFilter("[SelectedUnitId] IS NULL");
+            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId, x.SelectedUnitId }).IsUnique()
+                .HasFilter("[SelectedUnitId] IS NOT NULL");
             entity.HasOne<RetailPurchaseOrder>().WithMany()
                 .HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<RetailProduct>().WithMany()

@@ -1632,7 +1632,12 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("PurchaseOrderId", "ProductId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[SelectedUnitId] IS NULL");
+
+                    b.HasIndex("PurchaseOrderId", "ProductId", "SelectedUnitId")
+                        .IsUnique()
+                        .HasFilter("[SelectedUnitId] IS NOT NULL");
 
                     b.ToTable("RetailPurchaseOrderLines");
                 });
