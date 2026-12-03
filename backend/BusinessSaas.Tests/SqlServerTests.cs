@@ -4893,6 +4893,157 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
 
     [Fact]
     [Trait("Database", "SqlServer")]
+    public async Task Mixed_payment_collection_and_allocated_return_reconcile_cash_credit_stock_and_receipt()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailPayments:DevelopmentPostingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        await RegisterAndLogin(owner, "sql-mixed-payment-owner@example.test");
+        await RegisterAndLogin(stranger, "sql-mixed-payment-stranger@example.test");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "SQL Mixed Payment", "sql-mixed-payment");
+        long locationId, productId;
+        DateOnly dueDate;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            // Explicit test-only preferences. Existing settings API tests cover the preference writes.
+            business.CashSalesEnabled = true;
+            business.CreditSalesEnabled = true;
+            business.CashRegisterEnabled = true;
+            business.UpiPaymentsEnabled = true;
+            business.PartialPaymentsEnabled = true;
+            business.ReturnsEnabled = true;
+            business.CashRefundEnabled = true;
+            business.UpiRefundEnabled = true;
+            dueDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId))).AddDays(7);
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var product = new RetailProduct { BusinessId = businessId, Name = "Payment test item", Sku = "MIXPAY-1",
+                SalePrice = 100m, InventoryMode = "StockManaged",
+                CategoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync(),
+                UnitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync() };
+            db.RetailProducts.Add(product);
+            await db.SaveChangesAsync();
+            productId = product.Id;
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        async Task<JsonElement> ExpectPost(string url, object body, HttpStatusCode expected = HttpStatusCode.OK)
+        {
+            using var response = await Post(owner, url, body);
+            Assert.True(response.StatusCode == expected,
+                url + ": " + response.StatusCode + " " + await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var customer = await ExpectPost(prefix + "/customers",
+            new { name = "Mixed Payment Customer", phone = "9876543210", email = "" }, HttpStatusCode.Created);
+        var customerId = customer.GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, prefix + "/customers/" + customerId + "/credit-limit",
+            new { limit = 1000m, expectedLimit = 0m, reason = "Mixed payment acceptance credit limit" })).StatusCode);
+        using var opening = await Post(owner, prefix + "/stock/locations/" + locationId + "/opening/bulk",
+            new { items = new[] { new { productId, quantity = 20m, openingUnitCost = 40m } } });
+        Assert.True(opening.IsSuccessStatusCode, await opening.Content.ReadAsStringAsync());
+        var register = await ExpectPost(prefix + "/cash-register/open",
+            new { locationId, openingCash = 100m, requestKey = "mixed-payment-register-open" });
+        var registerId = register.GetProperty("id").GetInt64();
+        var summaryPath = prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId;
+        async Task<decimal> ExpectedCash() =>
+            (await owner.GetFromJsonAsync<JsonElement>(summaryPath)).GetProperty("expectedCash").GetDecimal();
+
+        var salePath = prefix + "/credit-sales";
+        var saleRequest = new { locationId, customerId, dueDate, requestKey = "mixed-payment-credit-sale",
+            cashAmount = 300m, upiAmount = 400m, tendered = 500m, expectedTotal = 1000m, upiReceivedConfirmed = true,
+            lines = new[] { new { productId, quantity = 10m, expectedUnitPrice = 100m, expectedInventoryMode = "StockManaged" } } };
+        var sale = await ExpectPost(salePath, saleRequest);
+        var saleId = sale.GetProperty("id").GetInt64();
+        var lineId = sale.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        Assert.Equal("Mixed", sale.GetProperty("paymentMethod").GetString());
+        Assert.Equal("Partial", sale.GetProperty("paymentStatus").GetString());
+        Assert.Equal(300m, sale.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(400m, await ExpectedCash()); // Opening plus retained cash, not tendered cash or UPI.
+        Assert.Equal(saleId, (await ExpectPost(salePath, saleRequest)).GetProperty("id").GetInt64());
+        var invoicePath = salePath + "/business-invoices/" + saleId;
+        var pdfPath = invoicePath + "/pdf?locationId=" + locationId;
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(pdfPath)).StatusCode);
+        using (var pdf = await owner.GetAsync(pdfPath))
+        {
+            Assert.Equal(OperatingSystem.IsWindows() ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, pdf.StatusCode);
+            if (OperatingSystem.IsWindows()) Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
+        }
+        var paymentsPath = prefix + "/customers/" + customerId + "/credit-invoices/" + saleId + "/payments";
+        var paymentRequest = new { requestKey = "mixed-payment-upi-collection", amount = 100m,
+            expectedOutstanding = 300m, method = "UPI", cashReceivedConfirmed = false, upiReceivedConfirmed = true };
+        var collection = await ExpectPost(paymentsPath, paymentRequest);
+        Assert.Equal(collection.GetProperty("id").GetInt64(),
+            (await ExpectPost(paymentsPath, paymentRequest)).GetProperty("id").GetInt64());
+        Assert.Equal(400m, await ExpectedCash());
+        var updated = await owner.GetFromJsonAsync<JsonElement>(invoicePath + "?locationId=" + locationId);
+        Assert.Equal(200m, updated.GetProperty("outstanding").GetDecimal());
+        var quote = await ExpectPost(invoicePath + "/return-estimate",
+            new { locationId, previewPaymentAllocation = true, lines = new[] { new { lineId, quantity = 5m } } });
+        Assert.True(quote.GetProperty("canPost").GetBoolean());
+        var allocation = quote.GetProperty("paymentAllocation");
+        Assert.Equal(200m, allocation.GetProperty("creditAdjustment").GetDecimal());
+        Assert.Equal(300m, allocation.GetProperty("refundAmount").GetDecimal());
+        var refund = new { locationId, requestKey = "mixed-payment-allocated-return", reason = "Mixed payment return",
+            expectedRefund = 500m, cashRefundAmount = 100m, upiRefundAmount = 200m, creditAdjustmentAmount = 200m,
+            cashRefundConfirmed = true, upiRefundConfirmed = true, creditAdjustmentConfirmed = true,
+            lines = new[] { new { lineId, quantity = 5m, restock = true } } };
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, invoicePath + "/returns",
+            refund with { cashRefundAmount = 400m })).StatusCode);
+        Assert.Equal(400m, await ExpectedCash());
+        var returned = await ExpectPost(invoicePath + "/returns", refund);
+        Assert.Equal(returned.GetProperty("id").GetInt64(),
+            (await ExpectPost(invoicePath + "/returns", refund)).GetProperty("id").GetInt64());
+        Assert.Equal(300m, await ExpectedCash());
+        updated = await owner.GetFromJsonAsync<JsonElement>(invoicePath + "?locationId=" + locationId);
+        Assert.Equal("Paid", updated.GetProperty("paymentStatus").GetString());
+        Assert.Equal(500m, updated.GetProperty("netInvoiceAmount").GetDecimal());
+        Assert.Equal(500m, updated.GetProperty("netSettledAmount").GetDecimal());
+        Assert.Equal(0m, updated.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(5m, updated.GetProperty("lines")[0].GetProperty("remainingQuantity").GetDecimal());
+        var ledger = await owner.GetFromJsonAsync<JsonElement>(prefix + "/customers/" + customerId + "/credit-ledger");
+        var totals = ledger.GetProperty("totals")[0];
+        Assert.Equal(500m, totals.GetProperty("paid").GetDecimal());
+        Assert.Equal(500m, totals.GetProperty("returned").GetDecimal());
+        Assert.Equal(0m, totals.GetProperty("outstanding").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(15m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            var postedReturn = await db.RetailCashReturns.SingleAsync(x => x.BusinessId == businessId && x.SaleId == saleId);
+            Assert.Equal(100m, postedReturn.CashRefundAmount);
+            Assert.Equal(200m, postedReturn.UpiRefundAmount);
+            Assert.Equal(200m, postedReturn.CreditAdjustmentAmount);
+            Assert.Equal(registerId, postedReturn.RegisterSessionId);
+            var postedPayment = await db.RetailCreditPayments.SingleAsync(x => x.BusinessId == businessId && x.SaleId == saleId);
+            Assert.Equal("UPI", postedPayment.Method);
+            Assert.Null(postedPayment.RegisterSessionId);
+        }
+    }
+
+    [Fact]
+    [Trait("Database", "SqlServer")]
     public async Task Mixed_inventory_hundred_line_checkout_reconciles_stock_cash_and_returns()
     {
         var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
