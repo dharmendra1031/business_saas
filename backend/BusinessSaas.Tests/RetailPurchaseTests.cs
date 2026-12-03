@@ -717,6 +717,12 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, returnsPath,
             purchaseReturn with { quantity = 2m })).StatusCode);
         var accountPath = receipts + "/" + receipt40 + "/supplier-account";
+        var beforeInvoice = await owner.GetFromJsonAsync<JsonElement>(accountPath);
+        Assert.Equal(3200m, beforeInvoice.GetProperty("receivedValue").GetDecimal());
+        var pendingCredit = Assert.Single(beforeInvoice.GetProperty("returns").EnumerateArray());
+        Assert.Equal(returnedId, pendingCredit.GetProperty("id").GetInt64());
+        Assert.Equal("PCS", pendingCredit.GetProperty("unitCode").GetString());
+        Assert.Equal(80m, pendingCredit.GetProperty("expectedCredit").GetDecimal());
         var invoice = new { kind = "Invoice", amount = 3200m, reference = "SUP-INV-001",
             requestKey = "supplier-invoice-test-001", purchaseReturnId = (long?)null, expectedOutstanding = 0m, confirmed = true };
         Assert.Equal(HttpStatusCode.NotFound, (await Send(other, accountPath, invoice)).StatusCode);
@@ -736,6 +742,14 @@ public sealed class RetailPurchaseTests
             { requestKey = "supplier-payment-test-002", reference = "BANK-002", amount = 1121m, expectedOutstanding = 1120m })).StatusCode);
         var account = await owner.GetFromJsonAsync<JsonElement>(accountPath);
         Assert.Equal(1120m, account.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(3200m, account.GetProperty("receivedValue").GetDecimal());
+        Assert.Empty(account.GetProperty("returns").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, accountPath, credit with {
+            requestKey = "supplier-credit-duplicate-return", reference = "SUP-CN-002", expectedOutstanding = 1120m
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, accountPath, payment with {
+            requestKey = "supplier-payment-stale-balance", reference = "BANK-STALE", amount = 100m, expectedOutstanding = 3120m
+        })).StatusCode);
         var supplierLedger = $"/api/businesses/{businessId}/suppliers/{supplierId}/ledger";
         var ledger = await owner.GetFromJsonAsync<JsonElement>(supplierLedger);
         Assert.Equal(1120m, ledger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
@@ -823,6 +837,7 @@ public sealed class RetailPurchaseTests
         Assert.Equal("Posted", directReceipt.GetProperty("status").GetString());
         var directAccount = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId + "/receivings/" +
             directReceipt.GetProperty("id").GetInt64() + "/supplier-account");
+        Assert.Equal(980m, directAccount.GetProperty("receivedValue").GetDecimal());
         Assert.Equal(980m, directAccount.GetProperty("billed").GetDecimal());
         Assert.Equal(300m, directAccount.GetProperty("paid").GetDecimal());
         Assert.Equal(680m, directAccount.GetProperty("outstanding").GetDecimal());

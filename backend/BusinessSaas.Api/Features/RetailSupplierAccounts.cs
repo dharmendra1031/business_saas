@@ -58,15 +58,28 @@ internal static class RetailSupplierAccounts
         var paid = await Total(query, "Payment", ct);
         var credited = await Total(query, "CreditNote", ct);
         var currency = invoice?.CurrencyCode ?? await db.Businesses.Where(x => x.Id == businessId).Select(x => x.CurrencyCode).SingleAsync(ct);
-        var returns = await Returns(db, businessId, orderId, receivingId)
-            .Where(x => !query.Any(d => d.PurchaseReturnId == x.Id))
-            .OrderBy(x => x.Id).Take(100).Select(x => new { x.Id, x.Quantity, x.Reason }).ToListAsync(ct);
+        var receivedLines = await (from l in db.RetailReceivingLines.AsNoTracking()
+                                   join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
+                                   where l.ReceivingId == receivingId && o.PurchaseOrderId == orderId
+                                   select new { l.Quantity, o.UnitCost }).ToListAsync(ct);
+        var receivedValue = receivedLines.Sum(x => StockPosting.RoundValue(x.Quantity * x.UnitCost));
+        var returnRows = await (from r in Returns(db, businessId, orderId, receivingId)
+                                join l in db.RetailReceivingLines.AsNoTracking() on r.ReceivingLineId equals l.Id
+                                join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
+                                join p in db.RetailProducts.AsNoTracking() on o.ProductId equals p.Id
+                                join u in db.RetailUnits.AsNoTracking() on p.UnitId equals u.Id
+                                where !query.Any(d => d.PurchaseReturnId == r.Id)
+                                orderby r.Id
+                                select new { r.Id, r.Quantity, r.Reason, p.Name, UnitCode = o.SelectedUnitCode ?? u.Code, o.UnitCost })
+                                .Take(100).ToListAsync(ct);
+        var returns = returnRows.Select(x => new { x.Id, x.Quantity, x.Reason, x.Name, x.UnitCode,
+            expectedCredit = StockPosting.RoundValue(x.Quantity * x.UnitCost) }).ToList();
         var items = await Page(requestKey is null ? query : query.Where(x => x.RequestKey == requestKey), page ?? 1, ct);
         var canPost = RetailModule.ReleaseEnabled(environment, config) &&
             await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct, order.LocationId, ownerOnly: true) is null;
         await transaction.CommitAsync(ct);
         return Results.Ok(new { invoiceId = invoice?.Id, currencyCode = currency, billed = invoice?.Amount ?? 0m,
-            paid, credited, outstanding = (invoice?.Amount ?? 0m) - paid - credited, returns, canPost,
+            paid, credited, outstanding = (invoice?.Amount ?? 0m) - paid - credited, receivedValue, returns, canPost,
             items = items.Take(20), hasMore = items.Count > 20 });
     }
 
