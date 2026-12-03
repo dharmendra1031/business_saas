@@ -3881,18 +3881,31 @@ try {
         registerSession = null
         let exchangePosts = 0
         let savedExchange
-        await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route =>
-          response(route, 200, { currencyCode: 'INR', returnTotal: 7.2, replacementTotal: 20,
-            difference: 12.8, settlement: 'Collect', canPost: true }))
+        await t.page.route('**/api/businesses/1/cash-sales/products?*', route =>
+          response(route, 200, [{ id: 99, name: 'Replacement Item', sku: 'REPL-99',
+            salePrice: 20, available: 3, unitCode: 'PCS',
+            conversions: [{ unitId: 51, unitCode: 'BOX', factor: 2, salePrice: 40 }] }]))
+        const expectedReplacementLines = [
+          { productId: 99, quantity: 1, expectedUnitPrice: 40, expectedBaseUnitCode: 'PCS',
+            expectedInventoryMode: 'StockManaged', unitId: 51, expectedFactor: 2 },
+          { productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS',
+            expectedInventoryMode: 'StockManaged' }
+        ]
+        await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route => {
+          assert.deepEqual(route.request().postDataJSON().replacements, expectedReplacementLines)
+          return response(route, 200, { currencyCode: 'INR', returnTotal: 7.2, replacementTotal: 60,
+            difference: 52.8, settlement: 'Collect', canPost: true })
+        })
         await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges', route => {
           exchangePosts++
           const request = route.request().postDataJSON()
-          assert.equal(request.expectedSettlement, 12.8)
+          assert.equal(request.expectedSettlement, 52.8)
+          assert.deepEqual(request.replacements, expectedReplacementLines)
           assert.equal(request.discountAmount, 0)
           assert.equal(request.settlementConfirmed, true)
           savedExchange = { returnId: 82, originalSaleId: 42, replacementSaleId: 43,
             requestKey: request.requestKey, reason: request.reason, currencyCode: 'INR',
-            returnTotal: 7.2, replacementTotal: 20, difference: 12.8, settlement: 'Collect' }
+            returnTotal: 7.2, replacementTotal: 60, difference: 52.8, settlement: 'Collect' }
           return route.abort()
         })
         await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges?*', route => {
@@ -3905,8 +3918,17 @@ try {
         await exchange.getByLabel('Exchange condition for Loose Rice').selectOption('restock')
         await exchange.getByRole('button', { name: 'Add replacement' }).click()
         await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Replacement Item/ }).click()
+        await exchange.getByLabel('Replacement unit for Replacement Item').selectOption('51')
+        await exchange.getByRole('button', { name: 'Add replacement' }).click()
+        await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Replacement Item/ }).click()
+        const replacementUnits = exchange.getByLabel('Replacement unit for Replacement Item')
+        assert.equal(await replacementUnits.count(), 2)
+        assert.equal(await replacementUnits.nth(0).inputValue(), '51')
+        assert.equal(await replacementUnits.nth(1).inputValue(), '0')
+        await replacementUnits.nth(1).selectOption('51')
+        assert.equal(await replacementUnits.nth(1).inputValue(), '0')
         await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
-        await exchange.getByText('Estimated collection: INR 12.80').waitFor()
+        await exchange.getByText('Estimated collection: INR 52.80').waitFor()
         const postExchange = exchange.getByRole('button', { name: 'Record exchange' })
         assert.equal(await postExchange.isDisabled(), true)
         await exchange.getByLabel('Exchange reason').fill('Customer exchange')

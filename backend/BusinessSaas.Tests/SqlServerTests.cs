@@ -3039,9 +3039,39 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.OK, wheatReturn.StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, wheatReturnPath + "/returns", wheatReturnRequest)).StatusCode);
         await VerifyWheatPricingStock(997m, 24925m, 5);
-        var wheatAfterReturn = (await owner.GetFromJsonAsync<JsonElement>(wheatReturnPath)).GetProperty("lines").EnumerateArray().ToArray();
+        var wheatAfterReturn = (await owner.GetFromJsonAsync<JsonElement>(wheatReturnPath + "?locationId=" + locationId)).GetProperty("lines").EnumerateArray().ToArray();
         Assert.Equal(0m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWQTL").GetProperty("remainingQuantity").GetDecimal());
         Assert.Equal(3m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWKG").GetProperty("remainingQuantity").GetDecimal());
+
+        // Post a real mixed-unit exchange using the remaining original KG line.
+        // The original refund uses the old bill; replacements use today's prices and conversion.
+        var wheatExchangePost = new { locationId, pricingRevision, discountAmount = 0m,
+            requestKey = "sql-wheat-mixed-exchange-post", reason = "Mixed unit replacement",
+            expectedSettlement = 2648m, settlementConfirmed = true,
+            returns = new[] { wheatReturnLines[1] with { quantity = 3m } },
+            replacements = new[] {
+                wheatPricingLines[0] with { expectedFactor = (decimal?)90m, expectedUnitPrice = 2700m },
+                wheatPricingLines[1] with { quantity = 1m, expectedUnitPrice = 32m }
+            }
+        };
+        using var wheatPostedExchange = await Post(owner, wheatReturnPath + "/exchanges", wheatExchangePost);
+        Assert.Equal(HttpStatusCode.OK, wheatPostedExchange.StatusCode);
+        var wheatExchangeReceipt = await wheatPostedExchange.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(84m, wheatExchangeReceipt.GetProperty("returnTotal").GetDecimal());
+        Assert.Equal(2732m, wheatExchangeReceipt.GetProperty("replacementTotal").GetDecimal());
+        Assert.Equal(2648m, wheatExchangeReceipt.GetProperty("difference").GetDecimal());
+        var wheatReplacementId = wheatExchangeReceipt.GetProperty("replacementSaleId").GetInt64();
+        using var wheatExchangeReplay = await Post(owner, wheatReturnPath + "/exchanges",
+            wheatExchangePost with { replacements = wheatExchangePost.replacements.Reverse().ToArray() });
+        Assert.Equal(HttpStatusCode.OK, wheatExchangeReplay.StatusCode);
+        Assert.Equal(wheatReplacementId, (await wheatExchangeReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("replacementSaleId").GetInt64());
+        var wheatReplacement = await owner.GetFromJsonAsync<JsonElement>(
+            packSalePath + "/business-receipts/" + wheatReplacementId + "?locationId=" + locationId);
+        var wheatReplacementLines = wheatReplacement.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(2, wheatReplacementLines.Length);
+        Assert.Equal(91m, wheatReplacementLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+        Assert.Equal(2732m, wheatReplacement.GetProperty("total").GetDecimal());
+        await VerifyWheatPricingStock(909m, 22725m, 8);
 
         var lowMarginProduct = await Created(prefix + "/products", new {
             name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId, salePrice = 500m, taxClassification = ""
