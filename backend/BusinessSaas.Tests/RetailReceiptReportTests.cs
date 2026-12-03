@@ -8,6 +8,42 @@ namespace BusinessSaas.Tests;
 
 public sealed class RetailReceiptReportTests
 {
+    [Theory]
+    [InlineData("A4", 300, 400, 500, true, "Mixed", 300, 200)]
+    [InlineData("Thermal80", 300, 400, 500, true, "Mixed", 300, 200)]
+    [InlineData("A4", 0, 1000, 0, false, "UPI", 0, 0)]
+    [InlineData("Thermal80", 0, 1000, 0, false, "UPI", 0, 0)]
+    [InlineData("A4", 600, 400, 650, false, "Mixed", 0, 50)]
+    [InlineData("Thermal80", 600, 400, 650, false, "Mixed", 0, 50)]
+    [Trait("Renderer", "Windows")]
+    public void Allocated_payment_receipt_uses_original_amounts_at_issue(string paper, int cash, int upi,
+        int tendered, bool credit, string method, int outstanding, int change)
+    {
+        var business = new Business { Id = 42, Name = "Sample", ReceiptShowCashReceived = true,
+            ReceiptShowChange = true };
+        var sale = new RetailCashSale { Id = 80, BusinessId = 42, CurrencyCode = "INR", Total = 1000m,
+            InitialCashAmount = cash, InitialUpiAmount = upi, Tendered = tendered, PostedAtUtc = DateTime.UtcNow,
+            CreditDueDate = credit ? new DateOnly(2026, 12, 31) : null, CustomerId = 9, CustomerName = "Customer",
+            Lines = [new RetailCashSaleLine { ProductName = "Sample", Quantity = 1m, UnitPrice = 1000m, LineTotal = 1000m }] };
+        var data = RetailReceiptReportData.FromCashSale(sale, business, TimeZoneInfo.Utc);
+        Assert.Equal(method, data.Header.PaymentMethod);
+        Assert.Equal((decimal)change, data.Header.ChangeAmount);
+        Assert.Contains("Payment at issue", data.Header.PaymentSummary);
+        Assert.Contains(FormattableString.Invariant($"Cash: INR {cash:0.00}"), data.Header.PaymentSummary);
+        Assert.Contains(FormattableString.Invariant($"UPI: INR {upi:0.00}"), data.Header.PaymentSummary);
+        Assert.Contains(FormattableString.Invariant($"Outstanding: INR {outstanding:0.00}"), data.Header.PaymentSummary);
+        Assert.Equal(cash > 0, data.Parameters.ShowCashReceived);
+        Assert.Equal(cash > 0, data.Parameters.ShowChange);
+        if (OperatingSystem.IsWindows())
+        {
+            var pdf = RetailReceiptRenderer.Render(data, paper);
+            Assert.True(pdf.AsSpan().StartsWith("%PDF-"u8));
+            Assert.True(pdf.Length > 1000);
+        }
+        sale.InitialUpiAmount = null;
+        Assert.Throws<InvalidOperationException>(() => RetailReceiptReportData.FromCashSale(sale, business, TimeZoneInfo.Utc));
+    }
+
     private static string Fixture(string name) =>
         Path.Combine(AppContext.BaseDirectory, "ReportFixtures", name);
 
@@ -33,7 +69,7 @@ public sealed class RetailReceiptReportTests
         Assert.Equal(2, sets.Count);
         Assert.Equal(new[] { "BusinessName", "ReceiptNumber", "DateText", "TimeText",
             "CurrencyCode", "PaymentMethod", "TotalAmount", "CashReceived",
-            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount" }, sets["InvoiceHeader"]);
+            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount", "PaymentSummary" }, sets["InvoiceHeader"]);
         Assert.Equal(new[] { "LineNumber", "ProductName", "Quantity", "UnitPrice",
             "LineTotal", "ProductSku", "UnitCode" }, sets["InvoiceLines"]);
         Assert.Equal("InvoiceLines", Assert.Single(r.Descendants(rdl + "Tablix"))
@@ -99,7 +135,7 @@ public sealed class RetailReceiptReportTests
                 .Descendants(xs + "element").Select(f => (string)f.Attribute("name")!).ToArray());
         Assert.Equal(new[] { "BusinessName", "ReceiptNumber", "DateText", "TimeText",
             "CurrencyCode", "PaymentMethod", "TotalAmount", "CashReceived",
-            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount" }, fields["InvoiceHeader"]);
+            "ChangeAmount", "FooterText", "MerchantLegalName", "MerchantAddress", "MerchantPhone", "MerchantEmail", "CustomerName", "CustomerPhone", "CustomerAddress", "LocationName", "MerchantLogo", "CreditDueDateText", "OriginalSaleNumber", "ReturnNumber", "ReturnValue", "NetSettlement", "SubtotalAmount", "DiscountAmount", "PaymentSummary" }, fields["InvoiceHeader"]);
         Assert.Equal(new[] { "LineNumber", "ProductName", "Quantity", "UnitPrice",
             "LineTotal", "ProductSku", "UnitCode" }, fields["InvoiceLines"]);
     }

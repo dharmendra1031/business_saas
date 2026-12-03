@@ -62,7 +62,7 @@ public static class RetailReceiptRenderer
             h.MerchantLegalName, h.MerchantAddress, h.MerchantPhone, h.MerchantEmail,
             h.CustomerName, h.CustomerPhone, h.CustomerAddress, h.LocationName, (object?)logo ?? DBNull.Value,
             h.CreditDueDateText, h.OriginalSaleNumber, h.ReturnNumber, h.ReturnValue, h.NetSettlement,
-            h.SubtotalAmount, h.DiscountAmount);
+            h.SubtotalAmount, h.DiscountAmount, h.PaymentSummary);
         var lines = dataset.Tables["InvoiceLines"]!;
         foreach (var line in data.Lines)
             lines.Rows.Add(line.LineNumber, line.ProductName, line.Quantity, line.UnitPrice,
@@ -120,6 +120,7 @@ public static class RetailReceiptRenderer
                 + Row(Amount(h.ReturnValue), regular, .91, .18)
                 + Math.Max(Row("Cash collected / refunded", regular, 1.95, .18), Row(Amount(Math.Abs(h.NetSettlement)), regular, .91, .18));
         if (h.PaymentMethod == "Credit") height += Row("Due date: " + h.CreditDueDateText + "\nUnpaid at issue", regular, 2.86, .36);
+        if (h.PaymentSummary.Length > 0) height += Row(h.PaymentSummary, regular, 2.86, .18);
         if (p.ShowLogo && h.MerchantLogo is not null) height += .48;
         height += Optional(p.ShowLegalName, h.MerchantLegalName)
             + Optional(p.ShowAddress, h.MerchantAddress)
