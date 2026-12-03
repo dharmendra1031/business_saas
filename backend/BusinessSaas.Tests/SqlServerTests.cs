@@ -2619,6 +2619,96 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 .GetProperty("lines")[0].GetProperty("returned").GetDecimal());
         }
 
+        // Kirana lifecycle with changing wholesale prices. Supplier settlement is
+        // external to the POS drawer; inventory returns use current weighted cost.
+        var kiranaCashBefore = (await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId)))
+            .GetProperty("expectedCash").GetDecimal();
+        var kiranaKgId = await Created(prefix + "/units", new { name = "Kirana test kilogram", code = "KNPKG" });
+        var kiranaSugarId = await Created(prefix + "/products", new {
+            name = "Kirana sugar", sku = "KNP-SUGAR", categoryId, unitId = kiranaKgId,
+            salePrice = 50m, taxClassification = "", isActive = true
+        });
+        var kiranaReceipts = new List<string>();
+        foreach (var (index, quantity, rate) in new[] { (1, 100m, 42m), (2, 50m, 44m), (3, 50m, 46m) })
+        {
+            var id = await Created(purchasePath, new {
+                locationId, supplierId, requestKey = "kanpur-sugar-purchase-" + index,
+                lines = new[] { new { productId = kiranaSugarId, quantity, unitCost = rate, expectedBaseUnitCode = "KNPKG" } }
+            });
+            var orderUrl = purchasePath + "/" + id;
+            var line = (await owner.GetFromJsonAsync<JsonElement>(orderUrl)).GetProperty("lines")[0];
+            Assert.Equal(rate, line.GetProperty("unitCost").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, orderUrl + "/approve", new { })).StatusCode);
+            var receiptUrl = orderUrl + "/receivings";
+            var receiptId = await Created(receiptUrl, new {
+                requestKey = "kanpur-sugar-receiving-" + index,
+                lines = new[] { new { purchaseOrderLineId = line.GetProperty("id").GetInt64(), quantity } }
+            });
+            var postedUrl = receiptUrl + "/" + receiptId;
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, postedUrl + "/post", new { })).StatusCode);
+            kiranaReceipts.Add(postedUrl);
+        }
+        async Task VerifySugar(decimal quantity, decimal value, int movementCount)
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == kiranaSugarId);
+            Assert.Equal(quantity, balance.Quantity);
+            Assert.Equal(value, balance.InventoryValue);
+            var ledger = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == kiranaSugarId).ToListAsync();
+            Assert.Equal(movementCount, ledger.Count);
+            Assert.Equal(quantity, ledger.Sum(x => x.QuantityChange));
+            Assert.Equal(value, ledger.Sum(x => x.MovementValue));
+        }
+        await VerifySugar(200m, 8700m, 3);
+        var kiranaSale = new { locationId, requestKey = "kanpur-sugar-cash-sale", tendered = 1000m,
+            lines = new[] { new { productId = kiranaSugarId, quantity = 20m, expectedUnitPrice = 50m,
+                expectedBaseUnitCode = "KNPKG" } } };
+        using var kiranaSaleResponse = await Post(cashier, packSalePath, kiranaSale);
+        Assert.Equal(HttpStatusCode.OK, kiranaSaleResponse.StatusCode);
+        Assert.Equal(1000m, (await kiranaSaleResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("lines")[0].GetProperty("lineTotal").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Post(cashier, packSalePath, kiranaSale)).StatusCode);
+        await VerifySugar(180m, 7830m, 4);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cost = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                x.ProductId == kiranaSugarId && x.SourceType == "CashSaleLine").Select(x => x.MovementValue).SingleAsync();
+            Assert.Equal(-870m, cost);
+            Assert.Equal(130m, 1000m + cost);
+        }
+        var kiranaSupplierPath = kiranaReceipts[2] + "/supplier-account";
+        var kiranaInvoice = new { kind = "Invoice", amount = 2300m, reference = "KNP-SUGAR-INV-3",
+            requestKey = "kanpur-sugar-invoice-3", expectedOutstanding = 0m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaInvoice)).StatusCode);
+        var kiranaPayment = new { kind = "Payment", amount = 1000m, reference = "KNP-SUGAR-PAY-3",
+            requestKey = "kanpur-sugar-payment-3", expectedOutstanding = 2300m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaPayment)).StatusCode);
+        var kiranaReturnPath = kiranaReceipts[2] + "/returns";
+        var kiranaReturnLine = (await owner.GetFromJsonAsync<JsonElement>(kiranaReturnPath)).GetProperty("lines")[0];
+        var kiranaReturn = new { receivingLineId = kiranaReturnLine.GetProperty("id").GetInt64(),
+            quantity = 10m, expectedReturned = 0m, requestKey = "kanpur-sugar-return-3", reason = "Supplier return" };
+        using var kiranaReturnResponse = await Post(owner, kiranaReturnPath, kiranaReturn);
+        Assert.Equal(HttpStatusCode.OK, kiranaReturnResponse.StatusCode);
+        var kiranaReturnId = (await kiranaReturnResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaReturnPath, kiranaReturn)).StatusCode);
+        await VerifySugar(170m, 7395m, 5);
+        var kiranaCredit = new { kind = "CreditNote", amount = 460m, reference = "KNP-SUGAR-CN-3",
+            requestKey = "kanpur-sugar-credit-note-3", purchaseReturnId = kiranaReturnId,
+            expectedOutstanding = 1300m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaCredit)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaCredit)).StatusCode);
+        var kiranaAccount = await owner.GetFromJsonAsync<JsonElement>(kiranaSupplierPath);
+        Assert.Equal(2300m, kiranaAccount.GetProperty("billed").GetDecimal());
+        Assert.Equal(1000m, kiranaAccount.GetProperty("paid").GetDecimal());
+        Assert.Equal(460m, kiranaAccount.GetProperty("credited").GetDecimal());
+        Assert.Equal(840m, kiranaAccount.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(kiranaCashBefore + 1000m,
+            (await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId))).GetProperty("expectedCash").GetDecimal());
+
         var closingSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         var expectedCash = closingSummary.GetProperty("expectedCash").GetDecimal();
         var closePath = prefix + "/cash-register/" + cashierRegisterId + "/close";
