@@ -307,5 +307,11 @@
   "posReturn.verifyPrevious": "पिछली वापसी सत्यापित करें",
   "posReturn.doNotRefund": "दोबारा रिफंड न दें।",
   "posReturn.checkPosted": "दर्ज वापसी जाँचें",
-  "posReturn.retryRecording": "दोबारा दर्ज करने का प्रयास"
+  "posReturn.retryRecording": "दोबारा दर्ज करने का प्रयास",
+  "posExchange.mode": "एक्सचेंज",
+  "posExchange.return": "वापसी",
+  "posExchange.add": "नया सामान जोड़ें",
+  "posExchange.calculate": "एक्सचेंज राशि की गणना",
+  "posExchange.record": "एक्सचेंज दर्ज करें",
+  "posExchange.recoveryBlocked": "आगे बढ़ने से पहले लंबित रिटर्न या एक्सचेंज का मिलान आवश्यक है।"
 }

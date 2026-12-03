@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type RetailDashboard } from './api'
 import { useLocalization } from './Localization'
-import { ReturnEstimate, type Receipt, type ReturnOptions } from './CashReceipt'
+import { PosInvoiceActions, type Receipt, type ReturnOptions } from './CashReceipt'
 
 interface Invoice {
   id: number; locationId: number; customerName?: string | null; customerPhone?: string | null;
@@ -109,7 +109,10 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
     onRecorded: (id, total) => {
       setNotice('Return #' + id + ' recorded: ' + money(total, receipt?.currencyCode ?? business.currencyCode))
       setLocked(true); onBlocked(true); setReceipt(null); setReceiptReload(n => n + 1); setVersion(v => v + 1); setReload(n => n + 1)
-    }, onExchangeRecorded: () => {} } : null
+    }, onExchangeRecorded: (id, replacementId) => {
+      setNotice('Exchange recorded: Return #' + id + ', replacement invoice #' + replacementId + '.')
+      setLocked(true); onBlocked(true); setReceipt(null); setReceiptReload(n => n + 1); setVersion(v => v + 1); setReload(n => n + 1)
+    } } : null
   return <div className="pos-grid">
     <section className="content-section pos-catalog" aria-label="Original invoice search">
       <div className="pos-panel-heading"><h2>{t('posReturn.searchTitle')}</h2></div>
@@ -159,7 +162,7 @@ export default function PosReturnCart({ dashboard, userId, locationId, storageKe
         <p>{receiptError}</p><button type="button" className="btn btn-outline-primary btn-sm me-2" onClick={() => setReceiptReload(n => n + 1)}>{t('posReturn.retryInvoice')}</button>
         <button type="button" className="btn btn-outline-secondary btn-sm" onClick={clearTarget}>{t('posReturn.clear')}</button>
       </div> : receipt && options ? receipt.exchange ? <p className="p-2">{t('posReturn.replacementBlocked')}</p> :
-        <ReturnEstimate key={path + ':' + version} receipt={receipt} options={options} pos onBlocked={updateLock} /> :
+        <PosInvoiceActions key={path + ':' + version} receipt={receipt} options={options} onBlocked={updateLock} /> :
         <div className="pos-basket-empty"><strong>{t('posReturn.select')}</strong><p>{t('posReturn.selectHelp')}</p></div>}
     </section>
   </div>

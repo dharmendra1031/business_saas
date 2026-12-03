@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiResponseError, operationKey, post } from './api'
 import { baseQuantity } from './stockQuantity'
 import { moneyCents } from './posMoney'
@@ -478,9 +478,10 @@ function readExchange(options: ReturnOptions): { pending: PendingExchange | null
   }
 }
 
-function ExchangeEstimate({ receipt, options, pending, onPending }: {
+function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, onBlocked }: {
   receipt: Receipt; options: ReturnOptions; pending: PendingExchange | null
   onPending: (value: PendingExchange | null) => void
+  pos?: boolean; onBlocked?: (blocked: boolean) => void
 }) {
   const { t } = useLocalization()
   const [returns, setReturns] = useState<Record<number, { quantity: string; condition: string }>>({})
@@ -499,6 +500,9 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
   const [registerReady, setRegisterReady] = useState(false)
   const [registerRejected, setRegisterRejected] = useState(false)
   const [registerRefresh, setRegisterRefresh] = useState(0)
+  useEffect(() => {
+    onBlocked?.(busy || !!pending || lookup || confirmed)
+  }, [busy, pending, lookup, confirmed, onBlocked])
   const registerRequired = options.registerRequired === true || registerRejected
   useEffect(() => { if (registerRequired && !registerReady) setConfirmed(false) }, [registerRequired, registerReady])
   const registerPanel = registerRequired && <CashRegisterOpening key={registerRefresh}
@@ -560,7 +564,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
   }
   async function record(saved: PendingExchange, checkOnly = false) {
     if (lock.current) return
-    lock.current = true; setBusy(true); setError('')
+    lock.current = true; onBlocked?.(true); setBusy(true); setError('')
     const request = saved.request
     try {
       if (!checkOnly) {
@@ -613,13 +617,13 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
     setReturns(previous => ({ ...previous, [id]: { ...(previous[id] ?? { quantity: '', condition: '' }), [field]: value } }))
     invalidate()
   }
-  return <section className="border rounded p-2 mb-3" aria-label="Exchange estimate">
+  return <section className={pos ? 'pos-return-estimate' : 'border rounded p-2 mb-3'} aria-label="Exchange estimate">
     <h3 className="h6">Exchange estimate</h3>
     <p className="small">Calculation does not post a sale, refund or stock movement. Record only after confirming the actual settlement when posting is available.</p>
     <form onSubmit={async event => {
       event.preventDefault()
       if (!valid || lock.current) return
-      lock.current = true; setBusy(true); invalidate()
+      lock.current = true; onBlocked?.(true); setBusy(true); invalidate()
       try {
         setQuote(await post<ExchangeQuote>(options.path + '/exchange-estimate', exchangeItems()))
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to calculate exchange.') }
@@ -631,7 +635,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
           <td>{line.productName}<small className="d-block">Remaining: {line.remainingQuantity} {line.unitCode}</small></td>
           <td><input className="form-control form-control-sm" type="number" min="0" max={line.remainingQuantity ?? 0}
             step="0.001" aria-label={'Exchange quantity for ' + line.productName} disabled={busy}
-            value={returns[line.id]?.quantity ?? ''} onChange={e => changeReturn(line.id, 'quantity', e.target.value)} /></td>
+            value={returns[line.id]?.quantity ?? (pos ? '0' : '')} onFocus={event => event.currentTarget.select()} onChange={e => changeReturn(line.id, 'quantity', e.target.value)} /></td>
           <td>{line.inventoryMode === 'Untracked' ? <span className="small">{t('inventory.refundOnly')}</span> :
             <select className="form-select form-select-sm" aria-label={'Exchange condition for ' + line.productName}
             disabled={busy} value={returns[line.id]?.condition ?? ''} onChange={e => changeReturn(line.id, 'condition', e.target.value)}>
@@ -684,8 +688,8 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
       </label>}
       <div className="d-flex gap-2 flex-wrap">
         <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy || replacements.length >= 100}
-          onClick={() => { setSearch(''); setLookup(true) }}>Add replacement</button>
-        <button type="submit" className="btn btn-outline-primary btn-sm" disabled={!valid || busy}>{busy ? 'Calculating…' : 'Calculate exchange'}</button>
+          onClick={() => { setSearch(''); setLookup(true) }}>{pos ? t('posExchange.add') : 'Add replacement'}</button>
+        <button type="submit" className="btn btn-outline-primary btn-sm" disabled={!valid || busy}>{busy ? t('posReturn.calculating') : pos ? t('posExchange.calculate') : 'Calculate exchange'}</button>
       </div>
       {error && <p role="alert" className="text-danger mt-2">{error}</p>}
       {quote && <div role="status" className="mt-3">
@@ -711,7 +715,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
         void record({ currencyCode: quote.currencyCode, returnTotal: quote.returnTotal, replacementTotal: quote.replacementTotal,
           request: { ...exchangeItems(), requestKey: operationKey(), reason: reason.trim(),
             pricingRevision: quote.pricingRevision, expectedSettlement: quote.difference, settlementConfirmed: true } })
-      }}>Record exchange</button>
+      }}>{pos ? t('posExchange.record') : 'Record exchange'}</button>
     </div>}
     {lookup && <LookupDialog title="Replacement products" searchId="exchange-product-search" search={search}
       placeholder="Search product, SKU or barcode" columns={['SKU', 'Product', 'Available stock', 'Rate']}
@@ -721,6 +725,49 @@ function ExchangeEstimate({ receipt, options, pending, onPending }: {
       onSelect={id => { const product = products.find(x => x.id === id); if (product) { setReplacements(items => [...items, { product, quantity: '1', unitId: 0 }]); invalidate() } setLookup(false) }}
       onClose={() => setLookup(false)} />}
   </section>
+}
+
+/** Same owner-only receipt workflows, mounted inside the POS cart.
+ * A persisted transaction always takes precedence over starting a new operation.
+ */
+export function PosInvoiceActions({ receipt, options, onBlocked }: {
+  receipt: Receipt; options: ReturnOptions; onBlocked: (blocked: boolean) => void
+}) {
+  const { t } = useLocalization()
+  const [returnRecovery] = useState(() => readPending(options))
+  const [exchangeRecovery] = useState(() => options.creditAdjustment ? { pending: null, error: '' } : readExchange(options))
+  const [pendingExchange, setPendingExchange] = useState(exchangeRecovery.pending)
+  const [mode, setMode] = useState<'return' | 'exchange'>(() =>
+    exchangeRecovery.pending && !returnRecovery.request ? 'exchange' : 'return')
+  const [locked, setLocked] = useState(!!returnRecovery.request || !!exchangeRecovery.pending)
+  const invalidRecovery = !!returnRecovery.error || !!exchangeRecovery.error ||
+    (!!returnRecovery.request && !!exchangeRecovery.pending)
+  const canExchange = options.canOperate && !options.creditAdjustment &&
+    receipt.paymentMethod !== 'UPI' && receipt.paymentMethod !== 'Mixed' &&
+    !receipt.unifiedRefundAvailable && !receipt.exchange &&
+    receipt.lines.some(line => (line.remainingQuantity ?? 0) > 0)
+  const updateBlocked = useCallback((value: boolean) => {
+    setLocked(value)
+    onBlocked(value || invalidRecovery)
+  }, [onBlocked, invalidRecovery])
+  useEffect(() => {
+    if (invalidRecovery) onBlocked(true)
+  }, [invalidRecovery, onBlocked])
+  if (invalidRecovery) return <p className="p-2 text-danger" role="alert">{t('posExchange.recoveryBlocked')}</p>
+  return <>
+    {(canExchange || pendingExchange || mode === 'exchange') && <div className="pos-basket-toolbar" role="group" aria-label={t('posExchange.mode')}>
+      <button type="button" className={mode === 'return' ? 'btn btn-primary btn-sm' : 'btn btn-outline-secondary btn-sm'}
+        aria-pressed={mode === 'return'} disabled={locked || !!pendingExchange}
+        onClick={() => setMode('return')}>{t('posExchange.return')}</button>
+      <button type="button" className={mode === 'exchange' ? 'btn btn-primary btn-sm' : 'btn btn-outline-secondary btn-sm'}
+        aria-pressed={mode === 'exchange'} disabled={locked || !canExchange}
+        onClick={() => setMode('exchange')}>{t('posExchange.mode')}</button>
+    </div>}
+    {mode === 'exchange' && (canExchange || pendingExchange)
+      ? <ExchangeEstimate receipt={receipt} options={options} pending={pendingExchange}
+          onPending={setPendingExchange} pos onBlocked={updateBlocked} />
+      : <ReturnEstimate receipt={receipt} options={options} pos onBlocked={updateBlocked} />}
+  </>
 }
 
 export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, printNotice, backLabel, onBack, returnEstimate, returnNotice }: {

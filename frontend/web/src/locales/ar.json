@@ -307,5 +307,11 @@
   "posReturn.verifyPrevious": "تحقق من الإرجاع السابق",
   "posReturn.doNotRefund": "لا ترد المبلغ مرة أخرى.",
   "posReturn.checkPosted": "تحقق من الإرجاع المسجل",
-  "posReturn.retryRecording": "إعادة محاولة التسجيل"
+  "posReturn.retryRecording": "إعادة محاولة التسجيل",
+  "posExchange.mode": "استبدال",
+  "posExchange.return": "إرجاع",
+  "posExchange.add": "إضافة منتج بديل",
+  "posExchange.calculate": "حساب الاستبدال",
+  "posExchange.record": "تسجيل الاستبدال",
+  "posExchange.recoveryBlocked": "يجب تسوية الإرجاع أو الاستبدال المعلق قبل المتابعة."
 }

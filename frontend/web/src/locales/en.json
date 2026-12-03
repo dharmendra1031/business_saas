@@ -307,5 +307,11 @@
   "posReturn.verifyPrevious": "Verify previous return",
   "posReturn.doNotRefund": "Do not refund again.",
   "posReturn.checkPosted": "Check posted return",
-  "posReturn.retryRecording": "Retry recording"
+  "posReturn.retryRecording": "Retry recording",
+  "posExchange.mode": "Exchange",
+  "posExchange.return": "Return",
+  "posExchange.add": "Add replacement",
+  "posExchange.calculate": "Calculate exchange",
+  "posExchange.record": "Record exchange",
+  "posExchange.recoveryBlocked": "Saved return or exchange needs reconciliation before continuing."
 }
