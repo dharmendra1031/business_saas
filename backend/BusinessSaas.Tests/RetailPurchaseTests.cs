@@ -756,6 +756,45 @@ public sealed class RetailPurchaseTests
                 .Select(x => x.Quantity).SingleAsync());
         }
 
+        var directProduct = await CreateId(owner, $"/api/businesses/{businessId}/products", new {
+            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 150m, taxClassification = ""
+        });
+        var direct = new { locationId, supplierId, requestKey = "direct-purchase-test-001",
+            lines = new[] { new { productId = directProduct, quantity = 10m, unitCost = 80m } },
+            directInvoice = new { reference = "DIRECT-INV-001", paidAmount = 300m, paymentReference = "DIRECT-PAY-001", confirmed = true } };
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, orders, direct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            directInvoice = direct.directInvoice with { paidAmount = 801m }
+        })).StatusCode);
+        var directId = await CreateId(owner, orders, direct);
+        var directReplay = await Send(owner, orders, direct);
+        Assert.Equal(HttpStatusCode.OK, directReplay.StatusCode);
+        Assert.Equal(directId, (await directReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
+            requestKey = "direct-purchase-duplicate-invoice"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
+            directInvoice = direct.directInvoice with { paidAmount = 200m }
+        })).StatusCode);
+        var directDetail = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId);
+        Assert.Equal("Closed", directDetail.GetProperty("status").GetString());
+        var directReceipt = Assert.Single(directDetail.GetProperty("receivings").EnumerateArray());
+        Assert.Equal("Posted", directReceipt.GetProperty("status").GetString());
+        var directAccount = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId + "/receivings/" +
+            directReceipt.GetProperty("id").GetInt64() + "/supplier-account");
+        Assert.Equal(800m, directAccount.GetProperty("billed").GetDecimal());
+        Assert.Equal(300m, directAccount.GetProperty("paid").GetDecimal());
+        Assert.Equal(500m, directAccount.GetProperty("outstanding").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == directProduct);
+            Assert.Equal(10m, balance.Quantity);
+            Assert.Equal(800m, balance.InventoryValue);
+            Assert.Single(await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.ProductId == directProduct).ToListAsync());
+        }
+
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

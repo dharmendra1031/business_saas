@@ -2,6 +2,7 @@ import { Plus, Search } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { api, post, operationKey, ApiResponseError, SessionExpiredError, UncertainWriteError } from './api'
 import { baseQuantity } from './stockQuantity'
+import { moneyCents } from './posMoney'
 import LookupDialog, { MasterLookup } from './LookupDialog'
 import { ActionButton } from './ActionFeedback'
 import GlobalProductPicker from './GlobalProductPicker'
@@ -90,8 +91,9 @@ interface NewLine {
 }
 
 type PurchaseLineRequest = { productId: number; quantity: number; unitCost: number; expectedBaseUnitCode?: string; unitId?: number; expectedFactor?: number }
+type DirectInvoice = { reference: string; paidAmount: number; paymentReference: string; confirmed: true }
 type PendingPurchase =
-  | { kind: 'order'; approveNow: boolean; request: { locationId: number; supplierId: number; lines: PurchaseLineRequest[]; requestKey: string } }
+  | { kind: 'order'; approveNow: boolean; request: { locationId: number; supplierId: number; lines: PurchaseLineRequest[]; requestKey: string; directInvoice?: DirectInvoice } }
   | { kind: 'receiving'; orderId: number; draftOnly: boolean; request: { lines: { purchaseOrderLineId: number; quantity: number }[]; requestKey: string } }
 
 function readPendingPurchase(key: string): { operation: PendingPurchase | null; error: string } {
@@ -105,6 +107,9 @@ function readPendingPurchase(key: string): { operation: PendingPurchase | null; 
       !Array.isArray(operation.request.lines) || !operation.request.lines.length || operation.request.lines.length > 50)
       throw new Error()
     if (operation.kind === 'order') {
+      const direct = operation.request.directInvoice
+      if (direct && (typeof direct.reference !== 'string' || !direct.reference.trim() || direct.confirmed !== true ||
+        !Number.isFinite(moneyCents(direct.paidAmount)) || typeof direct.paymentReference !== 'string')) throw new Error()
       if (typeof operation.approveNow !== 'boolean' || !id(operation.request.locationId) || !id(operation.request.supplierId) ||
           operation.request.lines.some(line => !id(line.productId) || !quantity(line.quantity) ||
             !Number.isFinite(line.unitCost) || line.unitCost < 0 ||
@@ -149,6 +154,11 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [directPurchase, setDirectPurchase] = useState(false)
+  const [invoiceReference, setInvoiceReference] = useState('')
+  const [paidAmount, setPaidAmount] = useState('0')
+  const [paymentReference, setPaymentReference] = useState('')
+  const [purchaseConfirmed, setPurchaseConfirmed] = useState(false)
   const [orderKey, setOrderKey] = useState(operationKey)
   const [receivingKey, setReceivingKey] = useState(operationKey)
   const [locationId, setLocationId] = useState(locations[0]?.id ?? 0)
@@ -344,6 +354,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   }
 
   function resetOrderDraft() {
+    setDirectPurchase(false); setInvoiceReference(''); setPaidAmount('0'); setPaymentReference(''); setPurchaseConfirmed(false)
     setLocationId(locations[0]?.id ?? 0)
     setSupplierId(0)
     setSupplierSearch('')
@@ -405,6 +416,17 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     line.unitCost.trim() !== '' && Number.isFinite(Number(line.unitCost)) &&
     Number(line.unitCost) >= 0 && Number(line.unitCost) <= 99999999.99 &&
     Math.round(Number(line.unitCost) * 100) / 100 === Number(line.unitCost))
+  const purchaseTotalCents = validOrderLines ? lines.reduce((sum, line) => {
+    const cents = moneyCents(line.unitCost)
+    if (!Number.isFinite(cents) || !Number.isFinite(sum)) return NaN
+    const amount = (BigInt(cents) * BigInt(Math.round(Number(line.quantity) * 1000)) + 500n) / 1000n
+    return amount > 99999999999999n ? NaN : sum + Number(amount)
+  }, 0) : NaN
+  const paidCents = moneyCents(paidAmount)
+  const validDirect = Number.isSafeInteger(purchaseTotalCents) && purchaseTotalCents > 0 &&
+    purchaseTotalCents <= 99999999999999 && invoiceReference.trim().length > 0 &&
+    Number.isFinite(paidCents) && paidCents <= purchaseTotalCents &&
+    (paidCents === 0 || paymentReference.trim().length > 0) && purchaseConfirmed
   const validReceiving = !!detail && detail.lines.some(line => Number(receiving[line.id] ?? '') > 0) &&
     detail.lines.every(line => {
       const quantity = Number(receiving[line.id] ?? '')
@@ -438,8 +460,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   async function createOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canOperate || busy || resolving || lookup || addingSupplier || supplierFormOpen || catalogueOpen || privateProductOpen) return
-    const approveNow = roleCode === 'Owner' &&
-      (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-action') !== 'draft'
+    const draft = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('data-action') === 'draft'
+    const direct = roleCode === 'Owner' && directPurchase && !draft
+    if (direct && !validDirect) { setError('Verify the actual supplier invoice and payment.'); return }
+    const approveNow = roleCode === 'Owner' && !draft && !direct
     if (!locationId || !supplierId || lines.length === 0 || lines.length > 50 ||
         !validOrderLines) {
       setError('Select location, supplier and 1–50 valid product lines.')
@@ -451,7 +475,8 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         const unit = selectedUnit(x)
         return { productId: x.productId, quantity: Number(x.quantity), unitCost: Number(x.unitCost),
           expectedBaseUnitCode: x.unitCode, ...(unit ? { unitId: unit.unitId, expectedFactor: unit.factor } : {}) }
-      }), requestKey: orderKey
+      }), requestKey: orderKey, ...(direct ? { directInvoice: { reference: invoiceReference.trim(),
+        paidAmount: paidCents / 100, paymentReference: paidCents > 0 ? paymentReference.trim() : '', confirmed: true as const } } : {})
     } })
   }
 
@@ -472,14 +497,16 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       const statuses = operation.kind === 'order' ? ['Draft', 'Approved', 'Closed'] : ['Draft', 'Posted']
       if (!result || !Number.isSafeInteger(result.id) || result.id <= 0 || !statuses.includes(result.status))
         throw new UncertainWriteError('Purchase confirmation could not be verified. Retry the original request.')
+      if (operation.kind === 'order' && operation.request.directInvoice && result.status !== 'Closed')
+        throw new UncertainWriteError('Direct purchase confirmation could not be verified. Reconcile the order before continuing.')
       savedId = result.id
       if (operation.kind === 'order') {
         const approve = operation.approveNow && roleCode === 'Owner'
         if (approve && result.status === 'Draft') await post(basePath + '/' + savedId + '/approve', {})
-        setNotice(approve
+        setNotice(operation.request.directInvoice ? 'Purchase invoice, stock and supplier account posted.' : approve
           ? 'Purchase order saved and approved. Stock changes only when goods are received.'
           : roleCode === 'Manager' ? 'Purchase order submitted for Owner approval.' : 'Purchase order saved as Draft.')
-        if (approve) setApprovalsOnly(false)
+        if (approve || operation.request.directInvoice) setApprovalsOnly(false)
       } else {
         if (!operation.draftOnly && result.status === 'Draft')
           await post(basePath + '/' + operation.orderId + '/receivings/' + savedId + '/post', {})
@@ -704,18 +731,42 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
               sum + Number(line.quantity || 0) * Number(line.unitCost || 0), 0))}</strong>
           </p>}
         </div>
+        {roleCode === 'Owner' && <div className="mb-3">
+          <label className="d-flex gap-2 align-items-center">
+            <input type="checkbox" checked={directPurchase} disabled={busy} onChange={event => {
+              setDirectPurchase(event.target.checked); setPurchaseConfirmed(false)
+            }} /> Goods and invoice received — post direct purchase
+          </label>
+          {directPurchase && <div className="mt-2">
+            <label className="form-label" htmlFor="direct-invoice-reference">Supplier invoice number</label>
+            <input id="direct-invoice-reference" className="form-control mb-2" maxLength={120} disabled={busy}
+              value={invoiceReference} onChange={event => { setInvoiceReference(event.target.value); setPurchaseConfirmed(false) }} />
+            <label className="form-label" htmlFor="direct-paid">Amount already paid ({currencyCode})</label>
+            <input id="direct-paid" className="form-control mb-2" type="number" min="0" step="0.01" disabled={busy}
+              value={paidAmount} onChange={event => { setPaidAmount(event.target.value); setPurchaseConfirmed(false) }} />
+            {paidCents > 0 && <>
+              <label className="form-label" htmlFor="direct-payment-reference">Actual payment reference</label>
+              <input id="direct-payment-reference" className="form-control mb-2" maxLength={120} disabled={busy}
+                value={paymentReference} onChange={event => { setPaymentReference(event.target.value); setPurchaseConfirmed(false) }} />
+            </>}
+            {Number.isFinite(purchaseTotalCents) && Number.isFinite(paidCents) && paidCents <= purchaseTotalCents &&
+              <p>Supplier outstanding: {money((purchaseTotalCents - paidCents) / 100)}</p>}
+            <label className="d-flex gap-2 small"><input type="checkbox" checked={purchaseConfirmed} disabled={busy}
+              onChange={event => setPurchaseConfirmed(event.target.checked)} /> Goods received and actual invoice/payment verified. No cash drawer or bank transfer will occur.</label>
+          </div>}
+        </div>}
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={busy || resolving || addingSupplier}
             onClick={() => { resetOrderDraft(); setCreating(false) }}>Cancel</button>
           <button type="submit" className="btn btn-primary"
-            disabled={busy || resolving || addingSupplier || supplierFormOpen || !supplierId || !validOrderLines}>
-            {busy ? 'Saving…' : roleCode === 'Owner' ? 'Save Purchase' : 'Submit for Approval'}
+            disabled={busy || resolving || addingSupplier || supplierFormOpen || !supplierId || !validOrderLines || (directPurchase && !validDirect)}>
+            {busy ? 'Saving…' : roleCode === 'Owner' ? directPurchase ? 'Save Purchase & Update Stock' : 'Save Purchase' : 'Submit for Approval'}
           </button>
           {roleCode === 'Owner' && <button type="submit" data-action="draft"
             className="btn btn-outline-secondary" disabled={busy || resolving || addingSupplier || supplierFormOpen || !supplierId || !validOrderLines}>
             Save Draft
           </button>}
-          {roleCode === 'Owner' && <small className="purchase-action-hint">Save Purchase approves the order. Stock changes only when you receive goods.</small>}
+          {roleCode === 'Owner' && <small className="purchase-action-hint">{directPurchase ? 'Posts the received goods, supplier invoice and any confirmed external payment together.' : 'Save Purchase approves the order. Stock changes only when you receive goods.'}</small>}
         </div>
         {lookup === 'supplier' && <LookupDialog title="Search suppliers" searchId="purchase-supplier-search"
           search={supplierSearch} placeholder="Supplier name, phone or email" columns={['Supplier', 'Phone']}

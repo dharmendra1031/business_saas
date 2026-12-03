@@ -59,7 +59,7 @@ public static class RetailPurchaseEndpoints
         });
 
         group.MapPost("", async (long businessId, CreateOrder request,
-            ClaimsPrincipal user, AppDbContext db) =>
+            ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config) =>
         {
             var denied = await RetailStockEndpoints.CheckLocation(db, user,
                 businessId, request.LocationId, true);
@@ -80,6 +80,23 @@ public static class RetailPurchaseEndpoints
             if (requestKey.Length is < 12 or > 80)
                 return Results.BadRequest(new { message = "Request key must be 12–80 characters." });
 
+            var direct = request.DirectInvoice;
+            var invoiceReference = direct?.Reference?.Trim().ToUpperInvariant() ?? "";
+            var paymentReference = direct?.PaymentReference?.Trim().ToUpperInvariant() ?? "";
+            var total = request.Lines.Sum(x => StockPosting.RoundValue(x.Quantity * x.UnitCost));
+            if (direct is not null)
+            {
+                denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true,
+                    locationId: request.LocationId, ownerOnly: true);
+                if (denied is not null) return denied;
+                if (!direct.Confirmed || invoiceReference.Length is < 1 or > 120 ||
+                    total is <= 0 or > 999999999999.99m ||
+                    direct.PaidAmount < 0 || direct.PaidAmount > total ||
+                    decimal.Round(direct.PaidAmount, 2) != direct.PaidAmount ||
+                    (direct.PaidAmount > 0 ? paymentReference.Length is < 1 or > 120 : paymentReference.Length != 0))
+                    return Results.BadRequest(new { message = "Verify invoice reference, total and any already settled payment." });
+            }
+
             var userId = UserId(user);
             var previous = await db.RetailPurchaseOrders.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.BusinessId == businessId &&
@@ -87,18 +104,26 @@ public static class RetailPurchaseEndpoints
             if (previous is not null)
                 return previous.LocationId == request.LocationId &&
                     previous.SupplierId == request.SupplierId &&
-                    await SameOrderLines(db, previous.Id, request.Lines)
+                    await SameOrderLines(db, previous.Id, request.Lines) &&
+                    await SameDirectPurchase(db, previous, direct, invoiceReference, paymentReference, total)
                     ? Results.Ok(new { previous.Id, previous.Status })
                     : Results.Conflict(new { message = "Request key is already used for a different purchase order." });
 
-            if (!await db.RetailSuppliers.AsNoTracking().AnyAsync(x =>
-                x.Id == request.SupplierId && x.BusinessId == businessId && x.IsActive))
-                return Results.NotFound();
+            if (direct is not null && !RetailModule.ReleaseEnabled(environment, config))
+                return Results.Conflict(new { message = "Supplier financial posting is not released." });
 
             await using var transaction = await db.Database.BeginTransactionAsync(
-                db.Database.IsSqlServer() ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable);
+                db.Database.IsSqlServer() && direct is null ? IsolationLevel.RepeatableRead : IsolationLevel.Serializable);
             try
             {
+                if (!await db.RetailSuppliers.AsNoTracking().AnyAsync(x =>
+                    x.Id == request.SupplierId && x.BusinessId == businessId && x.IsActive))
+                    return Results.NotFound();
+                if (direct is not null && await db.RetailSupplierDocuments.AnyAsync(x =>
+                    x.BusinessId == businessId && x.SupplierId == request.SupplierId &&
+                    ((x.Kind == "Invoice" && x.Reference == invoiceReference) ||
+                     (direct.PaidAmount > 0 && x.Kind == "Payment" && x.Reference == paymentReference))))
+                    return Results.Conflict(new { message = "Supplier invoice or payment reference already recorded." });
                 var ids = request.Lines.Select(x => x.ProductId).ToArray();
                 var products = await db.RetailProducts.AsNoTracking()
                     .Where(x => x.BusinessId == businessId && x.IsActive && ids.Contains(x.Id))
@@ -160,6 +185,38 @@ public static class RetailPurchaseEndpoints
                 foreach (var line in orderLines) line.PurchaseOrderId = order.Id;
                 db.RetailPurchaseOrderLines.AddRange(orderLines);
                 await db.SaveChangesAsync();
+                if (direct is not null)
+                {
+                    var now = DateTime.UtcNow;
+                    order.Status = "Closed";
+                    order.ApprovedByUserId = userId;
+                    order.ApprovedAtUtc = now;
+                    var receipt = new RetailReceiving { BusinessId = businessId, PurchaseOrderId = order.Id,
+                        CreatedByUserId = userId, PostedByUserId = userId, Status = "Posted",
+                        PostedAtUtc = now, CreationKey = DirectReceiptKey(order.Id) };
+                    db.RetailReceivings.Add(receipt);
+                    await db.SaveChangesAsync();
+                    var receiptLines = orderLines.ToDictionary(x => x.Id, x => new RetailReceivingLine {
+                        ReceivingId = receipt.Id, PurchaseOrderLineId = x.Id, Quantity = x.OrderedQuantity });
+                    db.RetailReceivingLines.AddRange(receiptLines.Values);
+                    await db.SaveChangesAsync();
+                    foreach (var line in orderLines.OrderBy(x => x.ProductId))
+                        if (await StockPosting.ApplyAsync(db, businessId, order.LocationId, line.ProductId,
+                            line.OrderedQuantity * (line.ConversionFactor ?? 1m), "Receiving",
+                            receiptLines[line.Id].Id, userId, incomingValue: StockPosting.RoundValue(line.OrderedQuantity * line.UnitCost)) is null)
+                            return Results.Conflict(new { message = "Stock conflict. Purchase was not posted." });
+                    var currency = await db.Businesses.Where(x => x.Id == businessId).Select(x => x.CurrencyCode).SingleAsync();
+                    db.RetailSupplierDocuments.Add(new RetailSupplierDocument {
+                        BusinessId = businessId, SupplierId = order.SupplierId, ReceivingId = receipt.Id,
+                        ActorUserId = userId, Kind = "Invoice", CurrencyCode = currency, Amount = total,
+                        Reference = invoiceReference, RequestKey = DirectReceiptKey(order.Id) + ":invoice" });
+                    if (direct.PaidAmount > 0)
+                        db.RetailSupplierDocuments.Add(new RetailSupplierDocument {
+                            BusinessId = businessId, SupplierId = order.SupplierId, ReceivingId = receipt.Id,
+                            ActorUserId = userId, Kind = "Payment", CurrencyCode = currency, Amount = direct.PaidAmount,
+                            Reference = paymentReference, RequestKey = DirectReceiptKey(order.Id) + ":payment" });
+                    await db.SaveChangesAsync();
+                }
                 await transaction.CommitAsync();
                 return Results.Created($"/api/businesses/{businessId}/purchase-orders/{order.Id}",
                     new { order.Id, order.Status });
@@ -173,7 +230,8 @@ public static class RetailPurchaseEndpoints
                         x.CreatedByUserId == userId && x.CreationKey == requestKey);
                 if (existing is not null && existing.LocationId == request.LocationId &&
                     existing.SupplierId == request.SupplierId &&
-                    await SameOrderLines(db, existing.Id, request.Lines))
+                    await SameOrderLines(db, existing.Id, request.Lines) &&
+                    await SameDirectPurchase(db, existing, direct, invoiceReference, paymentReference, total))
                     return Results.Ok(new { existing.Id, existing.Status });
 
                 return Results.Conflict(new { message = "Purchase order already exists or the request changed." });
@@ -450,6 +508,26 @@ public static class RetailPurchaseEndpoints
         });
     }
 
+    private static string DirectReceiptKey(long orderId) => $"direct-purchase:{orderId}";
+
+    private static async Task<bool> SameDirectPurchase(AppDbContext db, RetailPurchaseOrder order,
+        DirectPurchaseInvoice? direct, string invoiceReference, string paymentReference, decimal total)
+    {
+        var key = DirectReceiptKey(order.Id);
+        var receipt = await db.RetailReceivings.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.BusinessId == order.BusinessId && x.PurchaseOrderId == order.Id && x.CreationKey == key);
+        if (direct is null) return receipt is null;
+        if (receipt is null || receipt.Status != "Posted" || order.Status != "Closed") return false;
+        var docs = await db.RetailSupplierDocuments.AsNoTracking().Where(x =>
+            x.BusinessId == order.BusinessId && x.SupplierId == order.SupplierId && x.ReceivingId == receipt.Id &&
+            (x.RequestKey == key + ":invoice" || x.RequestKey == key + ":payment")).ToListAsync();
+        return docs.Any(x => x.Kind == "Invoice" && x.RequestKey == key + ":invoice" &&
+            x.Reference == invoiceReference && x.Amount == total) &&
+            (direct.PaidAmount == 0 ? !docs.Any(x => x.RequestKey == key + ":payment") :
+            docs.Any(x => x.Kind == "Payment" && x.RequestKey == key + ":payment" &&
+                x.Reference == paymentReference && x.Amount == direct.PaidAmount));
+    }
+
     private static async Task<bool> SameOrderLines(AppDbContext db, long orderId, List<OrderLine> lines)
     {
         // A posted order prevents its product's base unit from changing.
@@ -500,7 +578,9 @@ public static class RetailPurchaseEndpoints
 
     private sealed record OrderLine(long ProductId, decimal Quantity, decimal UnitCost,
         long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null);
-    private sealed record CreateOrder(long LocationId, long SupplierId, List<OrderLine>? Lines, string? RequestKey);
+    private sealed record DirectPurchaseInvoice(string? Reference, decimal PaidAmount, string? PaymentReference, bool Confirmed);
+    private sealed record CreateOrder(long LocationId, long SupplierId, List<OrderLine>? Lines, string? RequestKey,
+        DirectPurchaseInvoice? DirectInvoice = null);
     private sealed record ReceivingLine(long PurchaseOrderLineId, decimal Quantity);
     private sealed record CreateReceiving(List<ReceivingLine>? Lines, string? RequestKey);
 }
