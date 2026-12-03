@@ -803,7 +803,11 @@ try {
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
     assert.equal(await t.page.getByRole('button', { name: 'Save Draft', exact: true }).count(), 1,
       'Owner can still save unfinished purchase orders as Draft')
-    if (converted) await t.page.getByText('25 KG stock', { exact: true }).waitFor()
+    if (converted) {
+      await t.page.getByText('25 KG stock', { exact: true }).waitFor()
+      await t.page.getByText('Rate / BOX', { exact: true }).waitFor()
+      await t.page.getByText('Approx. 3.20 INR / KG', { exact: true }).waitFor()
+    }
     await t.page.getByRole('button', { name: 'Save Purchase' }).click()
     await t.page.getByRole('heading', { name: 'Purchase order #71' }).waitFor()
     assert.equal(await t.page.getByRole('heading', { name: 'Purchase order list' }).count(), 0)

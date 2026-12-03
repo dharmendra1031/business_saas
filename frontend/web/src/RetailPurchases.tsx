@@ -634,8 +634,13 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
               <thead><tr><th>Item code</th><th>Item name</th><th>Unit</th><th>Qty</th>
                 <th>Rate ({currencyCode})</th><th className="text-end">Amount</th><th></th></tr></thead>
               <tbody>{lines.map(line => {
+                const purchaseUnit = selectedUnit(line)
+                const rateUnit = purchaseUnit?.unitCode ?? line.unitCode ?? 'base unit'
                 const convertedQuantity = line.selectedUnitId === 0 ? null :
-                  baseQuantity(Number(line.quantity), selectedUnit(line)?.factor ?? 1)
+                  baseQuantity(Number(line.quantity), purchaseUnit?.factor ?? 1)
+                const enteredRate = Number(line.unitCost)
+                const baseRate = purchaseUnit && purchaseUnit.factor > 0 && line.unitCost.trim() !== '' && Number.isFinite(enteredRate) && enteredRate >= 0
+                  ? enteredRate / purchaseUnit.factor : null
                 return <tr key={line.productId}>
                 <td>{line.sku}</td><td>{line.name}</td>
                 <td>{line.alternateUnits.length > 0 ? <select className="form-select form-select-sm mt-1"
@@ -656,10 +661,14 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                       ? 'Enter an exact base stock quantity.'
                       : `${convertedQuantity} ${line.unitCode} stock`}
                   </small>}</td>
-                <td><input type="number" className="form-control" aria-label={`${line.name} unit cost`}
+                <td><small className="d-block text-nowrap">Rate / {rateUnit}</small>
+                  <input type="number" className="form-control" aria-label={`${line.name} unit cost`}
                   min="0" max="99999999.99" step="0.01" required disabled={busy} value={line.unitCost}
                   onChange={event => setLines(values => values.map(x =>
-                    x.productId === line.productId ? { ...x, unitCost: event.target.value } : x))}/></td>
+                    x.productId === line.productId ? { ...x, unitCost: event.target.value } : x))}/>
+                  {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
+                    Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
+                  </small>}</td>
                 <td className="text-end text-nowrap">{line.unitCost.trim() === '' ? '—' : money(Number(line.quantity || 0) * Number(line.unitCost))}</td>
                 <td><button className="btn btn-sm btn-outline-secondary" type="button" disabled={busy}
                   onClick={() => setLines(values => values.filter(x =>
