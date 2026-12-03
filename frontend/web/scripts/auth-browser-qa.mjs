@@ -131,6 +131,8 @@ async function scenario(name, {
       return response(route, 200, multiple ? [first, { ...first, id: 2, name: 'Second Retail' }] : [first])
     }
     if (/^\/businesses\/\d+\/dashboard$/.test(path)) return response(route, 200, dashboard(role, hasProducts, pendingApprovals, Number(path.split('/')[2]), locationCount, cashSalesFixture, stockAlertsFixture, ownerPos))
+    if (/^\/businesses\/\d+\/purchase-price-history$/.test(path))
+      return response(route, 200, { products: [], items: [], hasMore: false })
     if (/^\/businesses\/\d+\/purchase-orders$/.test(path) && route.request().method() === 'GET')
       return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
     if (/^\/businesses\/\d+\/suppliers$/.test(path) && route.request().method() === 'GET')
@@ -874,6 +876,19 @@ try {
     const t = await scenario('direct-mixed-purchase-recovery', {
       role: 'Owner', hasProducts: true, productsFixture: true
     })
+    let historyReads = 0
+    await t.page.route('**/api/businesses/1/purchase-price-history?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      assert.equal(params.get('productIds'), '11')
+      assert.equal(params.get('supplierId'), '21')
+      assert.equal(params.get('locationId'), '1')
+      historyReads++
+      const items = [{ productId: 11, supplierId: 21, supplierName: 'Wholesaler',
+        postedAtUtc: '2026-11-25T02:00:00Z', quantity: 2, unitCost: 37.5, factor: 12.5, unitCode: 'BOX', amount: 75, baseRate: 3 }]
+      if (params.get('compare') === 'true') items.push({ productId: 11, supplierId: 22, supplierName: 'Other supplier',
+        postedAtUtc: '2026-11-24T02:00:00Z', quantity: 10, unitCost: 2.8, factor: 1, unitCode: 'KG', amount: 28, baseRate: 2.8 })
+      return response(route, 200, { products: [{ id: 11, stock: 25, salePrice: 5 }], items, hasMore: false })
+    })
     await t.page.route('**/api/businesses/1/products?*', route =>
       response(route, 200, { items: [{ id: 11, name: 'Blue Shirt', sku: 'BLUE-11',
         unitCode: 'KG', isActive: true, conversions: [{ unitId: 32, unitCode: 'BOX', factor: 12.5, isActive: true }] }],
@@ -961,6 +976,14 @@ try {
     await t.page.locator('#purchase-qty-11').fill('2')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).nth(1).fill('3')
     await t.page.getByText(/Total:.*46[.]00/).waitFor()
+    await t.page.getByText(/Last purchase:.*37[.]50.*BOX/).waitFor()
+    await t.page.getByText(/Rate difference:.*2[.]50/).waitFor()
+    const beforeCompare = historyReads
+    await t.page.getByRole('button', { name: 'Compare supplier rates' }).first().click()
+    const comparisonRow = t.page.getByRole('row').filter({ hasText: 'Other supplier' })
+    await comparisonRow.getByText(/35[.]00.*BOX/).waitFor()
+    assert.equal(historyReads, beforeCompare + 1)
+    await t.page.getByRole('button', { name: 'Close comparison' }).click()
     await t.page.getByLabel('Goods and invoice received — post direct purchase').check()
     await t.page.locator('#direct-invoice-reference').fill('DIRECT-001')
     await t.page.locator('#direct-paid').fill('10')

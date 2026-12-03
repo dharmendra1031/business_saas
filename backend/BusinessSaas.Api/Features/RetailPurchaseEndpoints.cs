@@ -17,6 +17,8 @@ public static class RetailPurchaseEndpoints
         var group = app.MapGroup("/api/businesses/{businessId:long}/purchase-orders")
             .RequireAuthorization();
 
+        app.MapGet("/api/businesses/{businessId:long}/purchase-price-history", ReadPriceHistory)
+            .RequireAuthorization();
         group.MapGet("/{orderId:long}/receivings/{receivingId:long}/supplier-account", RetailSupplierAccounts.ReadReceiving);
         group.MapPost("/{orderId:long}/receivings/{receivingId:long}/supplier-account", RetailSupplierAccounts.Post);
         group.MapGet("/{orderId:long}/receivings/{receivingId:long}/returns", RetailPurchaseReturns.Read);
@@ -596,6 +598,60 @@ public static class RetailPurchaseEndpoints
             }
 
         });
+    }
+
+    private static async Task<IResult> ReadPriceHistory(long businessId, long locationId, long supplierId,
+        string? productIds, bool? compare, int? page, ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+    {
+        var denied = await RetailStockEndpoints.CheckLocation(db, user, businessId, locationId, false, ct);
+        if (denied is not null) return denied;
+        if (productIds is null || productIds.Length > 1100 || supplierId <= 0 ||
+            page is < 1 or > 100000) return Results.BadRequest();
+        var ids = new HashSet<long>();
+        foreach (var value in productIds.Split(','))
+            if (!long.TryParse(value, out var id) || id <= 0 || !ids.Add(id) || ids.Count > 50)
+                return Results.BadRequest();
+        if (compare == true && ids.Count != 1) return Results.BadRequest();
+        if (!await db.RetailSuppliers.AsNoTracking().AnyAsync(x => x.BusinessId == businessId && x.Id == supplierId, ct))
+            return Results.NotFound();
+
+        var products = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId && ids.Contains(x.Id))
+            .Select(x => new { x.Id, x.SalePrice, Stock = db.RetailStockBalances.Where(b =>
+                b.BusinessId == businessId && b.LocationId == locationId && b.ProductId == x.Id)
+                .Select(b => (decimal?)b.Quantity).FirstOrDefault() ?? 0m }).ToListAsync(ct);
+        if (products.Count != ids.Count) return Results.NotFound();
+
+        // History is restricted to the selected accessible location; drafts and unposted receipts never qualify.
+        var history = from l in db.RetailReceivingLines.AsNoTracking()
+                      join r in db.RetailReceivings.AsNoTracking() on l.ReceivingId equals r.Id
+                      join o in db.RetailPurchaseOrders.AsNoTracking() on r.PurchaseOrderId equals o.Id
+                      join ordered in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals ordered.Id
+                      join supplier in db.RetailSuppliers.AsNoTracking() on o.SupplierId equals supplier.Id
+                      join product in db.RetailProducts.AsNoTracking() on ordered.ProductId equals product.Id
+                      join unit in db.RetailUnits.AsNoTracking() on product.UnitId equals unit.Id
+                      where r.BusinessId == businessId && r.Status == "Posted" && r.PostedAtUtc != null &&
+                            o.BusinessId == businessId && o.LocationId == locationId &&
+                            ordered.PurchaseOrderId == o.Id && ids.Contains(ordered.ProductId) &&
+                            product.BusinessId == businessId && unit.BusinessId == businessId &&
+                            supplier.BusinessId == businessId && (compare == true || o.SupplierId == supplierId)
+                      select new { l.Id, ordered.ProductId, o.SupplierId, SupplierName = supplier.Name,
+                          r.PostedAtUtc, l.Quantity, ordered.UnitCost,
+                          Factor = ordered.ConversionFactor ?? 1m, UnitCode = ordered.SelectedUnitCode ?? unit.Code };
+        // One latest posted line per product and supplier, with a stable tie break for mixed-unit receipts.
+        var latest = history.Where(x => !history.Any(y => y.ProductId == x.ProductId &&
+            y.SupplierId == x.SupplierId && (y.PostedAtUtc > x.PostedAtUtc ||
+            y.PostedAtUtc == x.PostedAtUtc && y.Id > x.Id)));
+        var rows = await latest.OrderByDescending(x => x.PostedAtUtc).ThenByDescending(x => x.Id)
+            .Skip(compare == true ? ((page ?? 1) - 1) * 20 : 0)
+            .Take(compare == true ? 21 : 50).ToListAsync(ct);
+        var rowIds = rows.Select(x => x.Id).ToArray();
+        var values = await db.RetailStockMovements.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.SourceType == "Receiving" && rowIds.Contains(x.SourceId))
+            .ToDictionaryAsync(x => x.SourceId, x => x.MovementValue, ct);
+        return Results.Ok(new { products, items = rows.Take(compare == true ? 20 : 50).Select(x => new {
+            x.ProductId, x.SupplierId, x.SupplierName, x.PostedAtUtc, x.Quantity, x.UnitCost, x.Factor, x.UnitCode,
+            amount = values.GetValueOrDefault(x.Id) ?? StockPosting.RoundValue(x.Quantity * x.UnitCost), baseRate = x.UnitCost / x.Factor
+        }), hasMore = compare == true && rows.Count > 20 });
     }
 
     private static string DirectReceiptKey(long orderId) => $"direct-purchase:{orderId}";

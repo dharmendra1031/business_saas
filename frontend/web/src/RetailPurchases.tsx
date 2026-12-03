@@ -79,6 +79,15 @@ interface OrderDetail {
   receivings: Receipt[]
 }
 
+interface PriceHistoryRow {
+  productId: number; supplierId: number; supplierName: string; postedAtUtc: string
+  quantity: number; unitCost: number; factor: number; unitCode: string; amount: number; baseRate: number
+}
+interface PriceHistory {
+  products: { id: number; stock: number; salePrice: number }[]
+  items: PriceHistoryRow[]; hasMore: boolean
+}
+
 interface NewLine {
   productId: number
   name: string
@@ -219,6 +228,44 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
   const [returnReceiptId, setReturnReceiptId] = useState<number | null>(null)
   const [accountReceiptId, setAccountReceiptId] = useState<number | null>(null)
   const basePath = `/businesses/${businessId}/purchase-orders`
+  const historyPath = `/businesses/${businessId}/purchase-price-history`
+  const historyIds = [...new Set(lines.map(x => x.productId))].sort((a, b) => a - b).join(',')
+  const historyContext = `${historyPath}:${locationId}:${supplierId}:${historyIds}`
+  const [history, setHistory] = useState<{ context: string; data: PriceHistory | null; failed: boolean } | null>(null)
+  const [comparison, setComparison] = useState<{ productId: number; unitId: number } | null>(null)
+  const [comparisonPage, setComparisonPage] = useState(1)
+  const [comparisonData, setComparisonData] = useState<{ context: string; data: PriceHistory | null; failed: boolean } | null>(null)
+  const comparisonContext = `${historyContext}:${comparison?.productId ?? 0}:${comparisonPage}`
+  const activeComparison = comparison && lines.find(x => x.productId === comparison.productId && x.selectedUnitId === comparison.unitId)
+  const shownHistory = history?.context === historyContext ? history : null
+  const shownComparison = comparisonData?.context === comparisonContext ? comparisonData : null
+  useEffect(() => {
+    if (!creating || !historyIds || !supplierId || !locationId) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      api<PriceHistory>(historyPath + '?' + new URLSearchParams({
+        locationId: String(locationId), supplierId: String(supplierId), productIds: historyIds
+      }), { signal: controller.signal }).then(data => {
+        if (!controller.signal.aborted) setHistory({ context: historyContext, data, failed: false })
+      }).catch(() => {
+        if (!controller.signal.aborted) setHistory({ context: historyContext, data: null, failed: true })
+      })
+    }, 150)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [creating, historyIds, supplierId, locationId, historyPath, historyContext])
+  useEffect(() => {
+    if (!creating || !comparison || !activeComparison || !supplierId || !locationId) return
+    const controller = new AbortController()
+    api<PriceHistory>(historyPath + '?' + new URLSearchParams({
+      locationId: String(locationId), supplierId: String(supplierId), productIds: String(comparison.productId),
+      compare: 'true', page: String(comparisonPage)
+    }), { signal: controller.signal }).then(data => {
+      if (!controller.signal.aborted) setComparisonData({ context: comparisonContext, data, failed: false })
+    }).catch(() => {
+      if (!controller.signal.aborted) setComparisonData({ context: comparisonContext, data: null, failed: true })
+    })
+    return () => controller.abort()
+  }, [creating, comparison?.productId, comparison?.unitId, !!activeComparison, supplierId, locationId, historyPath, comparisonPage, comparisonContext])
   const recoveryKey = 'purchase-write:' + userId + ':' + basePath
   const [recovery] = useState(() => readPendingPurchase(recoveryKey))
   const [pendingWrite, setPendingWrite] = useState<PendingPurchase | null>(recovery.operation)
@@ -369,7 +416,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     closeSupplierForm()
     setProductSearch('')
     setProducts([])
-    setLines([])
+    setLines([]); setComparison(null); setHistory(null); setComparisonData(null)
   }
 
   function addLine(product: Product) {
@@ -704,8 +751,17 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 const enteredRate = Number(line.unitCost)
                 const baseRate = purchaseUnit && purchaseUnit.factor > 0 && line.unitCost.trim() !== '' && Number.isFinite(enteredRate) && enteredRate >= 0
                   ? enteredRate / purchaseUnit.factor : null
+                const previous = shownHistory?.data?.items.find(x => x.productId === line.productId)
+                const productInfo = shownHistory?.data?.products.find(x => x.id === line.productId)
+                const lastRate = previous ? previous.baseRate * (purchaseUnit?.factor ?? 1) : null
+                const difference = lastRate !== null && line.unitCost.trim() !== '' && Number.isFinite(enteredRate)
+                  ? enteredRate - lastRate : null
                 return <tr key={`${line.productId}:${line.selectedUnitId}`}>
-                <td>{line.sku}</td><td>{line.name}</td>
+                <td>{line.sku}</td><td>{line.name}
+                  {productInfo && <small className="d-block text-secondary">Stock: {productInfo.stock} {line.unitCode} · Selling: {productInfo.salePrice > 0 ? money(productInfo.salePrice) + ' / ' + (line.unitCode ?? 'base unit') : 'Not set'}</small>}
+                  {supplierId > 0 && <button type="button" className="btn btn-link btn-sm p-0 text-start"
+                    onClick={() => { setComparison({ productId: line.productId, unitId: line.selectedUnitId }); setComparisonPage(1) }}>Compare supplier rates</button>}
+                </td>
                 <td>{line.alternateUnits.length > 0 ? <select className="form-select form-select-sm mt-1"
                     aria-label={`Purchase unit for ${line.name}`} value={line.selectedUnitId} disabled={busy}
                     onChange={event => {
@@ -733,6 +789,12 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   min="0" max="99999999.99" step="0.01" required disabled={busy} value={line.unitCost}
                   onChange={event => setLines(values => values.map(x =>
                     x.productId === line.productId && x.selectedUnitId === line.selectedUnitId ? { ...x, unitCost: event.target.value } : x))}/>
+                  {supplierId > 0 && <small className="d-block mt-1 text-secondary">
+                    {lastRate !== null ? <>Last purchase: {money(lastRate)} / {rateUnit} · {previous!.postedAtUtc.slice(0, 10)}
+                      <span className="d-block">{previous!.quantity} {previous!.unitCode} · {money(previous!.amount)}</span>
+                      {difference !== null && <span className="d-block">Rate difference: {difference > 0 ? '+' : ''}{money(difference)}{lastRate > 0 ? ' (' + (difference / lastRate * 100).toFixed(2) + '%)' : ''}</span>}
+                    </> : shownHistory?.failed ? 'Purchase history unavailable' : shownHistory?.data ? 'No previous posted purchase from selected supplier' : 'Loading purchase history…'}
+                  </small>}
                   {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
                     Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
                   </small>}</td>
@@ -770,6 +832,29 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
             <strong>Total: {Number.isFinite(purchaseTotalCents) ? money(purchaseTotalCents / 100) : '—'}</strong>
           </p>}
         </div>
+        {activeComparison && <div className="border rounded p-2 mb-3">
+          <div className="d-flex justify-content-between align-items-center">
+            <strong>Supplier price history — {activeComparison.name}</strong>
+            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setComparison(null)}>Close comparison</button>
+          </div>
+          <p className="small">Latest posted purchase per supplier at this location. Historical rates are not current quotations.</p>
+          {shownComparison?.failed ? <p role="status">Supplier price history unavailable. Close and reopen to retry.</p> : !shownComparison?.data ? <p role="status">Loading supplier rates…</p> : <>
+            <div className="table-responsive"><table className="table table-sm">
+              <thead><tr><th>Supplier / Date</th><th>Original purchase</th><th>Base rate</th><th>Selected unit rate</th></tr></thead>
+              <tbody>{shownComparison.data.items.map(row => <tr key={row.supplierId}>
+                <td>{row.supplierName}{row.supplierId === supplierId ? ' (selected)' : ''}<small className="d-block">{row.postedAtUtc.slice(0, 10)}</small></td>
+                <td>{row.quantity} {row.unitCode} × {money(row.unitCost)}<small className="d-block">{money(row.amount)}</small></td>
+                <td>{new Intl.NumberFormat('en-IN', { maximumFractionDigits: 6 }).format(row.baseRate)} {currencyCode} / {activeComparison.unitCode}</td>
+                <td>{money(row.baseRate * (selectedUnit(activeComparison)?.factor ?? 1))} / {selectedUnit(activeComparison)?.unitCode ?? activeComparison.unitCode}</td>
+              </tr>)}</tbody>
+            </table></div>
+            {!shownComparison.data.items.length && <p>No posted purchase history at this location.</p>}
+            <div className="d-flex gap-2">
+              <button type="button" className="btn btn-sm btn-outline-secondary" disabled={comparisonPage === 1} onClick={() => setComparisonPage(p => p - 1)}>Previous suppliers</button>
+              <button type="button" className="btn btn-sm btn-outline-secondary" disabled={!shownComparison.data.hasMore} onClick={() => setComparisonPage(p => p + 1)}>Next suppliers</button>
+            </div>
+          </>}
+        </div>}
         {roleCode === 'Owner' && <div className="mb-3">
           <label className="d-flex gap-2 align-items-center">
             <input type="checkbox" checked={directPurchase} disabled={busy} onChange={event => {

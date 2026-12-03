@@ -872,6 +872,21 @@ public sealed class RetailPurchaseTests
         using var directBoxReturn = await Send(owner, directReturnPath, directReturnRequest);
         Assert.Equal(HttpStatusCode.OK, directBoxReturn.StatusCode);
         var directBoxReturnId = (await directBoxReturn.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var priceHistoryPath = $"/api/businesses/{businessId}/purchase-price-history?locationId={locationId}&supplierId={supplierId}&productIds={directProduct}";
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(priceHistoryPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(priceHistoryPath)).StatusCode);
+        var priceHistory = await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath);
+        var lastPrice = Assert.Single(priceHistory.GetProperty("items").EnumerateArray());
+        Assert.Equal(supplierId, lastPrice.GetProperty("supplierId").GetInt64());
+        Assert.Equal(2m, lastPrice.GetProperty("quantity").GetDecimal());
+        Assert.Equal(90m, lastPrice.GetProperty("baseRate").GetDecimal());
+        Assert.Equal(180m, lastPrice.GetProperty("amount").GetDecimal());
+        var priceHistoryProduct = Assert.Single(priceHistory.GetProperty("products").EnumerateArray());
+        Assert.Equal(2m, priceHistoryProduct.GetProperty("stock").GetDecimal());
+        Assert.Equal(160m, priceHistoryProduct.GetProperty("salePrice").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync(priceHistoryPath)).StatusCode);
+        var priceComparison = await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath + "&compare=true");
+        Assert.Single(priceComparison.GetProperty("items").EnumerateArray());
         Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReturnPath, directReturnRequest)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, directReturnPath, directReturnRequest with {
             requestKey = "direct-box-return-excess-001", expectedReturned = 1m
@@ -898,6 +913,28 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReceiptPath + "/supplier-account", boxCreditRequest)).StatusCode);
         Assert.Equal(-120m, (await owner.GetFromJsonAsync<JsonElement>(directReceiptPath + "/supplier-account"))
             .GetProperty("outstanding").GetDecimal());
+
+        var comparisonSupplierId = await CreateId(owner, $"/api/businesses/{businessId}/suppliers",
+            new { name = "Comparison supplier", phone = "9999999987", email = "" });
+        // A later draft is not a purchase price and must never replace the posted history.
+        var comparisonOrder = new {
+            locationId, supplierId = comparisonSupplierId, requestKey = "comparison-posted-order-001",
+            lines = new[] { new { productId = directProduct, quantity = 1m, unitCost = 640m,
+                unitId = (long?)directBox, expectedFactor = (decimal?)8m } },
+            directInvoice = new { reference = "COMPARE-INV-001", paidAmount = 0m, paymentReference = "", confirmed = true }
+        };
+        await CreateId(owner, orders, comparisonOrder);
+        await CreateId(owner, orders, new {
+            locationId, supplierId = comparisonSupplierId, requestKey = "comparison-unposted-draft-001",
+            lines = new[] { new { productId = directProduct, quantity = 1m, unitCost = 1m } }
+        });
+        var allPriceRows = (await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath + "&compare=true"))
+            .GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, allPriceRows.Length);
+        var comparisonRow = allPriceRows.Single(x => x.GetProperty("supplierId").GetInt64() == comparisonSupplierId);
+        Assert.Equal(80m, comparisonRow.GetProperty("baseRate").GetDecimal());
+        Assert.Equal(640m, comparisonRow.GetProperty("amount").GetDecimal());
+        Assert.Equal(8m, comparisonRow.GetProperty("factor").GetDecimal());
 
         using (var scope = factory.Services.CreateScope())
         {
