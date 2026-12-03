@@ -628,6 +628,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         </div>
         <div className="mt-3">
           <h3>Order items</h3>
+          <p className="field-help">Quantity and rate use the selected purchase unit. If only one unit appears, configure alternate units in Product Master (for example, BOX or BAG).</p>
           <div className="table-responsive">
             <table className="table table-sm align-middle business-record-table purchase-entry-table">
               <thead><tr><th>Item code</th><th>Item name</th><th>Unit</th><th>Qty</th>

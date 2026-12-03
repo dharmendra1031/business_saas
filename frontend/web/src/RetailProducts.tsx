@@ -526,12 +526,13 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('categories')}>+ Add group</button>
           </div>
           <div>
-            <label className="form-label" htmlFor="product-unit">Stock unit *</label>
+            <label className="form-label" htmlFor="product-unit">Base stock unit *</label>
             <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
               options={[...options.units, ...(!unitSelected && form.unitId > 0
                 ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
               disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={id => changeForm('unitId', id)} />
             {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
+            <p className="field-help mb-0">Stock is counted in this unit. Choose KG for loose weight, LTR for loose liquids, or ITEM for individual packs.</p>
           </div>
           <div>
             <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
@@ -595,12 +596,12 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <label className="form-check-label" htmlFor="product-status">Active</label>
           </div>}
           <div className="form-wide">
-            <details open={form.conversions.length > 0 || undefined}>
-              <summary>Alternate units (optional)</summary>
-              <p className="field-help">Example: 1 box = 12 pieces. Leave price blank to use the calculated price.</p>
+            <section aria-label="Alternate units (optional)">
+              <strong>Purchase / selling units (optional)</strong>
+              <p className="field-help">Add a unit to purchase or sell in a different pack size. Example: 1 BOX = 12 ITEM or 1 BAG = 25 KG. Leave selling price blank to use the calculated price.</p>
               {form.conversions.length > 0 && <div className="table-responsive">
                 <table className="table table-sm align-middle">
-                  <thead><tr><th>Alternate unit</th><th>Quantity per pack</th><th>Selling price (optional)</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Alternate unit</th><th>Base units per selected unit</th><th>Selling price (optional)</th><th>Action</th></tr></thead>
                   <tbody>{form.conversions.map((line, index) => <tr key={index}>
                     <td><MasterLookup id={`product-conversion-unit-${index}`} title={`Alternate unit ${index + 1}`}
                       value={line.unitId} emptyLabel="Select unit"
@@ -628,7 +629,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
                 + Add alternate unit
               </button>
               {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
-            </details>
+            </section>
           </div>
         </fieldset>
         {needsReview && <p role="alert">Creation status is unknown. Close and search My Products before attempting to create this item again.</p>}

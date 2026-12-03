@@ -792,6 +792,7 @@ try {
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
     await t.page.locator('#purchase-item-search-option-11').click()
+    await t.page.getByText('Quantity and rate use the selected purchase unit.', { exact: false }).waitFor()
     if (converted) {
       await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('0.001')
@@ -3345,7 +3346,8 @@ try {
     await t.page.locator('#inline-master-name').fill('Raymond')
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-brand')?.getAttribute('data-selected-id') === '33')
-    await t.page.locator('details summary').filter({ hasText: 'Alternate units (optional)' }).click()
+    await t.page.getByRole('region', { name: 'Alternate units (optional)' }).waitFor({ state: 'visible' })
+    assert.equal(await t.page.getByRole('button', { name: '+ Add alternate unit' }).isVisible(), true)
     await t.page.getByRole('button', { name: '+ Add alternate unit' }).click()
     const alternateLayout = await productLayout()
     await t.page.locator('#product-conversion-unit-0').click()
