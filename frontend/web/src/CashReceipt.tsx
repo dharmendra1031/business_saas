@@ -426,8 +426,14 @@ interface ExchangeProduct {
   id: number; name: string; sku: string; unitCode: string | null; salePrice: number; available: number; inventoryMode?: InventoryMode
   conversions: { unitId: number; unitCode: string; factor: number; salePrice: number }[]
 }
+interface ExchangeAllocation {
+  creditAdjustment: number; appliedToReplacement: number; collectionAmount: number; refundAmount: number
+  minimumCashRefund: number; maximumCashRefund: number
+  canCollectCash: boolean; canCollectUpi: boolean; canSettle: boolean
+}
 interface ExchangeQuote {
   currencyCode: string; returnTotal: number; replacementTotal: number; difference: number
+  previewOnly?: boolean; grossDifference?: number; paymentAllocation?: ExchangeAllocation
   settlement: 'Collect' | 'Refund' | 'Even'; canPost: boolean
   pricingRevision?: number; discountAmount?: number; maximumDiscount?: number
 }
@@ -478,10 +484,10 @@ function readExchange(options: ReturnOptions): { pending: PendingExchange | null
   }
 }
 
-function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, onBlocked }: {
+function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, onBlocked, previewAllocation = false }: {
   receipt: Receipt; options: ReturnOptions; pending: PendingExchange | null
   onPending: (value: PendingExchange | null) => void
-  pos?: boolean; onBlocked?: (blocked: boolean) => void
+  pos?: boolean; onBlocked?: (blocked: boolean) => void; previewAllocation?: boolean
 }) {
   const { t } = useLocalization()
   const [returns, setReturns] = useState<Record<number, { quantity: string; condition: string }>>({})
@@ -563,7 +569,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
     }
   }
   async function record(saved: PendingExchange, checkOnly = false) {
-    if (lock.current) return
+    if (lock.current || previewAllocation) return
     lock.current = true; onBlocked?.(true); setBusy(true); setError('')
     const request = saved.request
     try {
@@ -610,7 +616,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
         onClick={() => void record(pending)}>Retry exchange recording</button>
     </div>
   </section>
-  const canRecord = quote?.canPost === true && options.canOperate && valid && confirmed && (!registerRequired || registerReady) &&
+  const canRecord = !previewAllocation && quote?.canPost === true && options.canOperate && valid && confirmed && (!registerRequired || registerReady) &&
     !busy && reason.trim().length >= 5 && Number.isFinite(quote.difference) &&
     Math.max(Math.abs(quote.difference), quote.returnTotal, quote.replacementTotal) <= Number.MAX_SAFE_INTEGER / 100
   function changeReturn(id: number, field: 'quantity' | 'condition', value: string) {
@@ -618,19 +624,38 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
     invalidate()
   }
   return <section className={pos ? 'pos-return-estimate' : 'border rounded p-2 mb-3'} aria-label="Exchange estimate">
-    <h3 className="h6">Exchange estimate</h3>
+    <h3 className="h6">{t('posExchange.title')}</h3>
     <p className="small">Calculation does not post a sale, refund or stock movement. Record only after confirming the actual settlement when posting is available.</p>
     <form onSubmit={async event => {
       event.preventDefault()
       if (!valid || lock.current) return
       lock.current = true; onBlocked?.(true); setBusy(true); invalidate()
       try {
-        setQuote(await post<ExchangeQuote>(options.path + '/exchange-estimate', exchangeItems()))
+        const result = await post<ExchangeQuote>(options.path + '/exchange-estimate', {
+          ...exchangeItems(), ...(previewAllocation ? { previewPaymentAllocation: true } : {})
+        })
+        if (previewAllocation) {
+          const allocation = result.paymentAllocation
+          if (!allocation || result.previewOnly !== true || result.canPost !== false ||
+            result.currencyCode !== receipt.currencyCode ||
+            ![result.returnTotal, result.replacementTotal, allocation.creditAdjustment,
+              allocation.appliedToReplacement, allocation.collectionAmount, allocation.refundAmount]
+              .every(value => Number.isSafeInteger(moneyCents(value)) && value >= 0) ||
+            moneyCents(result.returnTotal) !== moneyCents(allocation.creditAdjustment) +
+              moneyCents(allocation.appliedToReplacement) + moneyCents(allocation.refundAmount) ||
+            moneyCents(result.replacementTotal) !== moneyCents(allocation.appliedToReplacement) +
+              moneyCents(allocation.collectionAmount) ||
+            (allocation.collectionAmount > 0 && allocation.refundAmount > 0) ||
+            Math.abs(result.difference - (allocation.collectionAmount - allocation.refundAmount)) > 0.000001 ||
+            !Number.isFinite(result.difference))
+            throw new Error(t('posExchange.invalidQuote'))
+        }
+        setQuote(result)
       } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to calculate exchange.') }
       finally { lock.current = false; setBusy(false) }
     }}>
       <div className="table-responsive"><table className="table table-sm align-middle">
-        <thead><tr><th scope="col">Original item</th><th scope="col">Quantity to return</th><th scope="col">Condition</th></tr></thead>
+        <thead><tr><th scope="col">{t('posExchange.originalItem')}</th><th scope="col">{t('posExchange.returnQty')}</th><th scope="col">{t('posExchange.condition')}</th></tr></thead>
         <tbody>{receipt.lines.filter(line => (line.remainingQuantity ?? 0) > 0).map(line => <tr key={line.id}>
           <td>{line.productName}<small className="d-block">Remaining: {line.remainingQuantity} {line.unitCode}</small></td>
           <td><input className="form-control form-control-sm" type="number" min="0" max={line.remainingQuantity ?? 0}
@@ -639,11 +664,11 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
           <td>{line.inventoryMode === 'Untracked' ? <span className="small">{t('inventory.refundOnly')}</span> :
             <select className="form-select form-select-sm" aria-label={'Exchange condition for ' + line.productName}
             disabled={busy} value={returns[line.id]?.condition ?? ''} onChange={e => changeReturn(line.id, 'condition', e.target.value)}>
-            <option value="">Choose condition</option><option value="restock">Sellable</option><option value="no-stock">Damaged / not sellable</option>
+            <option value="">Choose condition</option><option value="restock">{t('posExchange.sellable')}</option><option value="no-stock">{t('posExchange.damaged')}</option>
           </select>}</td>
         </tr>)}</tbody>
       </table></div>
-      <h4 className="h6">Replacement items</h4>
+      <h4 className="h6">{t('posExchange.replacementItems')}</h4>
       {replacements.length > 0 && <div className="table-responsive"><table className="table table-sm align-middle">
         <thead><tr><th scope="col">Product</th><th scope="col">Unit</th><th scope="col">Qty</th><th scope="col">Rate</th><th scope="col">Action</th></tr></thead>
         <tbody>{replacements.map(line => <tr key={`${line.product.id}:${line.unitId}`}>
@@ -693,22 +718,34 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
       </div>
       {error && <p role="alert" className="text-danger mt-2">{error}</p>}
       {quote && <div role="status" className="mt-3">
-        <p className="mb-1">Return value: {quote.currencyCode} {quote.returnTotal.toFixed(2)}</p>
-        <p className="mb-1">Replacement value: {quote.currencyCode} {quote.replacementTotal.toFixed(2)}</p>
-        <strong>{quote.settlement === 'Even' ? 'No balance to settle' : (quote.settlement === 'Collect' ? 'Estimated collection: ' : 'Estimated refund: ') + quote.currencyCode + ' ' + Math.abs(quote.difference).toFixed(2)}</strong>
+        <p className="mb-1">{t('posReturn.returnValue')}: {money(quote.returnTotal)}</p>
+        <p className="mb-1">{t('posExchange.replacementValue')}: {money(quote.replacementTotal)}</p>
+        {previewAllocation && quote.paymentAllocation ? <>
+          <div className="pos-subtotal-row"><span>{t('posReturn.creditAdjustment')}</span><strong>{money(quote.paymentAllocation.creditAdjustment)}</strong></div>
+          <div className="pos-subtotal-row"><span>{t('posExchange.appliedValue')}</span><strong>{money(quote.paymentAllocation.appliedToReplacement)}</strong></div>
+          <div className="pos-total-row"><span>{quote.paymentAllocation.collectionAmount > 0
+            ? t('posExchange.collect') : quote.paymentAllocation.refundAmount > 0 ? t('posExchange.refund') : t('posExchange.even')}</span>
+            <strong>{money(Math.max(quote.paymentAllocation.collectionAmount, quote.paymentAllocation.refundAmount))}</strong></div>
+          {!quote.paymentAllocation.canSettle && <p className="text-danger mb-1">{t('posExchange.methodBlocked')}</p>}
+          {quote.paymentAllocation.collectionAmount > 0 && <p className="small mb-1">{t('posExchange.availableMethods')}: {
+            [quote.paymentAllocation.canCollectCash ? t('posExchange.cash') : '', quote.paymentAllocation.canCollectUpi ? 'UPI' : ''].filter(Boolean).join(' / ') || '—'}</p>}
+          {quote.paymentAllocation.refundAmount > 0 && quote.paymentAllocation.canSettle && <p className="small mb-1">
+            {t('posExchange.cashRange')}: {money(quote.paymentAllocation.minimumCashRefund)} – {money(quote.paymentAllocation.maximumCashRefund)}</p>}
+        </> : <strong>{quote.settlement === 'Even' ? t('posExchange.even') : (quote.settlement === 'Collect' ? t('posExchange.collect') : t('posExchange.refund')) + ': ' + money(Math.abs(quote.difference))}</strong>}
       </div>}
     </form>
-    {quote && !quote.canPost && <p className="small mt-2">Preview only. Exchange posting is not enabled.</p>}
-    {quote?.canPost && options.canOperate && <div className="border-top mt-3 pt-2">
+    {previewAllocation && <p className="small mt-2" role="note">{t('posExchange.previewOnly')}</p>}
+    {!previewAllocation && quote && !quote.canPost && <p className="small mt-2">{t('posExchange.disabled')}</p>}
+    {!previewAllocation && quote?.canPost && options.canOperate && <div className="border-top mt-3 pt-2">
       {registerPanel}
-      <label className="d-block mb-2">Exchange reason
+      <label className="d-block mb-2">{t('posExchange.reason')}
         <input className="form-control" maxLength={200} disabled={busy} value={reason}
           onChange={event => { setReason(event.target.value); setConfirmed(false) }} />
       </label>
       <label className="form-check mb-2"><input className="form-check-input" type="checkbox" checked={confirmed && (!registerRequired || registerReady)}
         disabled={busy || registerRequired && !registerReady} onChange={event => setConfirmed(event.target.checked)} />
-        {quote.difference > 0 ? 'I confirm the stated cash has been collected.' :
-          quote.difference < 0 ? 'I confirm the stated cash has been refunded.' : 'I confirm no cash was exchanged.'}
+        {quote.difference > 0 ? t('posExchange.confirmCollect') :
+          quote.difference < 0 ? t('posExchange.confirmRefund') : t('posExchange.confirmEven')}
       </label>
       <button type="button" className="btn btn-primary" disabled={!canRecord} onClick={() => {
         if (!canRecord || !quote) return
@@ -717,7 +754,7 @@ function ExchangeEstimate({ receipt, options, pending, onPending, pos = false, o
             pricingRevision: quote.pricingRevision, expectedSettlement: quote.difference, settlementConfirmed: true } })
       }}>{pos ? t('posExchange.record') : 'Record exchange'}</button>
     </div>}
-    {lookup && <LookupDialog title="Replacement products" searchId="exchange-product-search" search={search}
+    {lookup && <LookupDialog title={t('posExchange.productLookup')} searchId="exchange-product-search" search={search}
       placeholder="Search product, SKU or barcode" columns={['SKU', 'Product', 'Available stock', 'Rate']}
       rows={products.map(product => ({ id: product.id, cells: [product.sku, product.name, product.inventoryMode === 'Untracked' ? t('inventory.withoutStock') : String(product.available), money(product.salePrice)],
         disabled: replacements.some(line => line.product.id === product.id && line.unitId === 0) }))}
@@ -742,10 +779,10 @@ export function PosInvoiceActions({ receipt, options, onBlocked }: {
   const [locked, setLocked] = useState(!!returnRecovery.request || !!exchangeRecovery.pending)
   const invalidRecovery = !!returnRecovery.error || !!exchangeRecovery.error ||
     (!!returnRecovery.request && !!exchangeRecovery.pending)
-  const canExchange = options.canOperate && !options.creditAdjustment &&
-    receipt.paymentMethod !== 'UPI' && receipt.paymentMethod !== 'Mixed' &&
-    !receipt.unifiedRefundAvailable && !receipt.exchange &&
-    receipt.lines.some(line => (line.remainingQuantity ?? 0) > 0)
+  const previewAllocation = !!receipt.unifiedRefundAvailable
+  const canExchange = options.canOperate && (previewAllocation || (!options.creditAdjustment &&
+    receipt.paymentMethod !== 'UPI' && receipt.paymentMethod !== 'Mixed')) &&
+    !receipt.exchange && receipt.lines.some(line => (line.remainingQuantity ?? 0) > 0)
   const updateBlocked = useCallback((value: boolean) => {
     setLocked(value)
     onBlocked(value || invalidRecovery)
@@ -765,7 +802,8 @@ export function PosInvoiceActions({ receipt, options, onBlocked }: {
     </div>}
     {mode === 'exchange' && (canExchange || pendingExchange)
       ? <ExchangeEstimate receipt={receipt} options={options} pending={pendingExchange}
-          onPending={setPendingExchange} pos onBlocked={updateBlocked} />
+          onPending={setPendingExchange} pos onBlocked={updateBlocked}
+          previewAllocation={previewAllocation && !pendingExchange} />
       : <ReturnEstimate receipt={receipt} options={options} pos onBlocked={updateBlocked} />}
   </>
 }

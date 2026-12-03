@@ -1769,6 +1769,47 @@ try {
     assert.equal(exchangePosts, 1)
     await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
     await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
+    const creditInvoice = { ...invoice, id: 44, paymentMethod: 'Mixed', paymentStatus: 'Partial',
+      total: 1000, creditDueDate: '2026-12-31', outstanding: 200 }
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*', route =>
+      response(route, 200, { items: [creditInvoice], hasMore: false }))
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44?*', route =>
+      response(route, 200, { ...creditInvoice, businessId: 1, tendered: 300, unifiedRefundAvailable: true,
+        lines: [{ id: 4, productName: 'Original mixed item', unitCode: 'PCS', unitPrice: 100, quantity: 10,
+          lineTotal: 1000, returnedQuantity: 0, remainingQuantity: 10, returnedAmount: 0, remainingAmount: 1000 }] }))
+    let previewPosts = 0
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44/exchanges', route => {
+      previewPosts++
+      return response(route, 409, { message: 'Posting must remain disabled' })
+    })
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44/exchange-estimate', route => {
+      const request = route.request().postDataJSON()
+      assert.equal(request.previewPaymentAllocation, true)
+      assert.deepEqual(request.returns, [{ lineId: 4, quantity: 5, restock: true }])
+      assert.equal(request.replacements[0].quantity, 8)
+      return response(route, 200, { currencyCode: 'INR', returnTotal: 500, replacementTotal: 400,
+        grossDifference: -100, difference: 100, settlement: 'Collect', canPost: false, previewOnly: true,
+        paymentAllocation: { creditAdjustment: 200, appliedToReplacement: 300, collectionAmount: 100, refundAmount: 0,
+          minimumCashRefund: 0, maximumCashRefund: 0, canCollectCash: true, canCollectUpi: true, canSettle: true } })
+    })
+    await t.page.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    await lookup.getByLabel('Invoice number, mobile or customer name').fill('44')
+    await lookup.getByRole('button', { name: 'Search', exact: true }).click()
+    await lookup.getByRole('button', { name: '#44', exact: true }).click()
+    await cart.getByRole('button', { name: 'Exchange', exact: true }).click()
+    await exchange.getByRole('spinbutton', { name: 'Exchange quantity for Original mixed item' }).fill('5')
+    await exchange.getByLabel('Exchange condition for Original mixed item').selectOption('restock')
+    await exchange.getByRole('button', { name: 'Add replacement' }).click()
+    await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Return Test Item/ }).click()
+    await exchange.getByRole('spinbutton', { name: 'Replacement quantity for Return Test Item' }).fill('8')
+    await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
+    await exchange.getByText('Estimated collection', { exact: true }).waitFor()
+    await exchange.getByText('INR 100.00', { exact: true }).waitFor()
+    await exchange.getByText('Credit adjustment', { exact: true }).waitFor()
+    assert.equal(await exchange.getByRole('button', { name: 'Record exchange' }).count(), 0)
+    assert.equal(previewPosts, 0)
+    await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
+    await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
     await t.check()
     await t.context.close()
     console.log('PASS Owner POS invoice search, return binding, quantity guard, refund and exchange recovery (mocked API)')
