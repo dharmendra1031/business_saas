@@ -798,7 +798,9 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     const request: SaleRequest = pending ?? { locationId, lines: basket, tendered: allocation ? allocation.tendered : isCredit ? 0 : receivedCents / 100,
       pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
       requestKey: operationKey(), customerId: customer?.id ?? null,
-      ...(allocation ?? (isCredit ? { dueDate } : {})) }
+      ...(allocation ? { cashAmount: allocation.cashAmount, upiAmount: allocation.upiAmount,
+        expectedTotal: allocation.expectedTotal, upiReceivedConfirmed: allocation.upiReceivedConfirmed,
+        ...(allocation.dueDate ? { dueDate: allocation.dueDate } : {}) } : isCredit ? { dueDate } : {}) }
     // A request must survive a page reload before any financial POST is sent.
     // Do not fall back to memory-only recovery when browser storage is blocked.
     try {

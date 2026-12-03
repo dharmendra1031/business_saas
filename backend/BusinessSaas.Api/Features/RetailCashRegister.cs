@@ -279,7 +279,7 @@ public static class RetailCashRegister
                 (r.ReplacementSaleId != null && (r.NetCashSettlement == null ||
                     !linkedSales.Any(s => s.Id == r.ReplacementSaleId &&
                         s.Total - r.Total == r.NetCashSettlement))), cancellationToken) ||
-            await payments.AnyAsync(x => x.BusinessId != businessId || x.ActorUserId != session.ActorUserId ||
+            await payments.AnyAsync(x => x.Method != "Cash" || x.BusinessId != businessId || x.ActorUserId != session.ActorUserId ||
                 x.PostedAtUtc < session.OpenedAtUtc ||
                 x.PostedAtUtc > cutoff ||
                 !creditDocuments.Any(s => s.Id == x.SaleId), cancellationToken))

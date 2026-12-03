@@ -8,13 +8,14 @@ export interface CreditInvoice {
   debit: number; paid: number; returned?: number; outstanding: number; creditDueDate: string; postedAtUtc: string
 }
 interface Request {
-  requestKey: string; amount: number; expectedOutstanding: number; cashReceivedConfirmed: true
+  requestKey: string; amount: number; expectedOutstanding: number; cashReceivedConfirmed: boolean
+  method?: 'Cash' | 'UPI'; upiReceivedConfirmed?: boolean
 }
 export interface PendingCollection { invoice: CreditInvoice; request: Request }
 interface Payment {
   id: number; saleId: number; requestKey: string; amount: number; method: string; postedAtUtc: string
 }
-interface History { items: Payment[]; hasMore: boolean }
+interface History { items: Payment[]; hasMore: boolean; upiAvailable?: boolean }
 
 // A failed storage read must not be treated as a fresh payment session.
 export function readCollection(key: string): PendingCollection | null {
@@ -24,7 +25,9 @@ export function readCollection(key: string): PendingCollection | null {
   if (!Number.isSafeInteger(value?.invoice?.id) || value.invoice.id <= 0 ||
       !/^[A-Z]{3}$/.test(value.invoice.currencyCode) ||
       !/^[a-f0-9]{32}$/.test(value.request?.requestKey) ||
-      value.request.cashReceivedConfirmed !== true ||
+      !((value.request.method === undefined || value.request.method === 'Cash') &&
+        value.request.cashReceivedConfirmed === true && !value.request.upiReceivedConfirmed ||
+        value.request.method === 'UPI' && value.request.upiReceivedConfirmed === true && value.request.cashReceivedConfirmed === false) ||
       !(moneyCents(value.request.amount) > 0) ||
       !(moneyCents(value.request.expectedOutstanding) >= moneyCents(value.request.amount)))
     throw new Error('Saved collection is invalid. Reconcile it before taking another payment.')
@@ -38,12 +41,13 @@ export default function CreditPayment({ customerPath, invoice, storageKey, pendi
   onRecorded: (payment: Payment) => void; onClose: () => void
 }) {
   const [amount, setAmount] = useState('')
+  const [method, setMethod] = useState<'Cash' | 'UPI'>('Cash')
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [registerReady, setRegisterReady] = useState(false)
   const [registerRejected, setRegisterRejected] = useState(false)
   const [registerRefresh, setRegisterRefresh] = useState(0)
-  const needsRegister = registerRequired || registerRejected
+  const needsRegister = (pending?.request.method ?? method) !== 'UPI' && (registerRequired || registerRejected)
   useEffect(() => { if (needsRegister && !registerReady) setConfirmed(false) }, [needsRegister, registerReady])
   const registerPanel = needsRegister && (invoice.locationId && Number.isSafeInteger(invoice.locationId) && invoice.locationId > 0
     ? <CashRegisterOpening key={registerRefresh} businessId={businessId} userId={userId} locationId={invoice.locationId}
@@ -71,11 +75,12 @@ export default function CreditPayment({ customerPath, invoice, storageKey, pendi
 
   const cents = moneyCents(amount)
   const outstandingCents = moneyCents(invoice.outstanding)
-  const valid = cents > 0 && cents <= outstandingCents && confirmed && (!needsRegister || registerReady)
+  const valid = cents > 0 && cents <= outstandingCents && confirmed && (!needsRegister || registerReady) &&
+    (method === 'Cash' || history?.upiAvailable === true)
   function verify(payment: Payment, request: Request) {
     if (!Number.isSafeInteger(payment.id) || payment.id <= 0 || payment.saleId !== invoice.id ||
         payment.requestKey !== request.requestKey || moneyCents(payment.amount) !== moneyCents(request.amount) ||
-        payment.method !== 'Cash') throw new Error('Payment response could not be verified. Check the saved request.')
+        payment.method !== (request.method ?? 'Cash')) throw new Error('Payment response could not be verified. Check the saved request.')
   }
   function complete(payment: Payment, request: Request) {
     verify(payment, request)
@@ -99,7 +104,7 @@ export default function CreditPayment({ customerPath, invoice, storageKey, pendi
       const result = await api<History>(path + '?requestKey=' + encodeURIComponent(request.requestKey))
       if (result.items.length === 1) complete(result.items[0], request)
       else if (result.items.length !== 0) throw new Error('Unexpected payment history. Reconcile before continuing.')
-      else if (lookupOnly) setError('No matching payment found. Do not take cash again. Retry the same saved request only after checking the cash received.')
+      else if (lookupOnly) setError('No matching payment found. Do not take payment again. Retry the same saved request only after checking the amount received.')
       else complete(await post<Payment>(path, request), request)
     } catch (cause) {
       if (mounted.current) handleFailure(cause, 'Unable to verify payment.')
@@ -111,7 +116,8 @@ export default function CreditPayment({ customerPath, invoice, storageKey, pendi
     try {
       if (readCollection(storageKey)) throw new Error('An earlier collection is unresolved. Reopen the ledger to recover it.')
       const request: Request = { requestKey: operationKey(), amount: cents / 100,
-        expectedOutstanding: outstandingCents / 100, cashReceivedConfirmed: true }
+        expectedOutstanding: outstandingCents / 100, method,
+        cashReceivedConfirmed: method === 'Cash', upiReceivedConfirmed: method === 'UPI' }
       const saved = { invoice, request }
       sessionStorage.setItem(storageKey, JSON.stringify(saved))
       onPending(saved)
@@ -129,19 +135,24 @@ export default function CreditPayment({ customerPath, invoice, storageKey, pendi
     {(pending || canCollect && outstandingCents > 0) && registerPanel}
     {pending ? <>
       <p role="status" className="alert alert-warning py-2">Unresolved collection of {invoice.currencyCode} {pending.request.amount.toFixed(2)}.
-        Do not receive cash again. Check history or retry the exact saved request.</p>
+        Method: {pending.request.method ?? 'Cash'}. Do not receive payment again. Check history or retry the exact saved request.</p>
       <div className="d-flex flex-wrap gap-2">
         <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => void recover(true)}>Check saved payment</button>
         <button type="button" className="btn btn-sm btn-primary" disabled={busy || !canCollect} onClick={() => void recover(false)}>Retry same payment</button>
       </div>
     </> : canCollect && outstandingCents > 0 ? <form className="mt-2" onSubmit={event => { event.preventDefault(); void record() }}>
       <p className="mb-2">Outstanding: <strong>{invoice.currencyCode} {invoice.outstanding.toFixed(2)}</strong></p>
-      <label className="form-label" htmlFor="credit-payment-amount">Cash received ({invoice.currencyCode})</label>
+      {history?.upiAvailable && <><label className="form-label" htmlFor="credit-collection-method">Payment method</label>
+        <select id="credit-collection-method" className="form-select mb-2" value={method} disabled={busy}
+          onChange={event => { setMethod(event.target.value === 'UPI' ? 'UPI' : 'Cash'); setConfirmed(false) }}>
+          <option value="Cash">Cash</option><option value="UPI">UPI</option>
+        </select></>}
+      <label className="form-label" htmlFor="credit-payment-amount">{method === 'UPI' ? 'UPI received' : 'Cash received'} ({invoice.currencyCode})</label>
       <input id="credit-payment-amount" className="form-control" type="number" min="0.01" max={invoice.outstanding}
         step="0.01" required disabled={busy || needsRegister && !registerReady} value={amount} onChange={event => { setAmount(event.target.value); setConfirmed(false) }} />
       {cents > 0 && cents <= outstandingCents && <p className="small mt-1">Remaining: {invoice.currencyCode} {((outstandingCents - cents) / 100).toFixed(2)}</p>}
       <label className="form-check my-2"><input className="form-check-input" type="checkbox" disabled={busy || needsRegister && !registerReady}
-        checked={confirmed && (!needsRegister || registerReady)} onChange={event => setConfirmed(event.target.checked)} /> Cash already received for this invoice.</label>
+        checked={confirmed && (!needsRegister || registerReady)} onChange={event => setConfirmed(event.target.checked)} /> {method === 'UPI' ? 'UPI already received and manually verified for this invoice.' : 'Cash already received for this invoice.'}</label>
       <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !valid}>Record payment</button>
     </form> : <p className="small mt-2">No new payment can be entered here.</p>}
     {error && <p role="alert" className="alert alert-danger py-2 mt-2">{error}</p>}

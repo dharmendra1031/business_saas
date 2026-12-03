@@ -87,9 +87,10 @@ public sealed class RetailCashReturnLine
     public bool Restock { get; set; }
 }
 
-// Immutable cash collection against one posted credit invoice.
+// Immutable collection against one posted credit invoice.
 public sealed class RetailCreditPayment
 {
+    public string Method { get; set; } = "Cash";
     public long Id { get; set; }
     public long? RegisterSessionId { get; set; }
     public long BusinessId { get; set; }

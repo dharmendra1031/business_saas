@@ -1080,7 +1080,8 @@ public static class RetailCashSales
             var collections = from p in db.RetailCreditPayments.AsNoTracking()
                               join sale in scopedSales.Where(x => x.CreditDueDate != null) on p.SaleId equals sale.Id
                               where p.BusinessId == businessId && p.PostedAtUtc >= start && p.PostedAtUtc < end
-                              select new { sale.CurrencyCode, Amount = p.Amount, Kind = 4, CashIn = p.Amount, CashOut = 0m };
+                              select new { sale.CurrencyCode, Amount = p.Amount, Kind = 4,
+                                  CashIn = p.Method == "Cash" ? p.Amount : 0m, CashOut = 0m };
             events = events.Concat(creditSales).Concat(creditReturns).Concat(collections);
         }
         var totals = await events

@@ -2612,6 +2612,7 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCreditPayment", b =>
                 {
+                    b.Property<string>("Method").IsRequired().ValueGeneratedOnAdd().HasMaxLength(8).HasColumnType("nvarchar(8)").HasDefaultValue("Cash");
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
                     b.Property<long>("BusinessId").HasColumnType("bigint");
@@ -2626,7 +2627,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("ActorUserId");
                     b.HasIndex("SaleId");
                     b.HasIndex("BusinessId", "RequestKey").IsUnique();
-                    b.ToTable("RetailCreditPayments");
+                    b.ToTable("RetailCreditPayments", t => t.HasCheckConstraint("CK_RetailCreditPayment_Method",
+                        "[Method] IN ('Cash', 'UPI') AND ([Method] = 'Cash' OR [RegisterSessionId] IS NULL)"));
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashRegisterMovement", b =>

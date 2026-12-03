@@ -1273,6 +1273,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailCreditPayment>(entity =>
         {
+            entity.Property(x => x.Method).HasMaxLength(8).HasDefaultValue("Cash").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCreditPayment_Method",
+                "[Method] IN ('Cash', 'UPI') AND ([Method] = 'Cash' OR [RegisterSessionId] IS NULL)"));
             entity.HasOne<RetailCashRegisterSession>().WithMany().HasForeignKey(x => x.RegisterSessionId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Amount).HasPrecision(18, 2);
