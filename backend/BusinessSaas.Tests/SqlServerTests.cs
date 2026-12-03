@@ -2520,6 +2520,88 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                     x.LocationId == location && x.ProductId == packProductId).SumAsync(x => x.QuantityChange));
             }
         }
+        // Practical unit acceptance: all documents are created through the existing APIs.
+        // Use independent products and exact base cost to verify both quantity and value.
+        foreach (var (key, baseCode, packCode, factor, orderedQty, soldQty, returnedQty) in new[]
+        {
+            ("RICE", "UAKG", "UABAG", 25m, 10m, 2.5m, 1m),
+            ("BISCUIT", "UAPCS", "UABOX", 24m, 5m, 7m, 1m),
+            ("OIL", "UALTR", "UATIN", 15m, 10m, 2.75m, 1m),
+            ("CLOTH", "UAMTR", "UAROLL", 100m, 5m, 3.5m, 1m),
+            ("EGG", "UAEACH", "UATRAY", 30m, 10m, 12m, 1m),
+            ("LOOSE", "UALOOSEKG", "", 1m, 12.750m, 0.625m, 1.25m)
+        })
+        {
+            var practicalBaseId = await Created(prefix + "/units", new { name = "QA " + baseCode, code = baseCode });
+            long? practicalPackId = packCode.Length == 0 ? null :
+                await Created(prefix + "/units", new { name = "QA " + packCode, code = packCode });
+            var practicalProductId = await Created(prefix + "/products", new
+            {
+                name = "Unit acceptance " + key, sku = "UA-" + key, categoryId, unitId = practicalBaseId,
+                salePrice = 20m, taxClassification = "", isActive = true,
+                conversions = practicalPackId.HasValue
+                    ? new[] { new { unitId = practicalPackId.Value, factor } }
+                    : []
+            });
+            var practicalOrderId = await Created(purchasePath, new
+            {
+                locationId, supplierId, requestKey = "sql-unit-order-" + key,
+                lines = new[] { new { productId = practicalProductId, quantity = orderedQty,
+                    unitCost = factor * 10m, unitId = practicalPackId,
+                    expectedFactor = practicalPackId.HasValue ? (decimal?)factor : null,
+                    expectedBaseUnitCode = baseCode } }
+            });
+            var practicalOrderPath = purchasePath + "/" + practicalOrderId;
+            var practicalOrder = (await owner.GetFromJsonAsync<JsonElement>(practicalOrderPath)).GetProperty("lines")[0];
+            Assert.Equal(orderedQty * factor, practicalOrder.GetProperty("baseOrderedQuantity").GetDecimal());
+            Assert.Equal(practicalPackId.HasValue ? packCode : baseCode, practicalOrder.GetProperty("unitCode").GetString());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalOrderPath + "/approve", new { })).StatusCode);
+            var practicalReceivePath = practicalOrderPath + "/receivings";
+            var practicalReceiveId = await Created(practicalReceivePath, new
+            {
+                requestKey = "sql-unit-receive-" + key,
+                lines = new[] { new { purchaseOrderLineId = practicalOrder.GetProperty("id").GetInt64(), quantity = orderedQty } }
+            });
+            var practicalReceiptPath = practicalReceivePath + "/" + practicalReceiveId;
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReceiptPath + "/post", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReceiptPath + "/post", new { })).StatusCode);
+
+            async Task VerifyPracticalStock(decimal expectedQuantity, int movements)
+            {
+                using var scope = factory.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                    x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == practicalProductId);
+                Assert.Equal(expectedQuantity, balance.Quantity);
+                Assert.Equal(expectedQuantity * 10m, balance.InventoryValue);
+                var ledger = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                    x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == practicalProductId).ToListAsync();
+                Assert.Equal(movements, ledger.Count);
+                Assert.Equal(expectedQuantity, ledger.Sum(x => x.QuantityChange));
+                Assert.Equal(expectedQuantity * 10m, ledger.Sum(x => x.MovementValue));
+            }
+            await VerifyPracticalStock(orderedQty * factor, 1);
+            var practicalSale = new { locationId, requestKey = "sql-unit-sale-" + key, tendered = soldQty * 20m,
+                lines = new[] { new { productId = practicalProductId, quantity = soldQty,
+                    expectedUnitPrice = 20m, expectedBaseUnitCode = baseCode } } };
+            using var practicalSold = await Post(cashier, packSalePath, practicalSale);
+            Assert.Equal(HttpStatusCode.OK, practicalSold.StatusCode);
+            Assert.Equal(soldQty * 20m, (await practicalSold.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("lines")[0].GetProperty("lineTotal").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(cashier, packSalePath, practicalSale)).StatusCode);
+            await VerifyPracticalStock(orderedQty * factor - soldQty, 2);
+            var practicalReturnPath = practicalReceiptPath + "/returns";
+            var practicalReturnLine = (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath)).GetProperty("lines")[0];
+            Assert.Equal(factor, practicalReturnLine.GetProperty("factor").GetDecimal());
+            var practicalReturn = new { receivingLineId = practicalReturnLine.GetProperty("id").GetInt64(),
+                quantity = returnedQty, expectedReturned = 0m, requestKey = "sql-unit-return-" + key, reason = "Unit acceptance supplier return" };
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
+            await VerifyPracticalStock(orderedQty * factor - soldQty - returnedQty * factor, 3);
+            Assert.Equal(returnedQty, (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath))
+                .GetProperty("lines")[0].GetProperty("returned").GetDecimal());
+        }
+
         var closingSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         var expectedCash = closingSummary.GetProperty("expectedCash").GetDecimal();
         var closePath = prefix + "/cash-register/" + cashierRegisterId + "/close";
