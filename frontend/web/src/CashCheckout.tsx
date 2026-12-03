@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, Banknote, Check, Minus, Package, Plus, ReceiptText, Search, ShoppingBag, Trash2 } from 'lucide-react'
-import PosCashPaymentDialog from './PosCashPaymentDialog'
+import PosCashPaymentDialog, { type ExplicitPayment } from './PosCashPaymentDialog'
 import CashRegisterOpening, { type CurrentRegister } from './CashRegisterOpening'
 import LookupDialog, { MasterLookup } from './LookupDialog'
 import { maxExactCents, moneyCents } from './posMoney'
@@ -28,8 +28,8 @@ interface Line { productId: number; name: string; quantity: number; expectedUnit
   editedUnitPrice?: number;
   conversions?: SaleUnit[] }
 interface PricingInput { pricingRevision?: number; discountAmount?: number }
-interface PricingOptions { pricingRevision: number; allowProductPriceEditing: boolean; enableDiscount: boolean; requiresQuote: boolean }
-interface SaleRequest extends PricingInput { locationId: number; requestKey: string; tendered: number; lines: Line[]; customerId?: number | null; dueDate?: string }
+interface PricingOptions { pricingRevision: number; allowProductPriceEditing: boolean; enableDiscount: boolean; requiresQuote: boolean; upiAvailable?: boolean; partialPaymentsAvailable?: boolean }
+interface SaleRequest extends PricingInput { locationId: number; requestKey: string; tendered: number; lines: Line[]; customerId?: number | null; dueDate?: string; cashAmount?: number; upiAmount?: number; expectedTotal?: number; upiReceivedConfirmed?: boolean }
 interface SaleCustomer { id: number; name: string; phone: string }
 interface HeldItem {
   productId: number; quantity: number; expectedUnitPrice: number
@@ -99,12 +99,21 @@ function lineAmountCents(line: Line): number {
   return amount <= BigInt(maxExactCents) ? Number(amount) : NaN
 }
 
+function matchesAllocation(receipt: Receipt, request: SaleRequest): boolean {
+  if (request.cashAmount === undefined) return receipt.paymentMethod === (request.dueDate ? 'Credit' : 'Cash')
+  const cash = moneyCents(request.cashAmount)
+  const upi = moneyCents(request.upiAmount ?? NaN)
+  const method = upi > 0 ? request.dueDate || cash > 0 ? 'Mixed' : 'UPI' : request.dueDate ? cash > 0 ? 'Mixed' : 'Credit' : 'Cash'
+  return receipt.paymentMethod === method && moneyCents(receipt.initialCashAmount ?? NaN) === cash &&
+    moneyCents(receipt.initialUpiAmount ?? NaN) === upi
+}
+
 // A successful HTTP response is not sufficient evidence that this cash sale was saved.
 function matchesCashReceipt(receipt: Receipt, request: SaleRequest, businessId: number, currencyCode: string): boolean {
   const expectedTotal = request.lines.reduce((sum, line) => sum + lineAmountCents(line), 0) -
     moneyCents(request.discountAmount ?? 0)
   return !!receipt && Number.isSafeInteger(receipt.id) && receipt.id > 0 &&
-    receipt.paymentMethod === 'Cash' && receipt.businessId === businessId &&
+    matchesAllocation(receipt, request) && receipt.businessId === businessId &&
     receipt.locationId === request.locationId && receipt.requestKey === request.requestKey &&
     receipt.currencyCode === currencyCode && Number.isSafeInteger(expectedTotal) && expectedTotal >= 0 &&
     moneyCents(receipt.total) === expectedTotal && moneyCents(receipt.tendered) === moneyCents(request.tendered) &&
@@ -116,11 +125,11 @@ function matchesCreditReceipt(receipt: Receipt, request: SaleRequest, businessId
   const expectedTotal = request.lines.reduce((sum, line) => sum + lineAmountCents(line), 0) -
     moneyCents(request.discountAmount ?? 0)
   return !!receipt && Number.isSafeInteger(receipt.id) && receipt.id > 0 &&
-    receipt.paymentMethod === 'Credit' && receipt.businessId === businessId &&
+    matchesAllocation(receipt, request) && receipt.businessId === businessId &&
     receipt.locationId === request.locationId && receipt.requestKey === request.requestKey &&
     receipt.currencyCode === currencyCode && receipt.customerId === request.customerId &&
     receipt.creditDueDate === request.dueDate && Number.isSafeInteger(expectedTotal) && expectedTotal >= 0 &&
-    moneyCents(receipt.total) === expectedTotal && moneyCents(receipt.tendered) === 0 &&
+    moneyCents(receipt.total) === expectedTotal && moneyCents(receipt.tendered) === moneyCents(request.tendered) &&
     Array.isArray(receipt.lines) && receipt.lines.length === request.lines.length
 }
 
@@ -146,11 +155,20 @@ function restore(key: string): SaleRequest | null {
       !Number.isFinite(moneyCents(line.expectedUnitPrice))))
       throw new Error('Invalid checkout lines')
     if (saved.customerId != null && (!Number.isSafeInteger(saved.customerId) || saved.customerId < 1)) throw new Error('Invalid checkout customer')
+    const explicit = ['cashAmount', 'upiAmount', 'expectedTotal', 'upiReceivedConfirmed'].some(field => saved[field] !== undefined)
+    if (explicit) {
+      const cash = moneyCents(saved.cashAmount), upi = moneyCents(saved.upiAmount), total = moneyCents(saved.expectedTotal)
+      if (![cash, upi, total, cash + upi].every(Number.isSafeInteger) || cash + upi > total ||
+        moneyCents(saved.tendered) < cash || saved.upiReceivedConfirmed !== (upi > 0) ||
+        !!saved.dueDate !== (cash + upi < total)) throw new Error('Invalid payment allocation')
+    }
     if (saved.dueDate !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(saved.dueDate) ||
-      !saved.customerId || saved.tendered !== 0)) throw new Error('Invalid credit checkout')
+      !saved.customerId || (!explicit && saved.tendered !== 0))) throw new Error('Invalid credit checkout')
     return { locationId: saved.locationId, requestKey: saved.requestKey, tendered: saved.tendered, lines, customerId: saved.customerId ?? null,
       pricingRevision: saved.pricingRevision, discountAmount: saved.discountAmount,
-      ...(saved.dueDate ? { dueDate: saved.dueDate } : {}) }
+      ...(saved.dueDate ? { dueDate: saved.dueDate } : {}),
+      ...(explicit ? { cashAmount: saved.cashAmount, upiAmount: saved.upiAmount,
+        expectedTotal: saved.expectedTotal, upiReceivedConfirmed: saved.upiReceivedConfirmed } : {}) }
   } catch {
     try { sessionStorage.removeItem(key) } catch { /* Storage may be unavailable. */ }
     return null
@@ -232,6 +250,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const basketPanel = useRef<HTMLElement>(null)
   const [productsLoading, setProductsLoading] = useState(false)
   const [showPayment, setShowPayment] = useState(false)
+  const [mixedPayment, setMixedPayment] = useState(false)
   const [clearArmed, setClearArmed] = useState(false)
   const [exitArmed, setExitArmed] = useState(false)
   const [scanBusy, setScanBusy] = useState(false)
@@ -246,6 +265,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   const lineAmounts = basket.map(lineAmountCents)
   const subtotalCents = lineAmounts.reduce((sum, amount) => sum + amount, 0)
   const pricing = pricingOptions?.locationId === locationId ? pricingOptions : null
+  const mixedAvailable = dashboard.roleCode === 'Owner' && !!(pricing?.upiAvailable || pricing?.partialPaymentsAvailable && creditAvailable)
   const discountCents = moneyCents(discountInput || '0')
   const totalCents = subtotalCents - discountCents
   const hasUnsupportedAmount = !Number.isSafeInteger(subtotalCents) || subtotalCents > maxExactCents
@@ -755,27 +775,30 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     else {
       // Default to exact tender for a new payment; retain an explicitly entered amount on reopening.
       setCash(previous => total === 0 ? '0.00' : previous === '' ? total.toFixed(2) : previous)
+      setMixedPayment(false)
       setShowPayment(true)
     }
   }
 
-  async function recordSale(openPrint = false) {
-    const isCredit = pending ? !!pending.dueDate : method === 'Credit'
+  async function recordSale(openPrint = false, allocation?: ExplicitPayment) {
+    const isCredit = pending ? !!pending.dueDate : allocation ? !!allocation.dueDate : method === 'Credit'
     const receivedCents = moneyCents(cash)
     if (lock.current || scanLock.current || !dashboard.canOperate || heldOperation || needsReview ||
-      (!pending && (isCredit ? !creditAvailable : !cashAvailable)) ||
+      (!pending && (allocation ? !mixedAvailable || (isCredit && !creditAvailable) : isCredit ? !creditAvailable : !cashAvailable)) ||
       (pending && lookupState !== 'missing')) return
     if (!pending && (!locationId || !basket.length || pricingBlocked || basket.some(line =>
       !fitsStock(line) ||
       !Number.isFinite(line.expectedUnitPrice) || line.expectedUnitPrice < 0) ||
       hasZeroValueLine || !Number.isFinite(total) || total < 0 ||
-      (isCredit ? !customer || !dueDate || !creditConfirmed : !Number.isFinite(receivedCents) || receivedCents < totalCents))) {
+      (allocation ? moneyCents(allocation.expectedTotal) !== totalCents || (isCredit && !customer) :
+        isCredit ? !customer || !dueDate || !creditConfirmed : !Number.isFinite(receivedCents) || receivedCents < totalCents))) {
       setError(isCredit ? 'Select a customer and due date, then confirm the credit sale.' : 'Check basket quantities and enter enough cash before recording the sale.')
       return
     }
-    const request: SaleRequest = pending ?? { locationId, lines: basket, tendered: isCredit ? 0 : receivedCents / 100,
+    const request: SaleRequest = pending ?? { locationId, lines: basket, tendered: allocation ? allocation.tendered : isCredit ? 0 : receivedCents / 100,
       pricingRevision: pricing?.pricingRevision, discountAmount: discountCents / 100,
-      requestKey: operationKey(), customerId: customer?.id ?? null, ...(isCredit ? { dueDate } : {}) }
+      requestKey: operationKey(), customerId: customer?.id ?? null,
+      ...(allocation ?? (isCredit ? { dueDate } : {})) }
     // A request must survive a page reload before any financial POST is sent.
     // Do not fall back to memory-only recovery when browser storage is blocked.
     try {
@@ -814,7 +837,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
     } catch (cause) {
       closePrintTab()
       setError(cause instanceof Error ? cause.message : 'Unable to confirm sale.')
-      if (!isCredit && cause instanceof ApiResponseError && cause.code === 'REGISTER_REQUIRED') {
+      if (cause instanceof ApiResponseError && cause.code === 'REGISTER_REQUIRED') {
         setRegisterRejected(true)
         setRegisterRefresh(x => x + 1)
         setShowPayment(false)
@@ -829,7 +852,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
           'BILLING_SETTINGS_CHANGED', 'INVENTORY_COST_UNKNOWN', 'BELOW_COST', 'CASH_SALE_BASKET_CHANGED'].includes(cause.code ?? '')))
       const initialRejection = !pending && cause instanceof ApiResponseError &&
         [400, 403].includes(cause.status)
-      if (initialRejection || editableRejection) {
+      if (request.cashAmount === undefined && (initialRejection || editableRejection)) {
         if (isCredit) setCreditConfirmed(false)
         try { sessionStorage.removeItem(key) } catch { /* Storage may be unavailable. */ }
         setPending(null)
@@ -885,7 +908,7 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
   }
 
   if (receipt) return <CashReceipt receipt={receipt} businessName={business.name} timeZone={business.timeZoneId}
-    pdfPath={receipt.paymentMethod === 'Credit'
+    pdfPath={receipt.paymentMethod === 'Credit' || receipt.creditDueDate
       ? `/api${creditBase}/business-invoices/${receipt.id}/pdf?locationId=${locationId}`
       : `/api${base}/receipts/${receipt.id}/pdf?locationId=${locationId}`} printNotice={printNotice}
     backLabel={pending ? 'New sale' : 'Back to checkout'} onBack={() => {
@@ -950,14 +973,15 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       <ul>{pending.lines.map(line => <li key={lineKey(line)}>{line.name} · {line.quantity}{line.unitCode ? ' ' + line.unitCode : ''} × {money(line.editedUnitPrice ?? line.expectedUnitPrice)}</li>)}</ul>
       <p>Customer: {pending.customerId ? `#${pending.customerId}` : 'Walk-in'}</p>
       <p><strong>Total {money(total)}</strong> · {pending.dueDate ? 'Credit due ' + pending.dueDate : 'Cash received ' + money(pending.tendered)}</p>
+      {pending.cashAmount !== undefined && <p>Cash payment {money(pending.cashAmount)} · UPI payment {money(pending.upiAmount ?? 0)} · Do not collect payment again.</p>}
       <p role="status">{busy ? 'Recording sale…' : lookupState === 'missing' ? 'No posted receipt found for this sale.'
         : lookupState === 'unknown' ? 'Receipt status could not be verified. Do not create another sale.' : 'Checking for the posted receipt…'}</p>
-      {!pending.dueDate && registerRequired && dashboard.roleCode !== 'Manager' &&
+      {(pending.cashAmount !== undefined ? pending.cashAmount > 0 : !pending.dueDate) && registerRequired && dashboard.roleCode !== 'Manager' &&
         <CashRegisterOpening key={locationId + ':' + registerRefresh} userId={userId} businessId={business.id} locationId={locationId}
           canOperate={dashboard.canOperate} disabled={busy || scanBusy} required />}
       {lookupState === 'missing' && <button type="button" className="btn btn-primary me-2"
         disabled={busy || scanBusy || !dashboard.canOperate}
-        onClick={() => pending.dueDate ? void recordSale() : void startCashPayment(true)}>Record original request</button>}
+        onClick={() => pending.cashAmount !== undefined || pending.dueDate ? void recordSale() : void startCashPayment(true)}>Record original request</button>}
       <button type="button" className="btn btn-outline-secondary" disabled={busy || scanBusy || lookupState === 'checking'}
         onClick={() => { setLookupState('checking'); setRefresh(n => n + 1) }}>Check status again</button>
     </section> : <div className="pos-grid">
@@ -1303,6 +1327,12 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
                 disabled={busy || scanBusy} onChange={event => setCreditConfirmed(event.target.checked)} /> Confirm unpaid credit sale</label>
             </>}
           </div>}
+          {mixedAvailable && <button type="button" className="btn btn-outline-primary w-100 mb-2"
+            disabled={!dashboard.canOperate || busy || scanBusy || needsReview || hasZeroValueLine || pricingBlocked ||
+              !basket.length || !Number.isFinite(total) || total <= 0 || basket.some(line => !fitsStock(line))}
+            onClick={() => { setError(''); setCash(cashAvailable ? total.toFixed(2) : '0'); setMixedPayment(true); setShowPayment(true) }}>
+            UPI / Mixed payment (development)
+          </button>}
           <button ref={checkoutButton} type="button" aria-keyshortcuts="F9" className="btn btn-primary pos-record-button"
             disabled={!dashboard.canOperate || !saleAvailable || busy || scanBusy || needsReview || hasZeroValueLine || pricingBlocked ||
               !basket.length || !Number.isFinite(total) || total < 0 ||
@@ -1322,6 +1352,8 @@ export default function CashCheckout({ userId, dashboard, posHeader, onExit }: {
       cash={cash} currency={business.currencyCode} lineCount={basket.length} busy={busy} error={error}
       onCashChange={value => { setCash(value); setError('') }} onCancel={() => setShowPayment(false)}
       autoOpen={dashboard.receiptAutoOpen === true}
-      onConfirm={openPrint => void recordSale(openPrint)} />}
+      mixed={mixedPayment ? { cashAvailable, upiAvailable: !!pricing?.upiAvailable,
+        partialAvailable: !!pricing?.partialPaymentsAvailable && creditAvailable, customerName: customer?.name } : undefined}
+      onConfirm={(openPrint, allocation) => void recordSale(openPrint, allocation)} />}
   </section>
 }

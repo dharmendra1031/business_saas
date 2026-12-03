@@ -1010,7 +1010,7 @@ public static class RetailCashSales
                         x.InitialCashAmount, x.InitialUpiAmount, paid.GetValueOrDefault(x.Id), returnedAmounts.GetValueOrDefault(x.Id));
                     return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
                         x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
-                        x.Status, PaymentMethod = PaymentMethod(x.CreditDueDate.HasValue, x.InitialCashAmount, x.InitialUpiAmount),
+                        x.Status, x.CreditDueDate, PaymentMethod = PaymentMethod(x.CreditDueDate.HasValue, x.InitialCashAmount, x.InitialUpiAmount),
                         settlement.PaymentStatus, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
                         settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() &&
                             !(x.InitialUpiAmount > 0m || x.CreditDueDate.HasValue && x.InitialCashAmount > 0m) };
@@ -1217,12 +1217,18 @@ public static class RetailCashSales
         decimal DiscountAmount = 0m);
 
     private static async Task<IResult> PricingOptions(long businessId, long locationId,
-        ClaimsPrincipal user, AppDbContext db)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, IWebHostEnvironment environment)
     {
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
             await Shop(db, businessId, actor, locationId) is not { } shop) return Results.NotFound();
+        var paymentPilot = environment.IsDevelopment() &&
+            config.GetValue<bool>("RetailPayments:DevelopmentPostingEnabled") &&
+            await RetailBillingSettingsEndpoints.OwnerId(db, businessId, user) == actor;
         return Results.Ok(new { PricingRevision = shop.BillingSettingsRevision, shop.AllowProductPriceEditing,
-            shop.EnableDiscount, RequiresQuote = shop.PreventSellingBelowCost || shop.EnableDiscount });
+            shop.EnableDiscount, RequiresQuote = shop.PreventSellingBelowCost || shop.EnableDiscount,
+            UpiAvailable = paymentPilot && shop.UpiPaymentsEnabled,
+            PartialPaymentsAvailable = paymentPilot && shop.PartialPaymentsEnabled && shop.CreditSalesEnabled &&
+                config.GetValue<bool>("RetailCredit:PostingEnabled") && config.GetValue<bool>("RetailCredit:CollectionsEnabled") });
     }
 
     private static async Task<IResult> QuotePricing(long businessId, PricingQuoteRequest request,

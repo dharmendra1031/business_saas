@@ -18,7 +18,9 @@ export interface Receipt {
   currencyCode: string
   postedAtUtc: string
   printAvailable?: boolean
-  paymentMethod?: 'Cash' | 'Credit'
+  paymentMethod?: 'Cash' | 'Credit' | 'UPI' | 'Mixed'
+  initialCashAmount?: number | null
+  initialUpiAmount?: number | null
   creditDueDate?: string | null
   outstanding?: number
   paymentStatus?: 'Paid' | 'Partial' | 'Unpaid'
@@ -616,7 +618,8 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
   const [showExchange, setShowExchange] = useState(!!restoredExchange.pending)
   const returnRecovery = returnEstimate ? readPending(returnEstimate) : null
   const money = (amount: number) => receipt.currencyCode + ' ' + amount.toFixed(2)
-  const credit = receipt.paymentMethod === 'Credit'
+  const credit = receipt.paymentMethod === 'Credit' || !!receipt.creditDueDate
+  const mixed = receipt.paymentMethod === 'Mixed' || receipt.paymentMethod === 'UPI'
   return <section className="content-section" aria-label={credit ? 'Credit invoice' : 'Cash receipt'}>
     <h2>{credit ? 'Credit invoice' : 'Cash receipt'} #{receipt.id}</h2>
     <p>{receipt.businessName ?? businessName} · {new Date(receipt.postedAtUtc).toLocaleString(undefined, { timeZone: receipt.timeZoneId ?? timeZone })}</p>
@@ -650,6 +653,10 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
       Return value {money(receipt.exchange.returnTotal)}<br />
       {receipt.exchange.difference > 0 ? 'Cash collected ' + money(receipt.exchange.difference) :
         receipt.exchange.difference < 0 ? 'Cash refunded ' + money(-receipt.exchange.difference) : 'No cash settlement'}</p> :
+      mixed ? <p><strong>Total {money(receipt.total)}</strong><br />
+      Cash payment {money(receipt.initialCashAmount ?? 0)} · UPI payment {money(receipt.initialUpiAmount ?? 0)}<br />
+      Cash received {money(receipt.tendered)} · Change {money(receipt.tendered - (receipt.initialCashAmount ?? 0))}<br />
+      Outstanding {money(receipt.outstanding ?? 0)}{credit && <> · Due date: {receipt.creditDueDate}</>}</p> :
       credit ? <p><strong>Total {money(receipt.total)}</strong><br />
       Outstanding {money(receipt.outstanding ?? receipt.total)}<br />Due date: {receipt.creditDueDate}</p> :
       <p><strong>Total {money(receipt.total)}</strong><br />Cash received {money(receipt.tendered)}<br />
@@ -662,19 +669,19 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
     {printNotice && <p role="status" className="small text-body-secondary">{printNotice}</p>}
     {receipt.printAvailable
       ? <a className="btn btn-outline-secondary me-2" href={pdfPath} target="_blank" rel="noopener noreferrer">{receipt.exchange ? 'Print exchange invoice' : credit ? 'Print credit invoice' : 'Print receipt'}</a>
-      : <p className="small text-body-secondary" role="status">RDLC printing requires a Windows report host.</p>}
+      : <p className="small text-body-secondary" role="status">{mixed ? 'Mixed payment printing is pending release.' : 'RDLC printing requires a Windows report host.'}</p>}
     {restoredExchange.error && <p role="alert" className="text-danger">{restoredExchange.error}</p>}
-    {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && returnEstimate.canOperate && <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showEstimate}
+    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && returnEstimate.canOperate && <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showEstimate}
       onClick={() => { setShowExchange(false); setShowEstimate(value => !value) }}>{showEstimate ? 'Close estimate' : 'Estimate return'}</button>}
-    {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && !returnRecovery?.request &&
+    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && !returnRecovery?.request &&
       !returnRecovery?.error && returnEstimate.canOperate && !credit && receipt.lines.some(line => (line.remainingQuantity ?? 0) > 0) && !showEstimate &&
       <button type="button" className="btn btn-outline-secondary me-2" aria-expanded={showExchange}
         onClick={() => setShowExchange(value => !value)}>{showExchange ? 'Close exchange' : 'Estimate exchange'}</button>}
     <button type="button" className="btn btn-primary" onClick={onBack}>{backLabel}</button>
     {returnNotice && <p className="alert alert-success mt-3" role="status">{returnNotice}</p>}
-    {returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && showEstimate && <div className="mt-3"><ReturnEstimate receipt={receipt}
+    {!mixed && returnEstimate && !receipt.exchange && !pendingExchange && !restoredExchange.error && showEstimate && <div className="mt-3"><ReturnEstimate receipt={receipt}
       options={returnEstimate} /></div>}
-    {returnEstimate && (showExchange || pendingExchange) && !restoredExchange.error && <div className="mt-3">
+    {!mixed && returnEstimate && (showExchange || pendingExchange) && !restoredExchange.error && <div className="mt-3">
       <ExchangeEstimate receipt={receipt} options={returnEstimate} pending={pendingExchange} onPending={setPendingExchange} /></div>}
     {returnEstimate && <ReturnHistory receipt={receipt} options={returnEstimate}
       timeZone={receipt.timeZoneId ?? timeZone} />}
