@@ -431,6 +431,27 @@ public sealed class RetailProductTests
                 path + "/" + activeProductWithRetiredCategory))
             .GetProperty("salePrice").GetDecimal());
 
+        // A private product uses the same GTIN identity for creation, purchase lookup and POS scans.
+        var privateBarcodeId = await CreateId(owner, path, new
+        {
+            name = "Private barcode pack", sku = "PRIVATE-GTIN", barcode = "036000291452",
+            categoryId = generalId, unitId = itemId, salePrice = 30m, taxClassification = ""
+        });
+        foreach (var alias in new[] { "036000291452", "0036000291452", "00036000291452" })
+        {
+            var purchaseLookup = await owner.GetFromJsonAsync<JsonElement>(path + "?code=" + alias + "&status=active");
+            Assert.Equal(1, purchaseLookup.GetProperty("total").GetInt32());
+            Assert.Equal(privateBarcodeId, purchaseLookup.GetProperty("items")[0].GetProperty("id").GetInt64());
+            var barcodeLookup = await owner.GetFromJsonAsync<JsonElement>(path + "/lookup?barcode=" + alias);
+            Assert.Equal(privateBarcodeId, barcodeLookup.GetProperty("id").GetInt64());
+            var posLookup = await owner.GetFromJsonAsync<JsonElement>(
+                $"/api/businesses/{businessId}/cash-sales/products?locationId={locationId}&search={alias}&exact=true");
+            Assert.Single(posLookup.EnumerateArray());
+            Assert.Equal(privateBarcodeId, posLookup[0].GetProperty("id").GetInt64());
+            Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+                Product(sku: "PRIVATE-DUPLICATE", barcode: alias, category: generalId, unit: itemId))).StatusCode);
+        }
+
         // Bind this business to a paid plan with exactly one remaining product slot.
         using (var scope = factory.Services.CreateScope())
         {

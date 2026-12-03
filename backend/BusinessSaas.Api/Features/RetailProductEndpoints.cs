@@ -56,7 +56,7 @@ public static class RetailProductEndpoints
             {
                 var forms = GlobalProductEndpoints.BarcodeForms(exactCode);
                 query = query.Where(x => x.Sku == exactCode || x.Barcode == exactCode ||
-                    x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode));
+                    x.Barcode != null && forms.Contains(x.Barcode));
             }
             else if (term.Length > 0)
                 query = query.Where(x => x.Name.ToUpper().Contains(term) ||
@@ -126,7 +126,7 @@ public static class RetailProductEndpoints
 
             var forms = GlobalProductEndpoints.BarcodeForms(code);
             var matches = db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId && x.IsActive &&
-                (x.Barcode == code || x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode)));
+                (x.Barcode == code || x.Barcode != null && forms.Contains(x.Barcode)));
             var products = await ProductDetails(db, matches.OrderBy(x => x.Id).Take(2), businessId).ToListAsync(cancellationToken);
             return products.Count > 1 ? Results.Conflict(new { message = "Barcode matches multiple products. Select by SKU." }) :
                 products.Count == 0 ? Results.NotFound() : Results.Ok(products[0]);
@@ -158,12 +158,6 @@ public static class RetailProductEndpoints
             var barcode = NormalizeBarcode(request.Barcode);
             var barcodeForms = GlobalProductEndpoints.BarcodeForms(barcode);
 
-            if (!await ValidReferences(db, businessId, request.CategoryId, request.UnitId, request.BrandId, true))
-                return Results.BadRequest(new { message = "Select an active category and unit from this business." });
-
-            if (!await ValidConversions(db, businessId, request.UnitId, request.Conversions, []))
-                return Results.BadRequest(new { message = "Choose distinct active alternate units, valid conversion factors and positive optional sale prices." });
-
             var product = new RetailProduct
             {
                 BusinessId = businessId,
@@ -179,10 +173,16 @@ public static class RetailProductEndpoints
                 IsActive = request.IsActive ?? true
             };
 
-            ApplyConversions(product, request.Conversions);
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             try
             {
+                if (!await ValidReferences(db, businessId, request.CategoryId, request.UnitId, request.BrandId, true))
+                    return Results.BadRequest(new { message = "Select an active category and unit from this business." });
+
+                if (!await ValidConversions(db, businessId, request.UnitId, request.Conversions, []))
+                    return Results.BadRequest(new { message = "Choose distinct active alternate units, valid conversion factors and positive optional sale prices." });
+                ApplyConversions(product, request.Conversions);
+
                 // Validate equivalent GTIN representations inside the same serializable transaction.
                 if (await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
                     (x.Sku == sku || barcode != null && (x.Barcode == barcode ||
@@ -324,16 +324,9 @@ public static class RetailProductEndpoints
                     return Results.BadRequest(new { message = "Choose distinct active alternate units, valid conversion factors and positive optional sale prices." });
 
                 if (product.UnitId != request.UnitId &&
-                    (await db.RetailPurchaseOrderLines.AsNoTracking().AnyAsync(x => x.ProductId == productId) ||
-                     await db.RetailStockBalances.AsNoTracking().AnyAsync(x =>
-                         x.BusinessId == businessId && x.ProductId == productId) ||
-                     await db.RetailStockMovements.AsNoTracking().AnyAsync(x =>
-                         x.BusinessId == businessId && x.ProductId == productId) ||
-                     await db.RetailStockAdjustments.AsNoTracking().AnyAsync(x =>
-                         x.BusinessId == businessId && x.ProductId == productId) ||
-                     await db.Set<RetailCashSaleLine>().AsNoTracking().AnyAsync(x => x.ProductId == productId)))
+                    await InventoryPolicy.HasTransactionHistory(db, businessId, productId))
                     return Results.Conflict(new { message =
-                        "Stock unit cannot change after a purchase, stock entry, adjustment or sale. Create a new product for a different base unit." });
+                        "Stock unit cannot change after stock or document history exists. Create a new product for a different base unit." });
 
                 product.Name = request.Name!.Trim();
                 product.Sku = sku;

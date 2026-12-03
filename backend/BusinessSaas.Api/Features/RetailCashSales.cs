@@ -1086,15 +1086,15 @@ public static class RetailCashSales
         var forms = GlobalProductEndpoints.BarcodeForms(term);
         var matches = exact
             ? eligible.Where(x => x.Sku == term || x.Barcode == term ||
-                x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
+                x.Barcode != null && forms.Contains(x.Barcode))
                 .OrderBy(x => x.Id).Take(2)
             : term.Length == 0
                 ? eligible.OrderBy(x => x.Name).ThenBy(x => x.Id).Skip((page - 1) * 30).Take(30)
                 : eligible.Where(x => x.Name.ToUpper().Contains(term) ||
                     x.Sku.Contains(term) || x.Barcode == term ||
-                    x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
+                    x.Barcode != null && forms.Contains(x.Barcode))
                     .OrderByDescending(x => x.Barcode == term || x.Sku == term ||
-                        x.GlobalProductId != null && x.Barcode != null && forms.Contains(x.Barcode))
+                        x.Barcode != null && forms.Contains(x.Barcode))
                     .ThenBy(x => x.Name).ThenBy(x => x.Id).Skip((page - 1) * 30).Take(30);
         return Results.Ok(await ReadCheckoutProducts(db, matches, businessId, locationId, config, cancellationToken));
     }
