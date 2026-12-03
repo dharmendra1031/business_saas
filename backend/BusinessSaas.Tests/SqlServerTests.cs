@@ -4759,6 +4759,126 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId &&
                 x.SourceType == "Adjustment" && x.SourceId == recountId));
         }
+
+        // Maximum-sized real transfer, including failed dispatch rollback and all settlement kinds.
+        long[] scaleProducts;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var category = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var unit = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var products = Enumerable.Range(1, 50).Select(n => new RetailProduct
+            {
+                BusinessId = businessId, CategoryId = category, UnitId = unit,
+                Name = $"Transfer scale {n:D2}", Sku = $"TRANSFER-SCALE-{n:D2}", SalePrice = 5m
+            }).ToArray();
+            db.RetailProducts.AddRange(products);
+            await db.SaveChangesAsync();
+            scaleProducts = products.Select(x => x.Id).OrderBy(x => x).ToArray();
+        }
+        var openingTimer = System.Diagnostics.Stopwatch.StartNew();
+        var bulkOpening = await Post(owner, stock + "/locations/" + from + "/opening/bulk", new
+        {
+            items = scaleProducts.Select(pid => new { productId = pid, quantity = 2m, openingUnitCost = 1.01m }).ToArray()
+        });
+        Assert.Equal(HttpStatusCode.OK, bulkOpening.StatusCode);
+        output.WriteLine($"50-product stock transfer | bulk opening: {openingTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiRequest = new
+        {
+            fromLocationId = from, toLocationId = to, reason = "50-product transfer acceptance",
+            requestKey = "sql-transfer-scale-50", dispatchNow = true,
+            lines = scaleProducts.Select(pid => new { productId = pid, quantity = 1m }).ToArray()
+        };
+        var failedTransfer = await Post(owner, path, multiRequest with
+        {
+            requestKey = "sql-transfer-scale-rollback",
+            lines = scaleProducts.Select(pid => new { productId = pid, quantity = pid == scaleProducts[^1] ? 3m : 1m }).ToArray()
+        });
+        Assert.Equal(HttpStatusCode.Conflict, failedTransfer.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailStockTransfers.AnyAsync(x => x.BusinessId == businessId &&
+                x.RequestKey == "sql-transfer-scale-rollback"));
+            Assert.Equal(100m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == from && scaleProducts.Contains(x.ProductId)).SumAsync(x => x.Quantity));
+            Assert.Equal(101m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == from && scaleProducts.Contains(x.ProductId)).SumAsync(x => x.InventoryValue));
+            Assert.Equal(50, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && scaleProducts.Contains(x.ProductId)));
+        }
+        var dispatchTimer = System.Diagnostics.Stopwatch.StartNew();
+        var multi = await Post(owner, path, multiRequest);
+        Assert.Equal(HttpStatusCode.OK, multi.StatusCode);
+        output.WriteLine($"50-product stock transfer | dispatch: {dispatchTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiId = (await multi.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var multiPath = path + "/" + multiId;
+        var detailTimer = System.Diagnostics.Stopwatch.StartNew();
+        var multiDetail = await owner.GetFromJsonAsync<JsonElement>(multiPath);
+        output.WriteLine($"50-product stock transfer | detail: {detailTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiLines = multiDetail.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(50, multiLines.Length);
+        Assert.All(multiLines, l => Assert.Equal(1.01m, l.GetProperty("dispatchedValue").GetDecimal()));
+        var settlementTimer = System.Diagnostics.Stopwatch.StartNew();
+        for (var n = 0; n < multiLines.Length; n++)
+        {
+            var multiLineId = multiLines[n].GetProperty("id").GetInt64();
+            if (n == 0)
+            {
+                // Four fractional outcomes consume exactly one unit and 1.01 in value.
+                var outcomes = new[] { "Received", "Damaged", "Missing", "Returned" };
+                for (var k = 0; k < outcomes.Length; k++)
+                {
+                    Assert.Equal(HttpStatusCode.OK, (await Post(owner, multiPath + "/receive", new
+                    {
+                        lineId = multiLineId, quantity = 0.25m, kind = outcomes[k],
+                        reason = k == 0 ? "" : "Verified transit exception",
+                        requestKey = $"sql-transfer-scale-{n:D2}-{k:D2}", expectedRemaining = 1m - k * 0.25m
+                    })).StatusCode);
+                }
+            }
+            else
+            {
+                Assert.Equal(HttpStatusCode.OK, (await Post(owner, multiPath + "/receive", new
+                {
+                    lineId = multiLineId, quantity = 1m, kind = "Received", reason = "",
+                    requestKey = $"sql-transfer-scale-{n:D2}-00", expectedRemaining = 1m
+                })).StatusCode);
+            }
+        }
+        output.WriteLine($"50-product stock transfer | 53 settlement requests: {settlementTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiDone = await owner.GetFromJsonAsync<JsonElement>(multiPath);
+        Assert.Equal("Completed", multiDone.GetProperty("transfer").GetProperty("status").GetString());
+        Assert.All(multiDone.GetProperty("lines").EnumerateArray(), l =>
+        {
+            Assert.Equal(0m, l.GetProperty("remaining").GetDecimal());
+            Assert.Equal(0m, l.GetProperty("remainingValue").GetDecimal());
+        });
+        Assert.Empty((await owner.GetFromJsonAsync<JsonElement>(path + "/in-transit")).GetProperty("items").EnumerateArray());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balances = await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                scaleProducts.Contains(x.ProductId)).ToListAsync();
+            var movements = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                scaleProducts.Contains(x.ProductId)).ToListAsync();
+            var lineIds = multiLines.Select(l => l.GetProperty("id").GetInt64()).ToArray();
+            var receipts = await db.RetailStockTransferReceipts.Where(x => x.BusinessId == businessId &&
+                lineIds.Contains(x.TransferLineId)).ToListAsync();
+            Assert.Equal(100, balances.Count);
+            Assert.Equal(53, receipts.Count);
+            Assert.Equal(50m, receipts.Sum(x => x.Quantity));
+            Assert.Equal(50.50m, receipts.Sum(x => x.AllocatedValue));
+            Assert.Equal(99.5m, balances.Sum(x => x.Quantity));
+            Assert.Equal(100.49m, balances.Sum(x => x.InventoryValue));
+            Assert.Equal(101m, balances.Sum(x => x.InventoryValue) +
+                receipts.Where(x => x.Kind is "Damaged" or "Missing").Sum(x => x.AllocatedValue));
+            foreach (var balance in balances)
+            {
+                var ledger = movements.Where(x => x.LocationId == balance.LocationId && x.ProductId == balance.ProductId).ToArray();
+                Assert.Equal(balance.Quantity, ledger.Sum(x => x.QuantityChange));
+                Assert.Equal(balance.InventoryValue, ledger.Sum(x => x.MovementValue));
+            }
+        }
     }
 
     [Fact]
