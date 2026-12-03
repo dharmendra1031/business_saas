@@ -4,6 +4,7 @@ import { api, post, SessionExpiredError } from './api'
 import RetailStockAdjustments from './RetailStockAdjustments'
 import RetailStockTransfers from './RetailStockTransfers'
 import QuickOpeningStock from './QuickOpeningStock'
+import { openingValueCents, displayOpeningValue } from './stockQuantity'
 import { Boxes, MapPin, Search } from 'lucide-react'
 
 interface Location {
@@ -134,6 +135,8 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
   const [transfersOpen, setTransfersOpen] = useState(false)
   const [transferSource, setTransferSource] = useState<number | undefined>()
   const [quantity, setQuantity] = useState('')
+  const [openingCost, setOpeningCost] = useState('')
+  const openingValue = openingValueCents(quantity.trim(), openingCost.trim())
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [notice, setNotice] = useState('')
@@ -214,6 +217,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
     setOpening(item)
     setAdjusting(null)
     setQuantity('')
+    setOpeningCost('')
     setSaveError('')
     setNotice('')
   }
@@ -227,14 +231,21 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       setSaveError('Enter a non-negative quantity with up to three decimal places.')
       return
     }
-    if (!window.confirm(`Post opening stock of ${quantity} for ${opening.name}? This can only be done once.`))
+    if (openingCost.trim() && openingValue === null) {
+      setSaveError('Enter a valid non-negative purchase cost with up to two decimals. Maximum opening value is 9999999999.99.')
+      return
+    }
+    const costWarning = amount > 0 && !openingCost.trim()
+      ? ' Purchase cost is not entered; stock value and profit may remain unknown.' : ''
+    if (!window.confirm(`Post opening stock of ${quantity} for ${opening.name}? This can only be done once.${costWarning}`))
       return
 
     setSaving(true)
     setSaveError('')
     setNotice('')
     try {
-      await post(basePath + '/opening', { productId: opening.id, quantity: amount })
+      await post(basePath + '/opening', { productId: opening.id, quantity: amount,
+        ...(openingCost.trim() ? { openingUnitCost: Number(openingCost) } : {}) })
       setNotice(`Opening stock posted for ${opening.name}.`)
       setOpening(null)
       setReload(value => value + 1)
@@ -307,7 +318,14 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
               type="number" min="0" max="9999999999.999" step="0.001" required
               value={quantity} disabled={saving} onChange={event => setQuantity(event.target.value)} />
           </div>
+          <div>
+            <label className="form-label" htmlFor="stock-opening-cost">Unit purchase cost {opening.unitCode ? '/ ' + opening.unitCode : ''}</label>
+            <input id="stock-opening-cost" className="form-control" type="number" min="0" max="9999999999.99"
+              step="0.01" value={openingCost} disabled={saving} onChange={event => setOpeningCost(event.target.value)} />
+            <small className="field-help">Optional if cost is unknown. Enter actual opening purchase cost, not selling price.</small>
+          </div>
         </div>
+        <p className="mt-2">Opening value: <strong>{openingValue === null ? (Number(quantity) === 0 && quantity.trim() ? '0.00' : 'Cost unknown') : displayOpeningValue(openingValue)}</strong></p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
             disabled={saving} onClick={() => { setOpening(null); setSaveError('') }}>Cancel</button>

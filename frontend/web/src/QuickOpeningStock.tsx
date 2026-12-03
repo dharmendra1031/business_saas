@@ -1,26 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, post, UncertainWriteError, ApiResponseError } from './api'
+import { openingValueCents, displayOpeningValue as display } from './stockQuantity'
 
 interface Product { id: number; name: string; sku: string; unitCode?: string | null }
 interface Page { items: Product[]; total: number; pageSize: number }
 interface Row { product: Product; quantity: string; cost: string }
 interface Result { created: number; retained: number; totalOpeningValue: number }
 const limit = 50
-function scaled(value: string, digits: number): bigint | null {
-  if (!/^\d+(?:\.\d+)?$/.test(value)) return null
-  const [whole, fraction = ''] = value.split('.')
-  if (fraction.length > digits || whole.length > 10) return null
-  return BigInt(whole + fraction.padEnd(digits, '0'))
-}
-function valueCents(row: Row): bigint | null {
-  const q = scaled(row.quantity, 3), c = scaled(row.cost, 2)
-  if (q === null || c === null || q > 9999999999999n || c > 999999999999n) return null
-  const value = (q * c + 500n) / 1000n
-  return value <= 999999999999n ? value : null
-}
-function display(value: bigint) {
-  return (value / 100n).toString() + '.' + (value % 100n).toString().padStart(2, '0')
-}
+function valueCents(row: Row): bigint | null { return openingValueCents(row.quantity, row.cost) }
 export default function QuickOpeningStock({ path, locationName, onClose, onPosted, onTransfer }: {
   path: string; locationName: string; onClose: () => void; onPosted: () => void; onTransfer?: () => void
 }) {
