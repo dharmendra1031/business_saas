@@ -146,6 +146,16 @@ public static class RetailCashSales
         return Results.Ok(Receipt(sale, returns, exchange: exchange));
     }
 
+    private static bool HasNewPaymentMethod(RetailCashSale sale) =>
+        sale.InitialUpiAmount > 0m || (sale.CreditDueDate.HasValue && sale.InitialCashAmount > 0m);
+
+    private static string PaymentMethod(bool credit, decimal? cash, decimal? upi) =>
+        upi > 0m ? credit || cash > 0m ? "Mixed" : "UPI" :
+        credit ? cash > 0m ? "Mixed" : "Credit" : "Cash";
+
+    private static IResult PaymentWorkflowPending() => Results.Conflict(new {
+        code = "PAYMENT_WORKFLOW_PENDING", message = "This payment requires the new refund, exchange or print workflow." });
+
     private static object Receipt(RetailCashSale sale, IReadOnlyList<RetailCashReturnLine>? returns = null,
         decimal creditPaid = 0m, RetailCashReturn? exchange = null)
     {
@@ -159,10 +169,10 @@ public static class RetailCashSales
             sale.InitialCashAmount, sale.InitialUpiAmount,
             Subtotal = sale.Total + sale.DiscountAmount, sale.CurrencyCode, sale.CustomerId, sale.CustomerName,
             sale.BusinessName, sale.LocationName, sale.TimeZoneId, sale.CreditDueDate,
-            paymentMethod = sale.CreditDueDate.HasValue ? "Credit" : "Cash",
+            paymentMethod = PaymentMethod(sale.CreditDueDate.HasValue, sale.InitialCashAmount, sale.InitialUpiAmount),
             settlement.Outstanding, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
             settlement.PaymentStatus,
-            printAvailable = OperatingSystem.IsWindows(),
+            printAvailable = OperatingSystem.IsWindows() && !HasNewPaymentMethod(sale),
             Exchange = exchange is null ? null : new { OriginalSaleId = exchange.SaleId, ReturnId = exchange.Id,
                 ReturnTotal = exchange.Total, Difference = exchange.NetCashSettlement },
             PostedAtUtc = DateTime.SpecifyKind(sale.PostedAtUtc, DateTimeKind.Utc),
@@ -206,6 +216,7 @@ public static class RetailCashSales
             .SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
                 x.LocationId == locationId && (ownerOnly || x.CashierId == actor), context.RequestAborted);
         if (sale is null) return Results.NotFound();
+        if (HasNewPaymentMethod(sale)) return PaymentWorkflowPending();
         var exchange = credit ? null : await db.RetailCashReturns.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.ReplacementSaleId == sale.Id, context.RequestAborted);
         if (exchange is not null && !await CashOnly(db).AnyAsync(x => x.Id == exchange.SaleId &&
@@ -291,6 +302,7 @@ public static class RetailCashSales
             .Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
                 x.LocationId == request.LocationId);
         if (sale is null) return Results.NotFound();
+        if (HasNewPaymentMethod(sale)) return PaymentWorkflowPending();
         if (await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId && x.ReplacementSaleId == receiptId))
             return Results.Conflict(new { message = "Replacement invoice returns require reconciliation." });
         if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
@@ -446,6 +458,7 @@ public static class RetailCashSales
                     x.CashierId == actor && x.RequestKey == posting.RequestKey))
                     return Results.Conflict(new { message = "Exchange key belongs to an existing sale." });
             }
+            if (HasNewPaymentMethod(original)) return PaymentWorkflowPending();
             if (InventoryPolicy.HasUntrackedLines(original) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
             // Returns of replacement invoices are a separate settlement policy.
@@ -799,6 +812,7 @@ public static class RetailCashSales
             }
             if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
+            if (HasNewPaymentMethod(sale)) return PaymentWorkflowPending();
             if (!shop.ReturnsEnabled || (!credit && !shop.CashRefundEnabled))
                 return Results.Conflict(new { code = "REFUND_METHOD_DISABLED",
                     message = "Returns or this refund method are disabled in business settings." });
@@ -996,9 +1010,10 @@ public static class RetailCashSales
                         x.InitialCashAmount, x.InitialUpiAmount, paid.GetValueOrDefault(x.Id), returnedAmounts.GetValueOrDefault(x.Id));
                     return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
                         x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
-                        x.Status, PaymentMethod = x.CreditDueDate == null ? "Cash" : "Credit",
+                        x.Status, PaymentMethod = PaymentMethod(x.CreditDueDate.HasValue, x.InitialCashAmount, x.InitialUpiAmount),
                         settlement.PaymentStatus, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
-                        settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() };
+                        settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() &&
+                            !(x.InitialUpiAmount > 0m || x.CreditDueDate.HasValue && x.InitialCashAmount > 0m) };
                 }),
                 hasMore = (long)page * pageSize < total });
         }
@@ -1177,7 +1192,9 @@ public static class RetailCashSales
 
     public sealed record CashRequest(long LocationId, decimal Tendered, string RequestKey,
         List<Item>? Lines = null, long ProductId = 0, decimal Quantity = 0, decimal ExpectedUnitPrice = 0,
-        long? CustomerId = null, int? PricingRevision = null, decimal DiscountAmount = 0m);
+        long? CustomerId = null, int? PricingRevision = null, decimal DiscountAmount = 0m,
+        decimal? CashAmount = null, decimal? UpiAmount = null, bool UpiReceivedConfirmed = false,
+        decimal? ExpectedTotal = null);
 
     public sealed record Item(long ProductId, decimal Quantity, decimal ExpectedUnitPrice,
         long? UnitId = null, decimal? ExpectedFactor = null, string? ExpectedBaseUnitCode = null,
@@ -1337,7 +1354,9 @@ public static class RetailCashSales
     }
 
     public sealed record CreditRequest(long LocationId, long CustomerId, string RequestKey,
-        DateOnly DueDate, List<Item>? Lines, int? PricingRevision = null, decimal DiscountAmount = 0m);
+        DateOnly DueDate, List<Item>? Lines, int? PricingRevision = null, decimal DiscountAmount = 0m,
+        decimal Tendered = 0m, decimal? CashAmount = null, decimal? UpiAmount = null,
+        bool UpiReceivedConfirmed = false, decimal? ExpectedTotal = null);
 
     private static Task<IResult> Post(long businessId, CashRequest request,
         ClaimsPrincipal user, AppDbContext db, HttpContext context, IConfiguration config) =>
@@ -1345,9 +1364,11 @@ public static class RetailCashSales
 
     private static Task<IResult> PostCredit(long businessId, CreditRequest request,
         ClaimsPrincipal user, AppDbContext db, HttpContext context, IConfiguration config) =>
-        PostSale(businessId, new CashRequest(request.LocationId, 0m, request.RequestKey,
+        PostSale(businessId, new CashRequest(request.LocationId, request.Tendered, request.RequestKey,
             request.Lines, CustomerId: request.CustomerId, PricingRevision: request.PricingRevision,
-            DiscountAmount: request.DiscountAmount), request.DueDate, user, db, context, config);
+            DiscountAmount: request.DiscountAmount, CashAmount: request.CashAmount,
+            UpiAmount: request.UpiAmount, UpiReceivedConfirmed: request.UpiReceivedConfirmed,
+            ExpectedTotal: request.ExpectedTotal), request.DueDate, user, db, context, config);
 
     internal static bool ValidSaleItems(List<Item> items) =>
         !(items.Count is < 1 or > 100 || items.Any(x => x is null || x.ProductId <= 0 || x.Quantity is < 0.001m or > 1000000m ||
@@ -1438,19 +1459,24 @@ public static class RetailCashSales
         ClaimsPrincipal user, AppDbContext db, HttpContext context, IConfiguration config)
     {
         var isCredit = dueDate.HasValue;
+        var explicitPayment = request.CashAmount.HasValue || request.UpiAmount.HasValue ||
+            request.UpiReceivedConfirmed || request.ExpectedTotal.HasValue;
         var started = Stopwatch.GetTimestamp();
         if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
             return Results.NotFound();
         var items = request.Lines ?? [new Item(request.ProductId, request.Quantity, request.ExpectedUnitPrice)];
         if (request.CustomerId is <= 0 || (isCredit && request.CustomerId is null) || !ValidSaleItems(items) || string.IsNullOrWhiteSpace(request.RequestKey) || request.RequestKey.Length is < 12 or > 80 ||
             request.Tendered < 0 || request.Tendered > 9999999999999999.99m ||
-            decimal.Round(request.Tendered, 2) != request.Tendered)
-            return Results.BadRequest(new { message = "Check the quantity and cash received." });
+            decimal.Round(request.Tendered, 2) != request.Tendered ||
+            (!explicitPayment && isCredit && request.Tendered != 0m) ||
+            (explicitPayment && !RetailInitialPayment.ValidRequest(request.CashAmount, request.UpiAmount,
+                request.ExpectedTotal, request.UpiReceivedConfirmed)))
+            return Results.BadRequest(new { message = "Check the quantity and confirmed payment amounts." });
 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         try
         {
-            var shop = await Shop(db, businessId, actor, request.LocationId, ownerOnly: isCredit);
+            var shop = await Shop(db, businessId, actor, request.LocationId, ownerOnly: isCredit || explicitPayment);
             if (shop is null) return Results.NotFound();
             var previous = await db.RetailCashSales.AsNoTracking().Include(x => x.Lines).SingleOrDefaultAsync(x =>
                 x.BusinessId == businessId && x.CashierId == actor && x.RequestKey == request.RequestKey);
@@ -1460,6 +1486,9 @@ public static class RetailCashSales
                     return Results.Conflict(new { message = "This receipt key belongs to an exchange." });
                 if (previous.LocationId != request.LocationId || previous.Tendered != request.Tendered ||
                     previous.CreditDueDate != dueDate ||
+                    (explicitPayment ? previous.Total != request.ExpectedTotal ||
+                        previous.InitialCashAmount != request.CashAmount || previous.InitialUpiAmount != request.UpiAmount
+                        : HasNewPaymentMethod(previous)) ||
                     previous.CustomerId != request.CustomerId ||
                     previous.DiscountAmount != request.DiscountAmount ||
                     (request.PricingRevision.HasValue && previous.PricingRevision != request.PricingRevision) ||
@@ -1473,10 +1502,15 @@ public static class RetailCashSales
                     $"sale-replay;dur={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}");
                 return isCredit ? await ReadCreditReceipt(db, previous) : await ReadCashReceipt(db, previous);
             }
+            // Local development opt-in only. Do not expose payment methods in the production POS
+            // until refund, reporting, RDLC and end-to-end acceptance are complete.
+            if (explicitPayment && (!context.RequestServices.GetRequiredService<IWebHostEnvironment>().IsDevelopment() ||
+                !config.GetValue<bool>("RetailPayments:DevelopmentPostingEnabled")))
+                return Results.Conflict(new { code = "PAYMENT_NOT_RELEASED", message = "Mixed payment posting is not released." });
             if (isCredit && (!config.GetValue<bool>("RetailCredit:PostingEnabled") ||
                 !config.GetValue<bool>("RetailCredit:CollectionsEnabled") || !shop.CreditSalesEnabled))
                 return Results.Conflict(new { code = "CREDIT_NOT_RELEASED", message = "Credit sales are not enabled." });
-            if (!isCredit && !shop.CashSalesEnabled)
+            if ((!explicitPayment && !isCredit || explicitPayment && request.CashAmount > 0m) && !shop.CashSalesEnabled)
                 return Results.Conflict(new { code = "CASH_SALES_DISABLED",
                     message = "Cash sales are disabled by the business owner." });
 
@@ -1513,9 +1547,19 @@ public static class RetailCashSales
             var (pricingError, _) = await ApplyPricing(db, shop, request.LocationId, sale, items,
                 request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;
+            if (explicitPayment && request.ExpectedTotal != sale.Total)
+                return Results.Conflict(new { code = "PAYMENT_TOTAL_CHANGED", message = "Invoice total changed. Review the payment before posting." });
+            var payment = RetailInitialPayment.TryCreate(sale.Total,
+                explicitPayment ? request.CashAmount!.Value : isCredit ? 0m : sale.Total,
+                explicitPayment ? request.UpiAmount!.Value : 0m, request.Tendered, isCredit);
+            if (payment is null)
+                return Results.BadRequest(new { message = explicitPayment ? "Payment allocations do not match the invoice total." : "Cash received is less than the basket total or the payment is invalid." });
+            if (payment.Upi > 0m && !shop.UpiPaymentsEnabled ||
+                isCredit && payment.Cash + payment.Upi > 0m && !shop.PartialPaymentsEnabled)
+                return Results.Conflict(new { code = "PAYMENT_METHOD_DISABLED", message = "This payment method is disabled by the business owner." });
             if (isCredit)
             {
-                // Conservative isolated pilot: fully unpaid, positive explicit limit,
+                // Positive explicit credit limit,
                 // no overdue credit, and a due date within one year of the business day.
                 var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
                     TimeZoneInfo.FindSystemTimeZoneById(shop.TimeZoneId)));
@@ -1534,18 +1578,12 @@ public static class RetailCashSales
                 var paid = await CreditCollections.CustomerPayments(db, businessId, customer.Id).SumAsync(x => (decimal?)x.Amount) ?? 0m;
                 var credited = await CreditCollections.CustomerReturns(db, businessId, customer.Id).SumAsync(x => (decimal?)x.Total) ?? 0m;
                 var outstanding = billed - paid - credited;
-                if (customer!.CreditLimit <= 0 || sale.Total > customer.CreditLimit - outstanding)
+                if (customer!.CreditLimit <= 0 || payment.Outstanding > customer.CreditLimit - outstanding)
                     return Results.Conflict(new { code = "CREDIT_LIMIT_EXCEEDED", message = "Customer credit limit would be exceeded." });
             }
-            // The current endpoints still accept only fully paid cash or fully unpaid
-            // credit. Persist their actual allocations inside the existing transaction.
-            var payment = RetailInitialPayment.TryCreate(sale.Total,
-                isCredit ? 0m : sale.Total, 0m, request.Tendered, isCredit);
-            if (payment is null)
-                return Results.BadRequest(new { message = "Cash received is less than the basket total or the payment is invalid." });
             sale.InitialCashAmount = payment.Cash;
             sale.InitialUpiAmount = payment.Upi;
-            if (!isCredit)
+            if (payment.Cash > 0m || (!isCredit && !explicitPayment))
             {
                 var (registerId, registerError) = await RetailCashRegister.PostingSession(db, config,
                     businessId, sale.LocationId, actor, sale.CurrencyCode);

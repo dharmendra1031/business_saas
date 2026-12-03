@@ -4,11 +4,18 @@ namespace BusinessSaas.Api.Features;
 // change, whereas Cash is the actual amount retained in the register.
 public sealed record RetailInitialPayment(decimal Cash, decimal Upi, decimal Outstanding, decimal Change)
 {
+    public static bool ValidRequest(decimal? cash, decimal? upi, decimal? expectedTotal, bool upiConfirmed) =>
+        cash.HasValue && upi.HasValue && expectedTotal.HasValue &&
+        Valid(cash.Value) && Valid(upi.Value) && Valid(expectedTotal.Value) &&
+        upiConfirmed == (upi.Value > 0m);
+
+    private const decimal MaxAmount = 9999999999999999.99m;
+    private static bool Valid(decimal amount) =>
+        amount >= 0m && amount <= MaxAmount && decimal.Round(amount, 2) == amount;
+
     public static RetailInitialPayment? TryCreate(decimal total, decimal cash, decimal upi,
         decimal tendered, bool hasCredit)
     {
-        const decimal max = 9999999999999999.99m;
-        static bool Valid(decimal amount) => amount >= 0m && amount <= max && decimal.Round(amount, 2) == amount;
         if (!Valid(total) || !Valid(cash) || !Valid(upi) || !Valid(tendered) ||
             cash > total || upi > total - cash || tendered < cash ||
             (cash == 0m && tendered != 0m && (total != 0m || hasCredit)))

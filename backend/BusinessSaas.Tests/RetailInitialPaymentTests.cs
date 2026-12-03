@@ -36,6 +36,18 @@ public sealed class RetailInitialPaymentTests
     public void Invalid_allocations_are_rejected(int total, int cash, int upi, int tendered, bool credit) =>
         Assert.Null(RetailInitialPayment.TryCreate(total, cash, upi, tendered, credit));
 
+    [Theory]
+    [InlineData(300, 400, 1000, true, true)]
+    [InlineData(300, 400, 1000, false, false)]
+    [InlineData(300, 0, 1000, false, true)]
+    [InlineData(300, 0, 1000, true, false)]
+    [InlineData(null, 400, 1000, true, false)]
+    [InlineData(300, 400, null, true, false)]
+    [InlineData(-1, 400, 1000, true, false)]
+    public void Explicit_payment_requires_complete_confirmed_amounts(int? cash, int? upi,
+        int? total, bool confirmed, bool valid) =>
+        Assert.Equal(valid, RetailInitialPayment.ValidRequest(cash, upi, total, confirmed));
+
     [Fact]
     public void Subcent_amount_is_rejected() =>
         Assert.Null(RetailInitialPayment.TryCreate(1m, 0.001m, 0.999m, 1m, false));

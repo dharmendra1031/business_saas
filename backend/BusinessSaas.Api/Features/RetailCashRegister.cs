@@ -260,10 +260,13 @@ public static class RetailCashRegister
         // Reject inconsistent links rather than silently excluding financial records.
         if (await linkedSales.AnyAsync(x => x.BusinessId != businessId || x.LocationId != locationId ||
                 x.CurrencyCode != session.CurrencyCode || x.CashierId != session.ActorUserId ||
-                x.CreditDueDate != null || x.PostedAtUtc < session.OpenedAtUtc ||
+                (x.CreditDueDate != null && (x.InitialCashAmount == null || x.InitialCashAmount <= 0m)) ||
+                x.PostedAtUtc < session.OpenedAtUtc ||
                 (x.InitialCashAmount == null) != (x.InitialUpiAmount == null) ||
                 (x.InitialCashAmount != null && (x.InitialCashAmount < 0m ||
-                    x.InitialUpiAmount < 0m || x.InitialCashAmount + x.InitialUpiAmount != x.Total ||
+                    x.InitialUpiAmount < 0m ||
+                    (x.CreditDueDate == null && x.InitialCashAmount + x.InitialUpiAmount != x.Total) ||
+                    (x.CreditDueDate != null && x.InitialCashAmount + x.InitialUpiAmount >= x.Total) ||
                     x.InitialCashAmount > x.Tendered)) ||
                 x.PostedAtUtc > cutoff ||
                 returns.Any(r => r.ReplacementSaleId == x.Id &&
