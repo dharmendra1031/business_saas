@@ -77,40 +77,64 @@ public static class RetailAdjustmentEndpoints
             if (request.SystemQuantity == request.CountedQuantity)
                 return Results.BadRequest(new { message = "No difference found in the stock count." });
 
-            var mode = await db.RetailProducts.AsNoTracking().Where(x => x.Id == request.ProductId &&
-                x.BusinessId == businessId && x.IsActive).Select(x => x.InventoryMode).SingleOrDefaultAsync();
-            if (mode is null) return Results.NotFound();
-            if (mode != "StockManaged")
-                return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
-                    message = "Stock adjustments require a stock-managed product." });
-
-            var current = await db.RetailStockBalances.AsNoTracking()
-                .Where(x => x.BusinessId == businessId && x.LocationId == locationId
-                    && x.ProductId == request.ProductId)
-                .Select(x => (decimal?)x.Quantity).SingleOrDefaultAsync();
-
-            if (current is null)
-                return Results.Conflict(new { message = "Post opening stock before creating an adjustment." });
-            if (current.Value != request.SystemQuantity)
-                return Results.Conflict(new { message = "Stock changed. Reload and recount before submitting." });
-
-            var adjustment = new RetailStockAdjustment
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
             {
-                BusinessId = businessId,
-                LocationId = locationId,
-                ProductId = request.ProductId,
-                SystemQuantity = current.Value,
-                CountedQuantity = request.CountedQuantity,
-                Reason = reason,
-                Remarks = remarks,
-                RequestedByUserId = UserId(user)
-            };
-            db.RetailStockAdjustments.Add(adjustment);
-            await db.SaveChangesAsync();
-            return Results.Created(
-                $"/api/businesses/{businessId}/stock/locations/{locationId}/adjustments/{adjustment.Id}",
-                new { adjustment.Id, adjustment.Status, adjustment.SystemQuantity,
-                    adjustment.CountedQuantity });
+                var mode = await db.RetailProducts.AsNoTracking().Where(x => x.Id == request.ProductId &&
+                    x.BusinessId == businessId && x.IsActive).Select(x => x.InventoryMode).SingleOrDefaultAsync();
+                if (mode is null) return Results.NotFound();
+                if (mode != "StockManaged")
+                    return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                        message = "Stock adjustments require a stock-managed product." });
+
+                var current = await db.RetailStockBalances.AsNoTracking()
+                    .Where(x => x.BusinessId == businessId && x.LocationId == locationId
+                        && x.ProductId == request.ProductId)
+                    .Select(x => (decimal?)x.Quantity).SingleOrDefaultAsync();
+
+                if (current is null)
+                    return Results.Conflict(new { message = "Post opening stock before creating an adjustment." });
+                if (current.Value != request.SystemQuantity)
+                    return Results.Conflict(new { message = "Stock changed. Reload and recount before submitting." });
+
+                var actor = UserId(user);
+                // A retry of the same outstanding count must not create a second approval voucher.
+                var existing = await db.RetailStockAdjustments.AsNoTracking()
+                    .Where(x => x.BusinessId == businessId && x.LocationId == locationId &&
+                        x.ProductId == request.ProductId && x.RequestedByUserId == actor &&
+                        x.SystemQuantity == request.SystemQuantity && x.CountedQuantity == request.CountedQuantity &&
+                        x.Reason == reason && x.Remarks == remarks &&
+                        (x.Status == "Pending Approval" || x.Status == "Approved"))
+                    .OrderByDescending(x => x.Id).FirstOrDefaultAsync();
+                if (existing is not null)
+                {
+                    await transaction.CommitAsync();
+                    return Results.Ok(new { existing.Id, existing.Status, existing.SystemQuantity, existing.CountedQuantity });
+                }
+
+                var adjustment = new RetailStockAdjustment
+                {
+                    BusinessId = businessId,
+                    LocationId = locationId,
+                    ProductId = request.ProductId,
+                    SystemQuantity = current.Value,
+                    CountedQuantity = request.CountedQuantity,
+                    Reason = reason,
+                    Remarks = remarks,
+                    RequestedByUserId = actor
+                };
+                db.RetailStockAdjustments.Add(adjustment);
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Results.Created(
+                    $"/api/businesses/{businessId}/stock/locations/{locationId}/adjustments/{adjustment.Id}",
+                    new { adjustment.Id, adjustment.Status, adjustment.SystemQuantity,
+                        adjustment.CountedQuantity });
+            }
+            catch (Exception error) when (StockPosting.IsSqlConflict(error))
+            {
+                return Results.Conflict(new { message = "Stock or adjustment is being updated. Refresh and retry." });
+            }
         });
 
         group.MapPost("/{adjustmentId:long}/review", async (long businessId, long locationId,

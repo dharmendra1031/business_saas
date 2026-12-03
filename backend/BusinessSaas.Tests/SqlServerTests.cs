@@ -2877,11 +2877,18 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         });
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, $"{prefix}/stock/locations/{branchId}/opening",
             new { productId = adjustmentProduct, quantity = 1m, openingUnitCost = originalBranchValue })).StatusCode);
-        var positiveAdjustment = await Created(adjustmentPath, new {
+        var positiveRequest = new {
             productId = adjustmentProduct, systemQuantity = 1m, countedQuantity = 2.25m, reason = "Physical Count"
-        });
+        };
+        var positiveAdjustment = await Created(adjustmentPath, positiveRequest);
+        var positiveRetry = await Post(owner, adjustmentPath, positiveRequest);
+        Assert.Equal(HttpStatusCode.OK, positiveRetry.StatusCode);
+        Assert.Equal(positiveAdjustment, (await positiveRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         var positivePath = $"{adjustmentPath}/{positiveAdjustment}";
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/review", new { approve = true })).StatusCode);
+        var approvedPositiveRetry = await Post(owner, adjustmentPath, positiveRequest);
+        Assert.Equal(HttpStatusCode.OK, approvedPositiveRetry.StatusCode);
+        Assert.Equal(positiveAdjustment, (await approvedPositiveRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, positivePath + "/post", new { unitCost = 6.124m })).StatusCode);
         var costRequest = new { unitCost = 6.124m, costEvidence = "Supplier invoice 123" };
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);

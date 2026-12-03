@@ -190,6 +190,9 @@ public sealed class RetailStockTests
         var adjustmentId = (await submitted.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("id").GetInt64();
         Assert.True(adjustmentId > 0);
+        var submittedRetry = await Send(manager, HttpMethod.Post, adjustments, adjustRequest);
+        Assert.Equal(HttpStatusCode.OK, submittedRetry.StatusCode);
+        Assert.Equal(adjustmentId, (await submittedRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
 
         Assert.Equal(HttpStatusCode.NotFound,
             (await Send(manager, HttpMethod.Post, adjustments + "/" + adjustmentId + "/review",
@@ -227,6 +230,9 @@ public sealed class RetailStockTests
         Assert.Equal(HttpStatusCode.Conflict,
             (await Send(owner, HttpMethod.Post, adjustments + "/" + adjustmentId + "/review",
                 new { approve = true })).StatusCode);
+        var approvedRetry = await Send(manager, HttpMethod.Post, adjustments, adjustRequest);
+        Assert.Equal(HttpStatusCode.OK, approvedRetry.StatusCode);
+        Assert.Equal(adjustmentId, (await approvedRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
 
         Assert.Equal(HttpStatusCode.OK,
             (await Send(owner, HttpMethod.Post, adjustments + "/" + adjustmentId + "/post",
