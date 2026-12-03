@@ -281,9 +281,10 @@ public static class RetailCashSales
     private static async Task<IResult> EstimateReturnCore(long businessId, long receiptId,
         ReturnEstimateRequest request, ClaimsPrincipal user, AppDbContext db, IConfiguration config, bool credit)
     {
-        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
-            await Shop(db, businessId, actor, request.LocationId, ownerOnly: true) is null)
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor))
             return Results.NotFound();
+        var shop = await Shop(db, businessId, actor, request.LocationId, ownerOnly: true);
+        if (shop is null) return Results.NotFound();
 
         var sale = await db.RetailCashSales.AsNoTracking().Where(x => (x.CreditDueDate != null) == credit)
             .Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId &&
@@ -326,7 +327,7 @@ public static class RetailCashSales
             if (total > sale.Total - paid - earlier.Sum(x => x.Amount))
                 return Results.Conflict(new { message = "Return exceeds unpaid credit. A separate refund settlement is required." });
         }
-        return Results.Ok(new { receiptId, sale.CurrencyCode, total, lines = estimates, canPost = ReturnEnabled(config, credit) });
+        return Results.Ok(new { receiptId, sale.CurrencyCode, total, lines = estimates, canPost = ReturnEnabled(config, credit) && shop.ReturnsEnabled && (credit || shop.CashRefundEnabled) });
     }
 
     public sealed record ExchangeEstimateRequest(long LocationId, List<ReturnItem>? Returns, List<Item>? Replacements,
@@ -432,7 +433,7 @@ public static class RetailCashSales
                     return Results.Ok(ExchangeReceipt(prior, saved));
                 }
                 if (!config.GetValue<bool>("RetailExchanges:PostingEnabled") ||
-                    !config.GetValue<bool>("RetailReturns:PostingEnabled") || !shop.CashSalesEnabled)
+                    !config.GetValue<bool>("RetailReturns:PostingEnabled") || !shop.CashSalesEnabled || !shop.ReturnsEnabled)
                     return Results.Conflict(new { message = "Exchange posting is not enabled on this development host." });
                 var subscription = await db.BusinessSubscriptions.AsNoTracking()
                     .SingleOrDefaultAsync(x => x.BusinessId == businessId);
@@ -515,6 +516,8 @@ public static class RetailCashSales
             var difference = replacement.Total - returnTotal;
             if (posting is not null)
             {
+                if (difference < 0m && !shop.CashRefundEnabled)
+                    return Results.Conflict(new { code = "REFUND_METHOD_DISABLED", message = "Cash refunds are disabled in business settings." });
                 if (difference != posting.ExpectedSettlement)
                     return Results.Conflict(new { message = "Exchange settlement changed. Recalculate before recording." });
                 replacement.BusinessId = businessId;
@@ -568,6 +571,7 @@ public static class RetailCashSales
             }
             var canPost = config.GetValue<bool>("RetailExchanges:PostingEnabled") &&
                 config.GetValue<bool>("RetailReturns:PostingEnabled") && shop.CashSalesEnabled &&
+                shop.ReturnsEnabled && (difference >= 0m || shop.CashRefundEnabled) &&
                 await db.BusinessSubscriptions.AsNoTracking().AnyAsync(x => x.BusinessId == businessId &&
                     (x.Status == "Trial" && x.TrialEndsAtUtc > DateTime.UtcNow ||
                      x.Status == "Active" && x.PaidStartsAtUtc <= DateTime.UtcNow &&
@@ -774,8 +778,8 @@ public static class RetailCashSales
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         try
         {
-            if (await Shop(db, businessId, actor, request.LocationId, ownerOnly: true) is null)
-                return Results.NotFound();
+            var shop = await Shop(db, businessId, actor, request.LocationId, ownerOnly: true);
+            if (shop is null) return Results.NotFound();
             var sale = await db.RetailCashSales.AsNoTracking().Where(x => (x.CreditDueDate != null) == credit)
                 .Include(x => x.Lines).SingleOrDefaultAsync(x => x.Id == receiptId && x.BusinessId == businessId && x.LocationId == request.LocationId);
             if (sale is null) return Results.NotFound();
@@ -792,6 +796,9 @@ public static class RetailCashSales
             }
             if (InventoryPolicy.HasUntrackedLines(sale) && !InventoryPolicy.UntrackedEnabled(config))
                 return InventoryPolicy.PendingWorkflow();
+            if (!shop.ReturnsEnabled || (!credit && !shop.CashRefundEnabled))
+                return Results.Conflict(new { code = "REFUND_METHOD_DISABLED",
+                    message = "Returns or this refund method are disabled in business settings." });
             if (!ReturnEnabled(config, credit))
                 return Results.Conflict(new { message = "Return posting is not enabled on this development host." });
             // Recheck mutable write access inside the posting transaction for both

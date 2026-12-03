@@ -88,6 +88,8 @@ public sealed class Business
     public bool CashSalesEnabled { get; set; } = true;
     public bool CashRegisterEnabled { get; set; } = true;
     public bool CreditSalesEnabled { get; set; }
+    public bool ReturnsEnabled { get; set; } = true;
+    public bool CashRefundEnabled { get; set; } = true;
     public int BillingSettingsRevision { get; set; }
     // Default for future product creation; never changes existing products implicitly.
     public string DefaultInventoryMode { get; set; } = "StockManaged";

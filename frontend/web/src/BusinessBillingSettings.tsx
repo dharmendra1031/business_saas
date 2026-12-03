@@ -21,6 +21,8 @@ interface BillingSettings extends PricingSettings {
   cashSalesEnabled: boolean
   cashRegisterEnabled?: boolean
   creditSalesEnabled: boolean
+  returnsEnabled?: boolean
+  cashRefundEnabled?: boolean
   creditAvailable: boolean
   revision: number
   salesPaused: boolean
@@ -37,6 +39,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [cashEnabled, setCashEnabled] = useState(true)
   const [registerEnabled, setRegisterEnabled] = useState(true)
   const [creditEnabled, setCreditEnabled] = useState(false)
+  const [returnsEnabled, setReturnsEnabled] = useState(true)
+  const [cashRefundEnabled, setCashRefundEnabled] = useState(true)
   const [pricing, setPricing] = useState<PricingSettings | null>(null)
   const [inventoryMode, setInventoryMode] = useState<'StockManaged' | 'Untracked'>('StockManaged')
   const [reason, setReason] = useState('')
@@ -46,7 +50,9 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
   const [needsRefresh, setNeedsRefresh] = useState(false)
   const changed = !!settings && !!pricing && (cashEnabled !== settings.cashSalesEnabled ||
     (settings.cashRegisterEnabled !== undefined && registerEnabled !== settings.cashRegisterEnabled) ||
-    creditEnabled !== settings.creditSalesEnabled || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
+    creditEnabled !== settings.creditSalesEnabled ||
+    returnsEnabled !== (settings.returnsEnabled ?? true) ||
+    cashRefundEnabled !== (settings.cashRefundEnabled ?? true) || pricingSwitches.some(([key]) => pricing[key] !== settings[key]) ||
     pricing.discountType !== settings.discountType || pricing.maximumDiscountLimit !== settings.maximumDiscountLimit ||
     (!!settings.inventoryModesAvailable && inventoryMode !== (settings.defaultInventoryMode ?? 'StockManaged')))
 
@@ -63,6 +69,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
         setCashEnabled(result.cashSalesEnabled)
         setRegisterEnabled(result.cashRegisterEnabled ?? true)
         setCreditEnabled(result.creditSalesEnabled)
+        setReturnsEnabled(result.returnsEnabled ?? true)
+        setCashRefundEnabled(result.cashRefundEnabled ?? true)
         setInventoryMode(result.defaultInventoryMode ?? 'StockManaged')
       })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : 'Unable to load settings.') })
@@ -85,6 +93,7 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
             cashSalesEnabled: cashEnabled,
             ...(settings.cashRegisterEnabled !== undefined ? { cashRegisterEnabled: registerEnabled } : {}),
             creditSalesEnabled: creditEnabled,
+            returnsEnabled, cashRefundEnabled,
             allowProductPriceEditing: pricing?.allowProductPriceEditing,
             preventSellingBelowCost: pricing?.preventSellingBelowCost,
             enableDiscount: pricing?.enableDiscount,
@@ -100,6 +109,8 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       setCashEnabled(result.settings.cashSalesEnabled)
       setRegisterEnabled(result.settings.cashRegisterEnabled ?? true)
       setCreditEnabled(result.settings.creditSalesEnabled)
+      setReturnsEnabled(result.settings.returnsEnabled ?? true)
+      setCashRefundEnabled(result.settings.cashRefundEnabled ?? true)
       setInventoryMode(result.settings.defaultInventoryMode ?? 'StockManaged')
       setReason('')
       onSaved()
@@ -172,6 +183,20 @@ export default function BusinessBillingSettings({ businessId, canOperate, onSave
       {!cashEnabled && creditEnabled && settings.creditAvailable && <p className="alert alert-warning" role="status">
         Cash checkout is off. Only the Owner can post credit sales.
       </p>}
+      {settings.returnsEnabled !== undefined && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>
+        <legend className="fs-6 fw-semibold">{t('refund.settings')}</legend>
+        <div className="form-check form-switch mb-2">
+          <input id="billing-returns-toggle" className="form-check-input" type="checkbox" checked={returnsEnabled}
+            onChange={event => setReturnsEnabled(event.target.checked)} />
+          <label htmlFor="billing-returns-toggle" className="form-check-label">{t('refund.enable')}</label>
+        </div>
+        <div className="form-check form-switch mb-2">
+          <input id="billing-cash-refund-toggle" className="form-check-input" type="checkbox" checked={cashRefundEnabled}
+            disabled={!returnsEnabled} onChange={event => setCashRefundEnabled(event.target.checked)} />
+          <label htmlFor="billing-cash-refund-toggle" className="form-check-label">{t('refund.cash')}</label>
+        </div>
+        <p className="small text-body-secondary mb-0">{t('refund.settingsHelp')}</p>
+      </fieldset>}
       {settings.inventoryModesAvailable && <fieldset className="mb-3" disabled={!canOperate || busy || needsRefresh}>
         <legend className="fs-6 fw-semibold">{t('inventory.title')}</legend>
         <label htmlFor="billing-inventory-mode" className="form-label">{t('inventory.defaultForNew')}</label>

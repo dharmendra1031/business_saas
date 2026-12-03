@@ -1,4 +1,8 @@
 {
+  "refund.settings": "المرتجعات والمبالغ المستردة",
+  "refund.enable": "تفعيل مرتجعات المبيعات",
+  "refund.cash": "السماح برد المبلغ نقدًا",
+  "refund.settingsHelp": "تظل الفواتير والمرتجعات المسجلة متاحة. يمكن للمالك فقط تسجيل المرتجعات في هذا الإصدار.",
   "pricing.sellingPrice": "سعر البيع",
   "pricing.discount": "مبلغ الخصم",
   "pricing.availableDiscount": "الخصم المتاح",

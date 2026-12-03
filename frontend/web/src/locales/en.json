@@ -1,4 +1,8 @@
 {
+  "refund.settings": "Returns & refunds",
+  "refund.enable": "Enable sales returns",
+  "refund.cash": "Allow cash refunds",
+  "refund.settingsHelp": "Existing invoices and recorded returns remain accessible. Only owners can record returns in this release.",
   "pricing.sellingPrice": "Selling price",
   "pricing.discount": "Discount amount",
   "pricing.availableDiscount": "Available discount",

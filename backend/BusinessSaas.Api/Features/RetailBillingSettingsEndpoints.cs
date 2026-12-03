@@ -44,6 +44,8 @@ public static class RetailBillingSettingsEndpoints
                         message = "Customer Credit requires both sales and collection release gates." });
 
                 var registerEnabled = request.CashRegisterEnabled ?? business.CashRegisterEnabled;
+                var returnsEnabled = request.ReturnsEnabled ?? business.ReturnsEnabled;
+                var cashRefundEnabled = request.CashRefundEnabled ?? business.CashRefundEnabled;
                 // Serialize this preference with register opening and financial posting.
                 if (!registerEnabled && business.CashRegisterEnabled &&
                     await db.RetailCashRegisterSessions.AnyAsync(x => x.BusinessId == businessId && x.ClosedAtUtc == null))
@@ -69,7 +71,8 @@ public static class RetailBillingSettingsEndpoints
                     business.AllowProductPriceEditing == allowPriceEditing &&
                     business.PreventSellingBelowCost == preventBelowCost && business.EnableDiscount == enableDiscount &&
                     business.DiscountType == discountType && business.MaximumDiscountLimit == discountLimit &&
-                    business.DefaultInventoryMode == inventoryMode && business.CashRegisterEnabled == registerEnabled)
+                    business.DefaultInventoryMode == inventoryMode && business.CashRegisterEnabled == registerEnabled &&
+                    business.ReturnsEnabled == returnsEnabled && business.CashRefundEnabled == cashRefundEnabled)
                     return Results.Ok(new { settings = View(business, creditAvailable, InventoryPolicy.UntrackedEnabled(config)), unchanged = true });
 
                 var nextRevision = business.BillingSettingsRevision + 1;
@@ -78,6 +81,8 @@ public static class RetailBillingSettingsEndpoints
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(x => x.CashSalesEnabled, request.CashSalesEnabled)
                         .SetProperty(x => x.CashRegisterEnabled, registerEnabled)
+                        .SetProperty(x => x.ReturnsEnabled, returnsEnabled)
+                        .SetProperty(x => x.CashRefundEnabled, cashRefundEnabled)
                         .SetProperty(x => x.CreditSalesEnabled, request.CreditSalesEnabled)
                         .SetProperty(x => x.AllowProductPriceEditing, allowPriceEditing)
                         .SetProperty(x => x.PreventSellingBelowCost, preventBelowCost)
@@ -95,9 +100,10 @@ public static class RetailBillingSettingsEndpoints
                     TargetType = "Business", TargetId = businessId,
                     PreviousValue = AuditValue(business.CashSalesEnabled, business.CreditSalesEnabled,
                         business.AllowProductPriceEditing, business.PreventSellingBelowCost, business.EnableDiscount,
-                        business.DiscountType, business.MaximumDiscountLimit, business.DefaultInventoryMode, business.CashRegisterEnabled),
+                        business.DiscountType, business.MaximumDiscountLimit, business.DefaultInventoryMode, business.CashRegisterEnabled,
+                        business.ReturnsEnabled, business.CashRefundEnabled),
                     NewValue = AuditValue(request.CashSalesEnabled, request.CreditSalesEnabled, allowPriceEditing,
-                        preventBelowCost, enableDiscount, discountType, discountLimit, inventoryMode, registerEnabled),
+                        preventBelowCost, enableDiscount, discountType, discountLimit, inventoryMode, registerEnabled, returnsEnabled, cashRefundEnabled),
                     Reason = request.Reason.Trim()
                 });
                 await db.SaveChangesAsync();
@@ -105,6 +111,8 @@ public static class RetailBillingSettingsEndpoints
 
                 business.CashSalesEnabled = request.CashSalesEnabled;
                 business.CashRegisterEnabled = registerEnabled;
+                business.ReturnsEnabled = returnsEnabled;
+                business.CashRefundEnabled = cashRefundEnabled;
                 business.CreditSalesEnabled = request.CreditSalesEnabled;
                 business.AllowProductPriceEditing = allowPriceEditing;
                 business.PreventSellingBelowCost = preventBelowCost;
@@ -335,6 +343,8 @@ public static class RetailBillingSettingsEndpoints
         inventoryModesAvailable,
         cashSalesEnabled = business.CashSalesEnabled,
         cashRegisterEnabled = business.CashRegisterEnabled,
+        business.ReturnsEnabled,
+        business.CashRefundEnabled,
         creditSalesEnabled = business.CreditSalesEnabled,
         business.AllowProductPriceEditing,
         business.PreventSellingBelowCost,
@@ -360,10 +370,10 @@ public static class RetailBillingSettingsEndpoints
     }
 
     private static string AuditValue(bool cash, bool credit, bool edit, bool protect, bool discount,
-        string type, decimal limit, string inventoryMode, bool registerEnabled) => FormattableString.Invariant(
-        $"cash={cash};credit={credit};edit={edit};protect={protect};discount={discount};{type}={limit};inventory={inventoryMode};cashRegister={registerEnabled}");
+        string type, decimal limit, string inventoryMode, bool registerEnabled, bool returnsEnabled, bool cashRefundEnabled) => FormattableString.Invariant(
+        $"cash={cash};credit={credit};edit={edit};protect={protect};discount={discount};{type}={limit};inventory={inventoryMode};cashRegister={registerEnabled};returns={returnsEnabled};cashRefund={cashRefundEnabled}");
 
     private sealed record BillingSettingsRequest(bool CashSalesEnabled, bool CreditSalesEnabled,
         int ExpectedRevision, string? Reason, bool? AllowProductPriceEditing, bool? PreventSellingBelowCost,
-        bool? EnableDiscount, string? DiscountType, decimal? MaximumDiscountLimit, string? DefaultInventoryMode = null, bool? CashRegisterEnabled = null);
+        bool? EnableDiscount, string? DiscountType, decimal? MaximumDiscountLimit, string? DefaultInventoryMode = null, bool? CashRegisterEnabled = null, bool? ReturnsEnabled = null, bool? CashRefundEnabled = null);
 }

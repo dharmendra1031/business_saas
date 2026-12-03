@@ -5417,6 +5417,30 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(81m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.Quantity));
             Assert.Equal(2430m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.InventoryValue));
         }
+        // Existing return recovery must remain available even when new refunds are disabled.
+        var lastSale = await month.GetFromJsonAsync<JsonElement>(root + "/cash-sales/receipt?locationId=" + shop + "&requestKey=month-cycle-30-sale");
+        var lastSaleId = lastSale.GetProperty("id").GetInt64();
+        var refundLineId = lastSale.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var refundUrl = root + "/cash-sales/business-receipts/" + lastSaleId + "/returns";
+        var replay = new { locationId = shop, requestKey = "month-cycle-30-refund", reason = "Customer returned sellable rice",
+            expectedRefund = 25m, cashRefundConfirmed = true,
+            lines = new[] { new { lineId = refundLineId, quantity = 0.5m, restock = true } } };
+        var currentSettings = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.True(currentSettings.GetProperty("returnsEnabled").GetBoolean());
+        Assert.True(currentSettings.GetProperty("cashRefundEnabled").GetBoolean());
+        var refundSettings = new { cashSalesEnabled = true, creditSalesEnabled = true,
+            cashRefundEnabled = false, returnsEnabled = true,
+            expectedRevision = currentSettings.GetProperty("revision").GetInt32(), reason = "Disable cash refunds for test" };
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", refundSettings)).StatusCode);
+        var savedRefundSettings = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.False(savedRefundSettings.GetProperty("cashRefundEnabled").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(month, refundUrl, replay with { requestKey = "month-refund-disabled" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(month, refundUrl, replay)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", refundSettings with {
+            returnsEnabled = false, cashRefundEnabled = true,
+            expectedRevision = savedRefundSettings.GetProperty("revision").GetInt32() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(month, refundUrl, replay with { requestKey = "month-return-disabled" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(month, refundUrl, replay)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync(stockRoot)).StatusCode);
         output.WriteLine($"30 compressed trading cycles | stock {expectedStock + expectedWarehouse}, value 2430, credit {expectedCredit}, supplier {expectedSupplier}, elapsed {monthTimer.Elapsed.TotalSeconds:F1}s");
     }

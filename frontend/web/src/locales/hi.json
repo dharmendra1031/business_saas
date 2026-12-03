@@ -1,4 +1,8 @@
 {
+  "refund.settings": "रिटर्न और रिफंड",
+  "refund.enable": "सेल्स रिटर्न चालू करें",
+  "refund.cash": "कैश रिफंड की अनुमति दें",
+  "refund.settingsHelp": "पुराने इनवॉइस और दर्ज रिटर्न उपलब्ध रहेंगे। इस रिलीज में केवल मालिक रिटर्न दर्ज कर सकता है।",
   "pricing.sellingPrice": "बिक्री मूल्य",
   "pricing.discount": "छूट की राशि",
   "pricing.availableDiscount": "उपलब्ध छूट",

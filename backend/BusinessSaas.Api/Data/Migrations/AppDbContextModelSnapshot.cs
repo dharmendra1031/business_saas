@@ -270,6 +270,9 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<bool>("CreditSalesEnabled")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("ReturnsEnabled").HasColumnType("bit");
+                    b.Property<bool>("CashRefundEnabled").HasColumnType("bit");
+
                     b.Property<int>("BillingSettingsRevision")
                         .HasColumnType("int");
 
