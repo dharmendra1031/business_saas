@@ -219,8 +219,12 @@ public static class RetailContactEndpoints
                     Paid = collections.GetValueOrDefault(x.CurrencyCode),
                     Returned = credits.GetValueOrDefault(x.CurrencyCode),
                     Outstanding = x.Debit - collections.GetValueOrDefault(x.CurrencyCode) - credits.GetValueOrDefault(x.CurrencyCode) }),
-                items = items.Take(size).Select(x => new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
-                    x.Debit, x.Paid, x.Returned, Outstanding = x.Debit - x.Paid - x.Returned, x.CreditDueDate, x.PostedAtUtc }),
+                items = items.Take(size).Select(x => {
+                    var settlement = RetailInvoiceSettlement.FromLegacy(x.Debit, true, x.Paid, x.Returned);
+                    return new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
+                        x.Debit, x.Paid, x.Returned, settlement.Outstanding, settlement.PaymentStatus,
+                        settlement.NetInvoiceAmount, settlement.NetSettledAmount, x.CreditDueDate, x.PostedAtUtc };
+                }),
                 hasMore = items.Count > size });
         });
 

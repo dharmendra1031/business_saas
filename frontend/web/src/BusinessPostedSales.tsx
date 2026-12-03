@@ -8,6 +8,7 @@ interface Invoice {
   id: number; locationId: number; locationName?: string | null; customerId?: number | null;
   customerName?: string | null; total: number; currencyCode: string; postedAtUtc: string;
   paymentMethod: 'Cash' | 'Credit'; status: 'Posted' | 'Partial return' | 'Returned'; printAvailable: boolean
+  paymentStatus?: 'Paid' | 'Partial' | 'Unpaid'; netSettledAmount?: number; outstanding?: number
 }
 interface PostedSalesPage {
   items: Invoice[]; total: number; pageSize: number; hasMore: boolean
@@ -142,15 +143,18 @@ export default function BusinessPostedSales({ dashboard, userId, initialScope }:
         </div>}
         {result.items.length === 0 ? <p>No matching invoices.</p> : <div className="table-responsive">
           <table className="table table-sm align-middle">
-            <thead><tr>{['Invoice', 'Posted', 'Location', 'Customer', 'Payment', 'Status'].map(x => <th scope="col" key={x}>{x}</th>)}
-              <th scope="col" className="text-end">Amount</th><th scope="col">Print</th></tr></thead>
+            <thead><tr>{['Invoice', 'Posted', 'Location', 'Customer', 'Payment', 'Payment status', 'Return status'].map(x => <th scope="col" key={x}>{x}</th>)}
+              <th scope="col" className="text-end">Amount</th><th scope="col" className="text-end">Net settled</th><th scope="col" className="text-end">Outstanding</th><th scope="col">Print</th></tr></thead>
             <tbody>{result.items.map(item => <tr key={item.id}>
               <td><button type="button" className="btn btn-link p-0" onClick={() => setSelected(item)}>Receipt #{item.id}</button></td>
               <td>{new Date(item.postedAtUtc).toLocaleString(undefined, { timeZone: business.timeZoneId })}</td>
               <td>{item.locationName || locations.find(x => x.id === item.locationId)?.name || '—'}</td>
               <td>{item.customerName || (item.customerId ? 'Customer #' + item.customerId : 'Walk-in')}</td>
-              <td>{item.paymentMethod}</td><td>{item.status}</td>
+              <td>{item.paymentMethod}</td>
+              <td>{item.paymentStatus ?? '—'}</td><td>{item.status}</td>
               <td className="text-end text-nowrap">{item.currencyCode} {item.total.toFixed(2)}</td>
+              <td className="text-end text-nowrap">{item.netSettledAmount == null ? '—' : item.netSettledAmount.toFixed(2)}</td>
+              <td className="text-end text-nowrap">{item.outstanding == null ? '—' : item.outstanding.toFixed(2)}</td>
               <td>{item.printAvailable && <a className="btn btn-sm btn-outline-secondary" aria-label={'Print receipt ' + item.id}
                   href={invoicePdf(item)} target="_blank" rel="noopener noreferrer">Print</a>}</td>
             </tr>)}</tbody>

@@ -140,6 +140,9 @@ public static class RetailCashSales
             x.BusinessId == sale.BusinessId && x.ReplacementSaleId == sale.Id, cancellationToken);
         if (exchange is not null && exchange.NetCashSettlement != sale.Total - exchange.Total)
             return Results.Conflict(new { message = "Exchange requires reconciliation." });
+        returns ??= await ReturnedLines(db, sale.BusinessId, sale.Id, cancellationToken);
+        if (!ReturnLinesMatchSale(sale, returns))
+            return Results.Conflict(new { message = "Return lines require reconciliation." });
         return Results.Ok(Receipt(sale, returns, exchange: exchange));
     }
 
@@ -149,12 +152,15 @@ public static class RetailCashSales
         var lines = sale.Lines.OrderBy(x => x.Id).ToArray();
         // Older single-item checkout clients read these four fields from the receipt header.
         var first = lines.First();
+        var settlement = RetailInvoiceSettlement.FromLegacy(sale.Total, sale.CreditDueDate.HasValue,
+            creditPaid, returns?.Sum(x => x.Amount) ?? 0m);
         return new { sale.Id, sale.BusinessId, sale.LocationId, sale.CashierId, sale.RequestKey,
             sale.Tendered, sale.Total, sale.DiscountAmount, sale.PricingRevision,
             Subtotal = sale.Total + sale.DiscountAmount, sale.CurrencyCode, sale.CustomerId, sale.CustomerName,
             sale.BusinessName, sale.LocationName, sale.TimeZoneId, sale.CreditDueDate,
             paymentMethod = sale.CreditDueDate.HasValue ? "Credit" : "Cash",
-            outstanding = sale.CreditDueDate.HasValue ? sale.Total - creditPaid - (returns?.Sum(x => x.Amount) ?? 0m) : 0m,
+            settlement.Outstanding, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
+            settlement.PaymentStatus,
             printAvailable = OperatingSystem.IsWindows(),
             Exchange = exchange is null ? null : new { OriginalSaleId = exchange.SaleId, ReturnId = exchange.Id,
                 ReturnTotal = exchange.Total, Difference = exchange.NetCashSettlement },
@@ -959,13 +965,29 @@ public static class RetailCashSales
             const int pageSize = 10;
             var items = await query.OrderByDescending(x => x.Id).Skip((page - 1) * pageSize)
                 .Take(pageSize).ToListAsync(cancellationToken);
+            // Only the displayed page is needed for payment state. No per-invoice requests.
+            var pageIds = items.Select(x => x.Id).ToArray();
+            var creditIds = items.Where(x => x.CreditDueDate.HasValue).Select(x => x.Id).ToArray();
+            var paid = creditIds.Length == 0 ? new Dictionary<long, decimal>() :
+                await db.RetailCreditPayments.AsNoTracking().Where(x => x.BusinessId == businessId && creditIds.Contains(x.SaleId))
+                    .GroupBy(x => x.SaleId).Select(g => new { Id = g.Key, Amount = g.Sum(x => x.Amount) })
+                    .ToDictionaryAsync(x => x.Id, x => x.Amount, cancellationToken);
+            var returnedAmounts = pageIds.Length == 0 ? new Dictionary<long, decimal>() :
+                await db.RetailCashReturns.AsNoTracking().Where(x => x.BusinessId == businessId && pageIds.Contains(x.SaleId))
+                    .GroupBy(x => x.SaleId).Select(g => new { Id = g.Key, Amount = g.Sum(x => x.Total) })
+                    .ToDictionaryAsync(x => x.Id, x => x.Amount, cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return Results.Ok(new { total, page, pageSize,
                 totals = totals.Select(x => new { x.CurrencyCode, x.Total, x.Cash, x.Credit }),
-                items = items.Select(x => new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
-                    x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
-                    x.Status, PaymentMethod = x.CreditDueDate == null ? "Cash" : "Credit",
-                    PrintAvailable = OperatingSystem.IsWindows() }),
+                items = items.Select(x => {
+                    var settlement = RetailInvoiceSettlement.FromLegacy(x.Total, x.CreditDueDate.HasValue,
+                        paid.GetValueOrDefault(x.Id), returnedAmounts.GetValueOrDefault(x.Id));
+                    return new { x.Id, x.LocationId, x.LocationName, x.CustomerId, x.CustomerName,
+                        x.CurrencyCode, x.Total, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
+                        x.Status, PaymentMethod = x.CreditDueDate == null ? "Cash" : "Credit",
+                        settlement.PaymentStatus, settlement.NetInvoiceAmount, settlement.NetSettledAmount,
+                        settlement.Outstanding, PrintAvailable = OperatingSystem.IsWindows() };
+                }),
                 hasMore = (long)page * pageSize < total });
         }
         catch (Exception error) when (StockPosting.IsSqlConflict(error))
@@ -1437,7 +1459,7 @@ public static class RetailCashSales
                 // Never hide a committed receipt or double-post when settings changed mid-retry.
                 context.Response.Headers["Server-Timing"] = FormattableString.Invariant(
                     $"sale-replay;dur={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}");
-                return isCredit ? await ReadCreditReceipt(db, previous) : Results.Ok(Receipt(previous));
+                return isCredit ? await ReadCreditReceipt(db, previous) : await ReadCashReceipt(db, previous);
             }
             if (isCredit && (!config.GetValue<bool>("RetailCredit:PostingEnabled") ||
                 !config.GetValue<bool>("RetailCredit:CollectionsEnabled") || !shop.CreditSalesEnabled))

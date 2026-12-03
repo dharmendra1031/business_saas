@@ -21,6 +21,9 @@ export interface Receipt {
   paymentMethod?: 'Cash' | 'Credit'
   creditDueDate?: string | null
   outstanding?: number
+  paymentStatus?: 'Paid' | 'Partial' | 'Unpaid'
+  netInvoiceAmount?: number
+  netSettledAmount?: number
   exchange?: { originalSaleId: number; returnId: number; returnTotal: number; difference: number } | null
   requestKey?: string
   businessName?: string | null
@@ -651,6 +654,11 @@ export default function CashReceipt({ receipt, businessName, timeZone, pdfPath, 
       Outstanding {money(receipt.outstanding ?? receipt.total)}<br />Due date: {receipt.creditDueDate}</p> :
       <p><strong>Total {money(receipt.total)}</strong><br />Cash received {money(receipt.tendered)}<br />
       Change {money(receipt.tendered - receipt.total)}</p>}
+    {receipt.paymentStatus && <p className="small mb-2">
+      Payment status: <strong>{receipt.paymentStatus}</strong>
+      {receipt.netInvoiceAmount != null && <> · Net invoice: {money(receipt.netInvoiceAmount)}</>}
+      {receipt.netSettledAmount != null && <> · Net settled: {money(receipt.netSettledAmount)}</>}
+    </p>}
     {printNotice && <p role="status" className="small text-body-secondary">{printNotice}</p>}
     {receipt.printAvailable
       ? <a className="btn btn-outline-secondary me-2" href={pdfPath} target="_blank" rel="noopener noreferrer">{receipt.exchange ? 'Print exchange invoice' : credit ? 'Print credit invoice' : 'Print receipt'}</a>

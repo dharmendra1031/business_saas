@@ -1898,6 +1898,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var creditId = creditInvoice.GetProperty("id").GetInt64();
         Assert.Equal("Credit", creditInvoice.GetProperty("paymentMethod").GetString());
         Assert.Equal(20m, creditInvoice.GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Unpaid", creditInvoice.GetProperty("paymentStatus").GetString());
         Assert.Equal(0m, creditInvoice.GetProperty("tendered").GetDecimal());
         Assert.Equal(OperatingSystem.IsWindows(), creditInvoice.GetProperty("printAvailable").GetBoolean());
         using var creditReplay = await Post(owner, creditPath, creditRequest);
@@ -1986,6 +1987,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(8m, partialLedger.GetProperty("totals")[0].GetProperty("paid").GetDecimal());
         Assert.Equal(12m, partialLedger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
         Assert.Equal(12m, partialLedger.GetProperty("items")[0].GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Partial", partialLedger.GetProperty("items")[0].GetProperty("paymentStatus").GetString());
+        var partialInvoiceRegister = await owner.GetFromJsonAsync<JsonElement>(prefix +
+            "/cash-sales/business-receipts?locationId=" + locationId + "&payment=All&receiptId=" + creditId);
+        var partialInvoiceRow = Assert.Single(partialInvoiceRegister.GetProperty("items").EnumerateArray());
+        Assert.Equal("Partial", partialInvoiceRow.GetProperty("paymentStatus").GetString());
+        Assert.Equal(8m, partialInvoiceRow.GetProperty("netSettledAmount").GetDecimal());
+        Assert.Equal(12m, partialInvoiceRow.GetProperty("outstanding").GetDecimal());
         var outstandingPath = prefix + "/customers/outstanding-report";
         var outstandingReport = await owner.GetFromJsonAsync<JsonElement>(outstandingPath);
         var aging = outstandingReport.GetProperty("totals")[0];
@@ -2411,6 +2419,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Single(adjustmentRace, x => x.StatusCode == HttpStatusCode.Conflict);
         var fullyReturned = await owner.GetFromJsonAsync<JsonElement>(creditReturnPath + "?locationId=" + locationId);
         Assert.Equal(0m, fullyReturned.GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Paid", fullyReturned.GetProperty("paymentStatus").GetString());
+        Assert.Equal(0m, fullyReturned.GetProperty("netSettledAmount").GetDecimal());
         var cashAfterCreditReturn = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(ownerRegisterId));
         Assert.Equal(cashBeforeCreditReturn.GetProperty("expectedCash").GetDecimal(), cashAfterCreditReturn.GetProperty("expectedCash").GetDecimal());
         Assert.Equal(cashBeforeCreditReturn.GetProperty("cashRefunds").GetDecimal(), cashAfterCreditReturn.GetProperty("cashRefunds").GetDecimal());
