@@ -26,6 +26,7 @@ interface Product {
   sku: string
   unitCode?: string
   conversions?: AlternateUnit[]
+  salePrice?: number
   availableStock?: number | null
   inventoryMode?: string
   isActive: boolean
@@ -59,12 +60,16 @@ interface OrderLine {
   baseReceivedQuantity?: number
   orderedQuantity: number
   unitCost: number
+  salePrice?: number
+  expectedSalePrice?: number | null
+  proposedSalePrice?: number | null
   receivedQuantity: number
   remainingQuantity: number
 }
 
 interface Receipt {
-  lines: { purchaseOrderLineId: number; quantity: number }[]
+  lines: { purchaseOrderLineId: number; quantity: number; previousSalePrice?: number | null;
+    resultingSalePrice?: number | null; salePriceOutcome?: string | null }[]
   id: number
   status: string
   createdAtUtc: string
@@ -97,13 +102,20 @@ interface NewLine {
   selectedUnitId: number
   quantity: string
   unitCost: string
+  expectedSalePrice?: number
+  sellingPrice: string
 }
 
-type PurchaseLineRequest = { productId: number; quantity: number; unitCost: number; expectedBaseUnitCode?: string; unitId?: number; expectedFactor?: number }
+type PurchaseLineRequest = { productId: number; quantity: number; unitCost: number; expectedBaseUnitCode?: string; unitId?: number; expectedFactor?: number; expectedSalePrice?: number; proposedSalePrice?: number }
 type DirectInvoice = { reference: string; paidAmount: number; paymentReference: string; confirmed: true }
 type PendingPurchase =
   | { kind: 'order'; approveNow: boolean; request: { locationId: number; supplierId: number; lines: PurchaseLineRequest[]; requestKey: string; directInvoice?: DirectInvoice } }
   | { kind: 'receiving'; orderId: number; draftOnly: boolean; request: { lines: { purchaseOrderLineId: number; quantity: number }[]; requestKey: string } }
+
+function validMasterPrice(value: string | number) {
+  const cents = moneyCents(value)
+  return Number.isSafeInteger(cents) && cents >= 0 && cents <= 999999999999
+}
 
 function readPendingPurchase(key: string): { operation: PendingPurchase | null; error: string } {
   const id = (value: number) => Number.isSafeInteger(value) && value > 0
@@ -122,6 +134,10 @@ function readPendingPurchase(key: string): { operation: PendingPurchase | null; 
       if (typeof operation.approveNow !== 'boolean' || !id(operation.request.locationId) || !id(operation.request.supplierId) ||
           operation.request.lines.some(line => !id(line.productId) || !quantity(line.quantity) ||
             !Number.isFinite(line.unitCost) || line.unitCost < 0 ||
+            (line.expectedSalePrice === undefined) !== (line.proposedSalePrice === undefined) ||
+            (line.expectedSalePrice !== undefined && (!validMasterPrice(line.expectedSalePrice) ||
+              !validMasterPrice(line.proposedSalePrice!) || line.proposedSalePrice! <= 0 ||
+              line.expectedSalePrice === line.proposedSalePrice)) ||
             (line.expectedBaseUnitCode !== undefined && (typeof line.expectedBaseUnitCode !== 'string' || !line.expectedBaseUnitCode.length || line.expectedBaseUnitCode.length > 12)) ||
             (line.unitId !== undefined && !id(line.unitId)) ||
             (line.unitId !== undefined) !== (line.expectedFactor !== undefined) ||
@@ -428,11 +444,17 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     if (lines.some(x => x.productId === product.id && x.selectedUnitId === 0) || lines.length >= 50) return
     setLookup(null)
     focusQuantity.current = String(product.id)
-    setLines(value => [...value, {
-      productId: product.id, name: product.name, sku: product.sku,
-      unitCode: product.unitCode, alternateUnits: (product.conversions ?? []).filter(x => x.isActive && x.unitCode),
-      selectedUnitId: 0, quantity: '1', unitCost: ''
-    }])
+    setLines(value => {
+      const existing = value.find(line => line.productId === product.id)
+      const expected = existing ? existing.expectedSalePrice :
+        product.salePrice != null && validMasterPrice(product.salePrice) ? product.salePrice : undefined
+      return [...value, {
+        productId: product.id, name: product.name, sku: product.sku,
+        unitCode: product.unitCode, alternateUnits: (product.conversions ?? []).filter(x => x.isActive && x.unitCode),
+        selectedUnitId: 0, quantity: '1', unitCost: '', expectedSalePrice: expected,
+        sellingPrice: existing ? existing.sellingPrice : expected != null && expected > 0 ? expected.toFixed(2) : ''
+      }]
+    })
     if (productSearch) { setProductSearch(''); setProducts([]); setLookupLoading(true) }
     setError('')
   }
@@ -467,7 +489,9 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
     baseQuantity(Number(line.quantity), selectedUnit(line)?.factor ?? 1) !== null &&
     line.unitCost.trim() !== '' && Number.isFinite(Number(line.unitCost)) &&
     Number(line.unitCost) >= 0 && Number(line.unitCost) <= 99999999.99 &&
-    Math.round(Number(line.unitCost) * 100) / 100 === Number(line.unitCost))
+    Math.round(Number(line.unitCost) * 100) / 100 === Number(line.unitCost) &&
+    (line.expectedSalePrice === undefined || (line.sellingPrice.trim() === '' ? line.expectedSalePrice === 0 :
+      validMasterPrice(line.sellingPrice) && (Number(line.sellingPrice) > 0 || line.expectedSalePrice === 0))))
   function lineAmountCents(quantity: string | number, rate: string | number) {
     const cents = moneyCents(rate)
     const milli = Math.round(Number(quantity) * 1000)
@@ -529,7 +553,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
       locationId, supplierId, lines: lines.map(x => {
         const unit = selectedUnit(x)
         return { productId: x.productId, quantity: Number(x.quantity), unitCost: Number(x.unitCost),
-          expectedBaseUnitCode: x.unitCode, ...(unit ? { unitId: unit.unitId, expectedFactor: unit.factor } : {}) }
+          expectedBaseUnitCode: x.unitCode, ...(unit ? { unitId: unit.unitId, expectedFactor: unit.factor } : {}),
+          ...(x.expectedSalePrice !== undefined && x.sellingPrice.trim() !== '' &&
+            Number(x.sellingPrice) !== x.expectedSalePrice
+            ? { expectedSalePrice: x.expectedSalePrice, proposedSalePrice: Number(x.sellingPrice) } : {}) }
       }), requestKey: orderKey, ...(direct ? { directInvoice: { reference: invoiceReference.trim(),
         paidAmount: paidCents / 100, paymentReference: paidCents > 0 ? paymentReference.trim() : '', confirmed: true as const } } : {})
     } })
@@ -739,11 +766,11 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
         </div>
         <div className="mt-3">
           <h3>Order items</h3>
-          <p className="field-help">Quantity and rate use the selected purchase unit. If only one unit appears, configure alternate units in Product Master (for example, BOX or BAG).</p>
+          <p className="field-help">Quantity and purchase rate use the selected purchase unit. Selling price is per base unit and shared across all purchase units. Changed prices apply at the first posted receiving, after owner approval; a newer master price is retained.</p>
           <div className="table-responsive">
             <table className="table table-sm align-middle business-record-table purchase-entry-table">
               <thead><tr><th>Item code</th><th>Item name</th><th>Unit</th><th>Qty</th>
-                <th>Rate ({currencyCode})</th><th className="text-end">Amount</th><th></th></tr></thead>
+                <th>Rate ({currencyCode})</th><th>Selling Price / Base Unit</th><th className="text-end">Amount</th><th></th></tr></thead>
               <tbody>{lines.map(line => {
                 const purchaseUnit = selectedUnit(line)
                 const rateUnit = purchaseUnit?.unitCode ?? line.unitCode ?? 'base unit'
@@ -799,6 +826,25 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                   {baseRate !== null && line.unitCode && <small className="d-block mt-1 text-nowrap">
                     Approx. {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4, minimumFractionDigits: 2 }).format(baseRate)} {currencyCode} / {line.unitCode}
                   </small>}</td>
+                <td>
+                  <small className="d-block text-nowrap">Selling / {line.unitCode ?? 'base unit'}</small>
+                  <input type="number" className="form-control" aria-label={line.name + ' selling price per ' + (line.unitCode ?? 'base unit')}
+                    min="0" max="9999999999.99" step="0.01" placeholder={line.expectedSalePrice === 0 ? 'Not set' : 'Unavailable'}
+                    disabled={busy || line.expectedSalePrice === undefined} value={line.sellingPrice}
+                    onFocus={event => event.currentTarget.select()}
+                    onChange={event => {
+                      const sellingPrice = event.target.value
+                      setLines(values => values.map(x => x.productId === line.productId ? { ...x, sellingPrice } : x))
+                    }}/>
+                  {line.expectedSalePrice !== undefined && line.sellingPrice.trim() !== '' &&
+                    Number(line.sellingPrice) !== line.expectedSalePrice && <small className="d-block text-primary">
+                      {money(line.expectedSalePrice)} → {validMasterPrice(line.sellingPrice) ? money(Number(line.sellingPrice)) : '—'}
+                    </small>}
+                  {line.sellingPrice.trim() !== '' && validMasterPrice(line.sellingPrice) && line.unitCost.trim() !== '' &&
+                    Number.isFinite(enteredRate) && <small className="d-block text-secondary">
+                      Est. margin / base unit: {money(Number(line.sellingPrice) - enteredRate / (purchaseUnit?.factor ?? 1))}
+                    </small>}
+                </td>
                 <td className="text-end text-nowrap">{Number.isFinite(lineAmountCents(line.quantity, line.unitCost)) ? money(lineAmountCents(line.quantity, line.unitCost) / 100) : '—'}</td>
                 <td><button className="btn btn-sm btn-outline-secondary" type="button" disabled={busy}
                   onClick={() => setLines(values => values.filter(x =>
@@ -819,7 +865,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                     </button>
                   </div>
                 </td>
-                <td colSpan={5}></td>
+                <td colSpan={6}></td>
               </tr>}
               </tbody>
             </table>
@@ -1031,7 +1077,7 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
             <table className="table table-sm align-middle business-record-table">
               <thead><tr><th>Product</th><th className="text-end">Ordered</th>
                 <th className="text-end">Received</th><th className="text-end">Remaining</th>
-                <th className="text-end">Unit cost</th></tr></thead>
+                <th className="text-end">Unit cost</th><th>Selling Price / Base Unit</th></tr></thead>
               <tbody>{detail.lines.map(line => <tr key={line.id}>
                 <td>{line.name}<span className="product-secondary">{line.sku}{line.unitCode ? ` · ${line.unitCode}` : ''}</span></td>
                 <td className="text-end">{draftEdit ? <input className="form-control form-control-sm" type="number" min="0.001" step="0.001" disabled={busy}
@@ -1046,6 +1092,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                 <td className="text-end">{draftEdit ? <input className="form-control form-control-sm" type="number" min="0" step="0.01" disabled={busy}
                   aria-label={`Draft rate for ${line.name} ${line.unitCode ?? ""}`} value={draftEdit[line.id]?.unitCost ?? ""}
                   onChange={event => setDraftEdit(value => value && ({ ...value, [line.id]: { ...value[line.id], unitCost: event.target.value } }))} /> : `${line.unitCost.toFixed(2)} ${currencyCode}`}</td>
+                <td>{line.proposedSalePrice != null ? <>
+                  <strong>{money(line.expectedSalePrice ?? 0)} → {money(line.proposedSalePrice)}</strong>
+                  <small className="d-block">Current master: {line.salePrice != null ? money(line.salePrice) : '—'}</small>
+                </> : line.salePrice != null ? money(line.salePrice) : '—'}</td>
               </tr>)}</tbody>
             </table>
           </div>
@@ -1079,6 +1129,10 @@ export default function RetailPurchases({ businessId, canOperate, locations, rol
                         const ordered = detail.lines.find(x => x.id === item.purchaseOrderLineId)
                         return <div key={item.purchaseOrderLineId}>
                           {ordered?.name ?? 'Unknown PO item'} · {item.quantity.toFixed(3)}{ordered?.unitCode ? ` ${ordered.unitCode}` : ''}
+                          {item.salePriceOutcome && <small className={'d-block ' + (item.salePriceOutcome === 'SkippedPriceChanged' ? 'text-warning' : 'text-success')}>
+                            {item.salePriceOutcome === 'Applied' ? 'Selling price updated' : item.salePriceOutcome === 'AlreadyCurrent' ? 'Selling price already current' : 'Newer master price retained — proposal skipped'}:
+                            {' '}{money(item.previousSalePrice ?? 0)} → {money(item.resultingSalePrice ?? 0)}
+                          </small>}
                         </div>
                       })}</td>
                       <td>{receipt.status}</td>

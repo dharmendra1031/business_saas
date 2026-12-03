@@ -893,7 +893,7 @@ try {
     })
     await t.page.route('**/api/businesses/1/products?*', route =>
       response(route, 200, { items: [{ id: 11, name: 'Blue Shirt', sku: 'BLUE-11',
-        unitCode: 'KG', isActive: true, conversions: [{ unitId: 32, unitCode: 'BOX', factor: 12.5, isActive: true }] }],
+        unitCode: 'KG', salePrice: 5, isActive: true, conversions: [{ unitId: 32, unitCode: 'BOX', factor: 12.5, isActive: true }] }],
         total: 1, page: 1, pageSize: 20 }))
     let saved = null
     let writes = 0
@@ -918,8 +918,8 @@ try {
         assert.equal(body.locationId, 1)
         assert.equal(body.supplierId, 21)
         assert.deepEqual(body.lines, [
-          { productId: 11, quantity: 1, unitCost: 40, expectedBaseUnitCode: 'KG', unitId: 32, expectedFactor: 12.5 },
-          { productId: 11, quantity: 2, unitCost: 3, expectedBaseUnitCode: 'KG' }
+          { productId: 11, quantity: 1, unitCost: 40, expectedBaseUnitCode: 'KG', unitId: 32, expectedFactor: 12.5, expectedSalePrice: 5, proposedSalePrice: 6 },
+          { productId: 11, quantity: 2, unitCost: 3, expectedBaseUnitCode: 'KG', expectedSalePrice: 5, proposedSalePrice: 6 }
         ])
         assert.deepEqual(body.directInvoice, { reference: 'DIRECT-001', paidAmount: 10, paymentReference: 'PAY-001', confirmed: true })
         writes++
@@ -930,7 +930,7 @@ try {
       if (path.endsWith('/purchase-orders/71') && method === 'GET')
         return response(route, 200, { id: 71, locationId: 1, supplierId: 21, status: 'Closed',
           lines: originalLines, receivings: [{ id: 91, status: 'Posted', createdAtUtc: '2026-11-23T02:01:00Z',
-            lines: [{ purchaseOrderLineId: 72, quantity: 1 }, { purchaseOrderLineId: 73, quantity: 2 }] }] })
+            lines: [{ purchaseOrderLineId: 72, quantity: 1, previousSalePrice: 5, resultingSalePrice: 6, salePriceOutcome: 'Applied' }, { purchaseOrderLineId: 73, quantity: 2 }] }] })
       if (path.endsWith('/receivings/91/returns') && method === 'GET')
         return response(route, 200, { lines: [
           { id: 92, name: 'Blue Shirt', unitCode: 'BOX', factor: 12.5, baseUnitCode: 'KG', unitCost: 40,
@@ -977,6 +977,11 @@ try {
     await t.page.locator('#purchase-product').press('Enter')
     await t.page.locator('#purchase-qty-11').fill('2')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).nth(1).fill('3')
+    const sellingPrices = t.page.getByRole('spinbutton', { name: 'Blue Shirt selling price per KG', exact: true })
+    assert.equal(await sellingPrices.nth(0).inputValue(), '5.00')
+    assert.equal(await sellingPrices.nth(1).inputValue(), '5.00')
+    await sellingPrices.nth(0).fill('6')
+    assert.equal(await sellingPrices.nth(1).inputValue(), '6')
     await t.page.getByText(/Total:.*46[.]00/).waitFor()
     await t.page.getByText(/Last purchase:.*37[.]50.*BOX/).waitFor()
     await t.page.getByText(/Rate difference:.*2[.]50/).waitFor()
@@ -996,6 +1001,7 @@ try {
     await t.page.getByText(/Purchase save status is unresolved/).waitFor()
     await t.page.getByRole('button', { name: 'Retry original purchase request' }).click()
     await t.page.getByText('Purchase invoice, stock and supplier account posted.').waitFor()
+    await t.page.getByText(/Selling price updated:/).waitFor()
     await t.page.getByRole('button', { name: 'Returns', exact: true }).click()
     const ret = t.page.getByRole('dialog', { name: 'Purchase returns' })
     await ret.locator('#purchase-return-line').selectOption('92')
