@@ -2485,6 +2485,9 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long>("ActorUserId").HasColumnType("bigint");
                     b.Property<long>("BusinessId").HasColumnType("bigint");
                     b.Property<decimal?>("NetCashSettlement").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("CashRefundAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("UpiRefundAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("CreditAdjustmentAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<DateTime>("PostedAtUtc").HasColumnType("datetime2");
                     b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
                     b.Property<long?>("ReplacementSaleId").HasColumnType("bigint");
@@ -2500,6 +2503,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("BusinessId", "PostedAtUtc", "Id");
 
                     b.HasIndex("BusinessId", "RequestKey").IsUnique();
+                    b.ToTable("RetailCashReturns", t => t.HasCheckConstraint("CK_RetailCashReturns_Allocation",
+                        "([CashRefundAmount] IS NULL AND [UpiRefundAmount] IS NULL AND [CreditAdjustmentAmount] IS NULL) OR ([CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ReplacementSaleId] IS NULL AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] + [UpiRefundAmount] + [CreditAdjustmentAmount] = [Total] AND ([CashRefundAmount] > 0 OR [RegisterSessionId] IS NULL))"));
                     b.ToTable("RetailCashReturns", t => t.HasCheckConstraint("CK_RetailCashReturns_ExchangeLink",
                         "([ReplacementSaleId] IS NULL AND [NetCashSettlement] IS NULL) OR ([ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [ReplacementSaleId] <> [SaleId])"));
                 });

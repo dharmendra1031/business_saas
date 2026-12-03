@@ -1294,6 +1294,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.Reason).HasMaxLength(200);
             entity.Property(x => x.Total).HasPrecision(18, 2);
             entity.Property(x => x.NetCashSettlement).HasPrecision(18, 2);
+            entity.Property(x => x.CashRefundAmount).HasPrecision(18, 2);
+            entity.Property(x => x.UpiRefundAmount).HasPrecision(18, 2);
+            entity.Property(x => x.CreditAdjustmentAmount).HasPrecision(18, 2);
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashReturns_Allocation",
+                "([CashRefundAmount] IS NULL AND [UpiRefundAmount] IS NULL AND [CreditAdjustmentAmount] IS NULL) OR ([CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ReplacementSaleId] IS NULL AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] + [UpiRefundAmount] + [CreditAdjustmentAmount] = [Total] AND ([CashRefundAmount] > 0 OR [RegisterSessionId] IS NULL))"));
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashReturns_ExchangeLink",
                 "([ReplacementSaleId] IS NULL AND [NetCashSettlement] IS NULL) OR ([ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [ReplacementSaleId] <> [SaleId])"));
             entity.HasIndex(x => x.ReplacementSaleId).IsUnique().HasFilter("[ReplacementSaleId] IS NOT NULL");

@@ -274,7 +274,9 @@ public static class RetailCashRegister
             await linkedReturns.AnyAsync(r => r.BusinessId != businessId ||
                 r.ActorUserId != session.ActorUserId || r.PostedAtUtc < session.OpenedAtUtc ||
                 r.PostedAtUtc > cutoff ||
-                !cashDocuments.Any(s => s.Id == r.SaleId) ||
+                (r.CashRefundAmount == null ? !cashDocuments.Any(s => s.Id == r.SaleId) :
+                    r.CashRefundAmount <= 0m || !sales.Any(s => s.Id == r.SaleId && s.BusinessId == businessId &&
+                        s.LocationId == locationId && s.CurrencyCode == session.CurrencyCode)) ||
                 (r.ReplacementSaleId == null && r.NetCashSettlement != null) ||
                 (r.ReplacementSaleId != null && (r.NetCashSettlement == null ||
                     !linkedSales.Any(s => s.Id == r.ReplacementSaleId &&
@@ -290,7 +292,7 @@ public static class RetailCashRegister
         var cashSales = await linkedSales.Where(s => !returns.Any(r => r.ReplacementSaleId == s.Id))
             .SumAsync(s => s.InitialCashAmount ?? (decimal?)s.Total, cancellationToken) ?? 0m;
         var refunds = await linkedReturns.Where(r => r.ReplacementSaleId == null)
-            .SumAsync(r => (decimal?)r.Total, cancellationToken) ?? 0m;
+            .SumAsync(r => r.CashRefundAmount ?? (decimal?)r.Total, cancellationToken) ?? 0m;
         var exchangeSettlement = await linkedReturns.Where(r => r.ReplacementSaleId != null)
             .SumAsync(r => r.NetCashSettlement, cancellationToken) ?? 0m;
         var creditCollections = await payments.SumAsync(x => (decimal?)x.Amount, cancellationToken) ?? 0m;

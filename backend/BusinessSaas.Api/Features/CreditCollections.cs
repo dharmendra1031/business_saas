@@ -21,8 +21,13 @@ public static class CreditCollections
         where payment.BusinessId == businessId
         select payment;
 
-    internal static Task<decimal?> PaidAsync(AppDbContext db, long businessId, long saleId, CancellationToken cancellationToken = default) =>
-        Payments(db, businessId, saleId).SumAsync(x => (decimal?)x.Amount, cancellationToken);
+    internal static async Task<decimal?> PaidAsync(AppDbContext db, long businessId, long saleId, CancellationToken cancellationToken = default)
+    {
+        var received = await Payments(db, businessId, saleId).SumAsync(x => (decimal?)x.Amount, cancellationToken) ?? 0m;
+        var refunded = await db.RetailCashReturns.Where(x => x.BusinessId == businessId && x.SaleId == saleId)
+            .SumAsync(x => (decimal?)((x.CashRefundAmount ?? 0m) + (x.UpiRefundAmount ?? 0m)), cancellationToken) ?? 0m;
+        return received - refunded;
+    }
 
     internal static IQueryable<RetailCashReturn> CustomerReturns(AppDbContext db, long businessId, long customerId) =>
         from returned in db.RetailCashReturns.AsNoTracking()
@@ -162,7 +167,7 @@ public static class CreditCollections
                 .Select(g => new { SaleId = g.Key, Paid = (decimal?)g.Sum(x => x.Amount) });
             var returnedByInvoice = db.RetailCashReturns.AsNoTracking()
                 .Where(x => x.BusinessId == businessId).GroupBy(x => x.SaleId)
-                .Select(g => new { SaleId = g.Key, Returned = (decimal?)g.Sum(x => x.Total) });
+                .Select(g => new { SaleId = g.Key, Returned = (decimal?)g.Sum(x => x.CreditAdjustmentAmount ?? x.Total) });
             var customers = db.RetailCustomers.AsNoTracking().Where(x => x.BusinessId == businessId);
             if (term.Length > 0)
                 customers = customers.Where(x => x.NameKey.Contains(term) || x.Phone.Contains(term));
