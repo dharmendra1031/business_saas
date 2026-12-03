@@ -52,7 +52,7 @@ internal static class RetailHeldBills
             !RetailCashSales.ValidSaleItems(request.Items))
             return Results.BadRequest(new { message = "Enter a valid draft basket and request key." });
         if (!Actor(user, out var actor)) return Results.NotFound();
-        var itemsJson = JsonSerializer.Serialize(request.Items.OrderBy(x => x.ProductId), Json);
+        var itemsJson = JsonSerializer.Serialize(request.Items.OrderBy(x => x.ProductId).ThenBy(x => x.UnitId), Json);
         if (itemsJson.Length > 40000) return Results.BadRequest();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -66,7 +66,7 @@ internal static class RetailHeldBills
                     prior.DiscountAmount == request.DiscountAmount &&
                     (!request.PricingRevision.HasValue || prior.PricingRevision == request.PricingRevision) &&
                     JsonSerializer.Deserialize<List<RetailCashSales.Item>>(prior.ItemsJson, Json)!
-                        .SequenceEqual(request.Items.OrderBy(x => x.ProductId))
+                        .SequenceEqual(request.Items.OrderBy(x => x.ProductId).ThenBy(x => x.UnitId))
                     ? Results.Ok(Confirmation(prior))
                     : Results.Conflict(new { message = "Held bill request key already belongs to another draft." });
             if (!await CanWrite(db, businessId, ct)) return Results.StatusCode(403);

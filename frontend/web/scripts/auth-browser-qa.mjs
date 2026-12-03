@@ -2640,8 +2640,11 @@ try {
       if (route.request().method() !== 'POST') return response(route, 404, {})
       const request = route.request().postDataJSON()
       salePosts++
-      assert.equal(request.tendered, 240)
-      assert.equal(request.lines.length, 1)
+      assert.equal(request.tendered, 290)
+      assert.equal(request.lines.length, 2)
+      assert.equal(request.lines[1].productId, 401)
+      assert.equal(request.lines[1].unitId, undefined)
+      assert.equal(request.lines[1].quantity, 5)
       const line = request.lines[0]
       assert.equal(line.productId, 401)
       assert.equal(line.unitId, 41)
@@ -2649,9 +2652,9 @@ try {
       assert.equal(line.expectedBaseUnitCode, 'PCS')
       assert.equal(line.expectedUnitPrice, 120)
       assert.equal(line.quantity, 2)
-      return response(route, 200, { id: 701, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 240, tendered: 240, currencyCode: 'INR',
+      return response(route, 200, { id: 701, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 290, tendered: 290, currencyCode: 'INR',
         postedAtUtc: '2026-11-25T04:00:00Z',
-        lines: [{ id: 702, productName: 'Packed Water', unitCode: 'BOX', quantity: 2, unitPrice: 120, lineTotal: 240 }] })
+        lines: [{ id: 702, productName: 'Packed Water', unitCode: 'BOX', quantity: 2, unitPrice: 120, lineTotal: 240 }, { id: 703, productName: 'Packed Water', unitCode: 'PCS', quantity: 5, unitPrice: 10, lineTotal: 50 }] })
     })
     await t.login()
     await t.page.getByRole('button', { name: /Add Packed Water/ }).click()
@@ -2674,8 +2677,12 @@ try {
       await t.screenshot('POS-unit-selection-' + width)
     }
     await t.page.setViewportSize(viewport)
+    await t.page.getByRole('button', { name: /Add Packed Water/ }).click()
+    const baseLine = t.page.locator('.pos-basket-line').filter({ has: t.page.getByLabel('Sale unit for Packed Water') }).nth(1)
+    await baseLine.locator('input[type=number]').fill('5')
+    assert.match(await t.page.locator('.pos-total-row').innerText(), /₹290\.00/)
     await t.page.getByRole('button', { name: /Pay \/ Checkout/ }).click()
-    await t.page.getByLabel('Cash received').fill('240')
+    await t.page.getByLabel('Cash received').fill('290')
     await t.page.getByRole('button', { name: 'Save Only' }).click()
     await t.page.getByRole('heading', { name: 'Cash receipt #701' }).waitFor()
     assert.equal(salePosts, 1)

@@ -2571,7 +2571,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 name = "Unit acceptance " + key, sku = "UA-" + key, categoryId, unitId = practicalBaseId,
                 salePrice = baseSalePrice, taxClassification = "", isActive = true,
                 conversions = practicalPackId.HasValue
-                    ? new[] { new { unitId = practicalPackId.Value, factor } }
+                    ? new[] { new { unitId = practicalPackId.Value, factor, salePrice = key == "WHEAT" ? (decimal?)2800m : null } }
                     : []
             });
             var practicalOrderId = await Created(purchasePath, new
@@ -2641,6 +2641,49 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var completeLine = (await owner.GetFromJsonAsync<JsonElement>(practicalOrderPath)).GetProperty("lines")[0];
             Assert.Equal(0m, completeLine.GetProperty("remainingQuantity").GetDecimal());
             Assert.Equal(orderedQty * factor, completeLine.GetProperty("baseReceivedQuantity").GetDecimal());
+            var mixedSoldQuantity = 0m;
+            var mixedMovements = 0;
+            if (key == "WHEAT")
+            {
+                var mixedLines = new[]
+                {
+                    new { productId = practicalProductId, quantity = 1m, expectedUnitPrice = 2800m,
+                        unitId = practicalPackId, expectedFactor = (decimal?)100m, expectedBaseUnitCode = baseCode },
+                    new { productId = practicalProductId, quantity = 5m, expectedUnitPrice = 30m,
+                        unitId = (long?)null, expectedFactor = (decimal?)null, expectedBaseUnitCode = baseCode }
+                };
+                var mixed = new { locationId, requestKey = "sql-wheat-mixed-units-sale", tendered = 2950m, lines = mixedLines };
+                // Both lines separately fit; the combined quantity must not oversell.
+                var oversell = await Post(cashier, packSalePath, mixed with {
+                    requestKey = "sql-wheat-mixed-oversell", tendered = 31000m,
+                    lines = new[] { mixedLines[0] with { quantity = 10m }, mixedLines[1] }
+                });
+                Assert.False(oversell.IsSuccessStatusCode);
+                await VerifyPracticalStock(1000m, 2);
+                var duplicate = await Post(cashier, packSalePath, mixed with {
+                    requestKey = "sql-wheat-duplicate-unit", tendered = 5600m,
+                    lines = new[] { mixedLines[0], mixedLines[0] }
+                });
+                Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+                using var mixedResponse = await Post(cashier, packSalePath, mixed);
+                Assert.Equal(HttpStatusCode.OK, mixedResponse.StatusCode);
+                var mixedReceipt = await mixedResponse.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(2950m, mixedReceipt.GetProperty("total").GetDecimal());
+                var receiptLines = mixedReceipt.GetProperty("lines").EnumerateArray().ToArray();
+                Assert.Equal(2, receiptLines.Length);
+                Assert.Equal(105m, receiptLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+                Assert.Equal(2800m, receiptLines.Single(x => x.GetProperty("unitCode").GetString() == packCode)
+                    .GetProperty("lineTotal").GetDecimal());
+                Assert.Equal(150m, receiptLines.Single(x => x.GetProperty("unitCode").GetString() == baseCode)
+                    .GetProperty("lineTotal").GetDecimal());
+                using var mixedReplay = await Post(cashier, packSalePath, mixed with { lines = mixedLines.Reverse().ToArray() });
+                Assert.Equal(HttpStatusCode.OK, mixedReplay.StatusCode);
+                Assert.Equal(mixedReceipt.GetProperty("id").GetInt64(),
+                    (await mixedReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+                await VerifyPracticalStock(895m, 4);
+                mixedSoldQuantity = 105m;
+                mixedMovements = 2;
+            }
             var practicalSale = new { locationId, requestKey = "sql-unit-sale-" + key, tendered = soldQty * baseSalePrice,
                 lines = new[] { new { productId = practicalProductId, quantity = soldQty,
                     expectedUnitPrice = baseSalePrice, expectedBaseUnitCode = baseCode } } };
@@ -2649,7 +2692,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(soldQty * baseSalePrice, (await practicalSold.Content.ReadFromJsonAsync<JsonElement>())
                 .GetProperty("lines")[0].GetProperty("lineTotal").GetDecimal());
             Assert.Equal(HttpStatusCode.OK, (await Post(cashier, packSalePath, practicalSale)).StatusCode);
-            await VerifyPracticalStock(orderedQty * factor - soldQty, receiptCount + 1);
+            await VerifyPracticalStock(orderedQty * factor - mixedSoldQuantity - soldQty, receiptCount + mixedMovements + 1);
             var practicalReturnPath = practicalReceiptPath + "/returns";
             var practicalReturnLine = (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath)).GetProperty("lines")[0];
             Assert.Equal(factor, practicalReturnLine.GetProperty("factor").GetDecimal());
@@ -2657,7 +2700,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 quantity = returnedQty, expectedReturned = 0m, requestKey = "sql-unit-return-" + key, reason = "Unit acceptance supplier return" };
             Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
-            await VerifyPracticalStock(orderedQty * factor - soldQty - returnedQty * factor, receiptCount + 2);
+            await VerifyPracticalStock(orderedQty * factor - mixedSoldQuantity - soldQty - returnedQty * factor, receiptCount + mixedMovements + 2);
             Assert.Equal(returnedQty, (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath))
                 .GetProperty("lines")[0].GetProperty("returned").GetDecimal());
         }

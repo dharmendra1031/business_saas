@@ -420,7 +420,7 @@ public static class RetailCashSales
                         (request.PricingRevision.HasValue && saved.PricingRevision != request.PricingRevision) ||
                         !RecordedItems(saved).SequenceEqual(RequestedItems(replacements)) ||
                         replacements.Any(item => item.ExpectedBaseUnitCode is not null &&
-                            !saved.Lines.Any(line => line.ProductId == item.ProductId &&
+                            !saved.Lines.Any(line => line.ProductId == item.ProductId && line.SelectedUnitId == item.UnitId &&
                                 (line.BaseUnitCode ?? line.UnitCode) == item.ExpectedBaseUnitCode)))
                         return Results.Conflict(new { message = "Exchange key belongs to a different transaction." });
                     return Results.Ok(ExchangeReceipt(prior, saved));
@@ -487,10 +487,10 @@ public static class RetailCashSales
             foreach (var (productId, quantity) in restocks)
                 if (stock.GetValueOrDefault(productId) + quantity > 9999999999.999m)
                     return Results.Conflict(new { message = "Restoring stock would exceed the supported balance.", productId });
-            foreach (var line in replacement.Lines.Where(x => x.InventoryMode == "StockManaged"))
-                if (line.Quantity * (line.ConversionFactor ?? 1m) >
-                    stock.GetValueOrDefault(line.ProductId) + restocks.GetValueOrDefault(line.ProductId))
-                    return Results.Conflict(new { message = "Insufficient replacement stock.", line.ProductId });
+            foreach (var group in replacement.Lines.Where(x => x.InventoryMode == "StockManaged").GroupBy(x => x.ProductId))
+                if (group.Sum(line => line.Quantity * (line.ConversionFactor ?? 1m)) >
+                    stock.GetValueOrDefault(group.Key) + restocks.GetValueOrDefault(group.Key))
+                    return Results.Conflict(new { message = "Insufficient replacement stock.", productId = group.Key });
 
             var returnCosts = await OriginalStockCosts(db, businessId, request.LocationId, "CashSaleLine", record.Lines);
             var restockValues = new Dictionary<long, (decimal Quantity, decimal? Value)>();
@@ -553,7 +553,7 @@ public static class RetailCashSales
                         reason: reason, incomingValue: AllocateRestockCost(originalLine, earlier, line.Quantity, returnCosts)) is null)
                         return Results.Conflict(new { message = "Stock restoration failed; exchange was not posted." });
                 }
-                foreach (var line in replacement.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId))
+                foreach (var line in replacement.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId).ThenBy(x => x.SelectedUnitId))
                     if (await StockPosting.ApplyAsync(db, businessId, request.LocationId, line.ProductId,
                         -line.Quantity * (line.ConversionFactor ?? 1m), "CashSaleLine", line.Id, actor) is null)
                         return Results.Conflict(new { message = "Replacement stock changed; exchange was not posted." });
@@ -1152,12 +1152,12 @@ public static class RetailCashSales
     private static decimal SaleUnitPrice(decimal basePrice, decimal factor, decimal? overridePrice = null) =>
         overridePrice ?? decimal.Round(basePrice * factor, 2, MidpointRounding.AwayFromZero);
 
-    private static IEnumerable<Item> RequestedItems(IEnumerable<Item> items) => items.OrderBy(x => x.ProductId)
+    private static IEnumerable<Item> RequestedItems(IEnumerable<Item> items) => items.OrderBy(x => x.ProductId).ThenBy(x => x.UnitId)
         .Select(x => x with { ExpectedBaseUnitCode = null,
             ExpectedInventoryMode = x.ExpectedInventoryMode ?? "StockManaged",
             EditedUnitPrice = x.EditedUnitPrice == x.ExpectedUnitPrice ? null : x.EditedUnitPrice });
 
-    private static IEnumerable<Item> RecordedItems(RetailCashSale sale) => sale.Lines.OrderBy(x => x.ProductId)
+    private static IEnumerable<Item> RecordedItems(RetailCashSale sale) => sale.Lines.OrderBy(x => x.ProductId).ThenBy(x => x.SelectedUnitId)
         .Select(x => new Item(x.ProductId, x.Quantity, x.OriginalUnitPrice ?? x.UnitPrice,
             x.SelectedUnitId, x.ConversionFactor, EditedUnitPrice: x.OriginalUnitPrice == x.UnitPrice ||
                 !x.OriginalUnitPrice.HasValue ? null : x.UnitPrice, ExpectedInventoryMode: x.InventoryMode));
@@ -1211,14 +1211,15 @@ public static class RetailCashSales
         var balances = needsCost && ids.Length > 0 ? await db.RetailStockBalances.AsNoTracking().Where(x =>
             x.BusinessId == shop.Id && x.LocationId == locationId && ids.Contains(x.ProductId))
             .ToDictionaryAsync(x => x.ProductId) : null;
-        var lines = sale.Lines.OrderBy(x => x.ProductId).ToArray();
-        var requested = items.ToDictionary(x => x.ProductId);
+        var lines = sale.Lines.OrderBy(x => x.ProductId).ThenBy(x => x.SelectedUnitId).ToArray();
+        var requested = items.ToDictionary(x => (x.ProductId, x.UnitId));
+        var remainingStock = new Dictionary<long, (decimal Quantity, decimal? Value)>();
         var capacities = new decimal[lines.Length];
         decimal costTotal = 0, markdown = 0, editedTotal = 0;
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index];
-            var edited = requested[line.ProductId].EditedUnitPrice ?? line.UnitPrice;
+            var edited = requested[(line.ProductId, line.SelectedUnitId)].EditedUnitPrice ?? line.UnitPrice;
             if (edited < 0 || edited > maxAmount || decimal.Round(edited, 2) != edited ||
                 (!shop.AllowProductPriceEditing && edited != line.UnitPrice))
                 return (Results.BadRequest(new { code = "PRICE_EDIT_REJECTED", line.ProductId,
@@ -1236,14 +1237,19 @@ public static class RetailCashSales
             }
             else if (balances is not null)
             {
-                var balance = balances.GetValueOrDefault(line.ProductId);
-                var quantity = balance?.Quantity ?? 0m;
-                var value = quantity == 0 ? 0m : balance?.InventoryValue;
-                if (restocks is not null && restocks.TryGetValue(line.ProductId, out var restock))
+                if (!remainingStock.TryGetValue(line.ProductId, out var remaining))
                 {
-                    quantity += restock.Quantity;
-                    value += restock.Value;
+                    var balance = balances.GetValueOrDefault(line.ProductId);
+                    var initialQuantity = balance?.Quantity ?? 0m;
+                    decimal? initialValue = initialQuantity == 0 ? 0m : balance?.InventoryValue;
+                    if (restocks is not null && restocks.TryGetValue(line.ProductId, out var restock))
+                    {
+                        initialQuantity += restock.Quantity;
+                        initialValue += restock.Value;
+                    }
+                    remaining = (initialQuantity, initialValue);
                 }
+                var (quantity, value) = remaining;
                 var sold = line.Quantity * (line.ConversionFactor ?? 1m);
                 if (sold > quantity)
                     return (Results.Conflict(new { code = "CASH_SALE_BASKET_CHANGED", line.ProductId,
@@ -1252,6 +1258,7 @@ public static class RetailCashSales
                     return (Results.Conflict(new { code = "INVENTORY_COST_UNKNOWN", line.ProductId,
                         message = "Inventory cost is unknown at this location. Ask the owner to reconcile stock valuation before posting." }), 0m);
                 cost = StockPosting.Allocate(value.Value, quantity, sold);
+                remainingStock[line.ProductId] = (quantity - sold, value.Value - cost);
             }
             if (shop.PreventSellingBelowCost && editedAmount < cost)
                 return (Results.Conflict(new { code = "BELOW_COST", line.ProductId,
@@ -1316,7 +1323,7 @@ public static class RetailCashSales
             (x.UnitId is null) != (x.ExpectedFactor is null) ||
             x.ExpectedFactor is < 0.001m or > 9999999.999m ||
             x.ExpectedFactor.HasValue && decimal.Round(x.ExpectedFactor.Value, 3) != x.ExpectedFactor.Value) ||
-            items.Select(x => x.ProductId).Distinct().Count() != items.Count);
+            items.Select(x => (x.ProductId, x.UnitId)).Distinct().Count() != items.Count);
 
     // Shared by checkout and exchange estimates. No database mutation.
     internal static async Task<IResult?> BuildSaleLines(AppDbContext db, long businessId,
@@ -1424,7 +1431,7 @@ public static class RetailCashSales
                     (request.PricingRevision.HasValue && previous.PricingRevision != request.PricingRevision) ||
                     !RecordedItems(previous).SequenceEqual(RequestedItems(items)) ||
                     items.Any(item => item.ExpectedBaseUnitCode is not null &&
-                        !previous.Lines.Any(line => line.ProductId == item.ProductId &&
+                        !previous.Lines.Any(line => line.ProductId == item.ProductId && line.SelectedUnitId == item.UnitId &&
                             (line.BaseUnitCode ?? line.UnitCode) == item.ExpectedBaseUnitCode)))
                     return Results.Conflict(new { message = "This receipt key belongs to a different sale." });
                 // Never hide a committed receipt or double-post when settings changed mid-retry.
@@ -1507,7 +1514,7 @@ public static class RetailCashSales
             db.RetailCashSales.Add(sale);
             await db.SaveChangesAsync();
             var saved = Stopwatch.GetTimestamp();
-            foreach (var line in sale.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId))
+            foreach (var line in sale.Lines.Where(x => x.InventoryMode == "StockManaged").OrderBy(x => x.ProductId).ThenBy(x => x.SelectedUnitId))
             {
                 if (await StockPosting.ApplyAsync(db, businessId, sale.LocationId, line.ProductId,
                         -line.Quantity * (line.ConversionFactor ?? 1m), isCredit ? "CreditSaleLine" : "CashSaleLine", line.Id, actor) is null)
