@@ -206,6 +206,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startCreate() {
+    setNeedsReview(false)
     setEditingId(null)
     setInlineType(null)
     setForm(newProductForm(options))
@@ -214,6 +215,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startEdit(item: Product) {
+    setNeedsReview(false)
     setEditingId(item.id)
     setInlineType(null)
     setForm({
@@ -306,7 +308,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       setForm(initialForm)
       setReload(value => value + 1)
     } catch (cause) {
-      if (embedded && cause instanceof UncertainWriteError) setNeedsReview(true)
+      if (editingId === null && cause instanceof UncertainWriteError) setNeedsReview(true)
       // Shared feedback reports the failure. Only SKU/barcode gets a field hint.
       if (!(cause instanceof SessionExpiredError)) {
         const message = errorMessage(cause)
@@ -639,7 +641,17 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
         {needsReview && <p role="alert">Creation status is unknown. Close and search My Products before attempting to create this item again.</p>}
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={saving || inlineSaving}
-            onClick={() => { if (embedded) onCancel?.(); else { setFormOpen(false); setSkuError('') } }}>Cancel</button>
+            onClick={() => {
+              if (embedded) onCancel?.()
+              else {
+                if (needsReview) {
+                  const term = form.barcode.trim() || form.sku.trim() || form.name.trim()
+                  setSearch(term); setQuery(term); setStatus('all'); setCategoryFilter(0); setPage(1)
+                  setReload(value => value + 1)
+                }
+                setFormOpen(false); setSkuError(''); setNeedsReview(false)
+              }
+            }}>{needsReview && !embedded ? 'Review My Products' : 'Cancel'}</button>
           <ActionButton busy={saving} disabled={needsReview || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid}>Save product</ActionButton>
         </div>
       </form>}

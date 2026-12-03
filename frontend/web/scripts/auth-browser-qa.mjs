@@ -3389,6 +3389,43 @@ try {
   }
 
   {
+    const t = await scenario('product-create-uncertain-review', { role: 'Owner', productsFixture: true })
+    let attempts = 0
+    let reviewed = false
+    await t.page.route('**/api/businesses/1/products?*', route => {
+      if (new URL(route.request().url()).searchParams.get('search') === 'Local namkeen') {
+        reviewed = true
+        return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+      }
+      return route.fallback()
+    })
+    await t.page.route('**/api/businesses/1/products', route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      attempts++
+      return route.abort('connectionreset')
+    })
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).click()
+    await t.page.getByRole('button', { name: 'Add Product', exact: true }).click()
+    await t.page.locator('#product-name').fill('Local namkeen')
+    await t.page.getByRole('button', { name: 'Save product', exact: true }).click()
+    await t.page.getByText('Creation status is unknown.', { exact: false }).waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'Save product', exact: true }).isDisabled(), true)
+    assert.equal(await t.page.locator('#product-name').inputValue(), 'Local namkeen')
+    const reviewResponse = t.page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/products') && new URL(response.url()).searchParams.get('search') === 'Local namkeen')
+    await t.page.getByRole('button', { name: 'Review My Products', exact: true }).click()
+    await reviewResponse
+    await t.page.getByRole('heading', { name: 'New product' }).waitFor({ state: 'hidden' })
+    assert.equal(await t.page.locator('#product-search').inputValue(), 'Local namkeen')
+    assert.equal(attempts, 1)
+    // The query must be sent, not just copied into the search box.
+    assert.equal(reviewed, true)
+    await t.check()
+    await t.context.close()
+    console.log('PASS uncertain standalone product creation requires review before retry')
+  }
+
+  {
     const t = await scenario('product-empty-master-setup', { role: 'Owner', productsFixture: true })
     await t.page.route('**/api/businesses/1/products/options*', route =>
       response(route, 200, { categories: [], units: [], brands: [] }))
