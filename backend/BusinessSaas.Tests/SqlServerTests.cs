@@ -2917,6 +2917,29 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(originalBranchValue + 7.66m, balance.InventoryValue);
         }
 
+        var adjustmentReconciliation = $"{prefix}/stock/locations/{branchId}/reconciliation/{adjustmentProduct}";
+        var valued = await owner.GetFromJsonAsync<JsonElement>(adjustmentReconciliation);
+        Assert.Equal("Matched", valued.GetProperty("status").GetString());
+        Assert.Equal("Matched", valued.GetProperty("valueStatus").GetString());
+        Assert.Equal(15.99m, valued.GetProperty("ledgerValue").GetDecimal());
+        // Deliberate test-only corruption: correct quantity but wrong recorded value.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == branchId &&
+                x.ProductId == adjustmentProduct).ExecuteUpdateAsync(set => set.SetProperty(x => x.InventoryValue, 16.99m));
+        }
+        var valueMismatch = await owner.GetFromJsonAsync<JsonElement>(adjustmentReconciliation);
+        Assert.Equal("Matched", valueMismatch.GetProperty("status").GetString());
+        Assert.Equal("Mismatch", valueMismatch.GetProperty("valueStatus").GetString());
+        Assert.Equal(1m, valueMismatch.GetProperty("valueDifference").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == branchId &&
+                x.ProductId == adjustmentProduct).ExecuteUpdateAsync(set => set.SetProperty(x => x.InventoryValue, 15.99m));
+        }
+
         var currentSettings = await owner.GetFromJsonAsync<JsonElement>(billingSettingsPath);
         var policy = new { cashSalesEnabled = true, creditSalesEnabled = true,
             expectedRevision = currentSettings.GetProperty("revision").GetInt32(), reason = "Set verified POS pricing preferences",
@@ -2960,6 +2983,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         });
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
             new { productId = unknownProduct, quantity = 1m })).StatusCode);
+        var unknownValuation = await owner.GetFromJsonAsync<JsonElement>(stockPath + "/reconciliation/" + unknownProduct);
+        Assert.Equal("Matched", unknownValuation.GetProperty("status").GetString());
+        Assert.Equal("Unknown", unknownValuation.GetProperty("valueStatus").GetString());
+        Assert.Equal(JsonValueKind.Null, unknownValuation.GetProperty("ledgerValue").ValueKind);
         using var unknownCost = await Post(cashier, pricingPath, pricedBasket with { discountAmount = 0m,
             lines = new[] { new { productId = unknownProduct, quantity = 1m, expectedUnitPrice = 500m, editedUnitPrice = 500m } } });
         Assert.Equal(HttpStatusCode.Conflict, unknownCost.StatusCode);
@@ -3723,6 +3750,58 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             }
             Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(batchPath)).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(batchPath)).StatusCode);
+
+            // Synthetic, internally consistent ledger in this isolated test tenant.
+            // All movement values are known; this is a read-path scale test, not 10k live postings.
+            var ledgerProductId = priceProducts[0];
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var actor = await db.BusinessUsers.Where(x => x.BusinessId == id && x.RoleCode == "Owner")
+                    .Select(x => x.UserId).SingleAsync();
+                db.RetailStockBalances.Add(new RetailStockBalance
+                {
+                    BusinessId = id, LocationId = locationId, ProductId = ledgerProductId,
+                    Quantity = 10000m, InventoryValue = 25000m
+                });
+                for (var offset = 0; offset < 10000; offset += 500)
+                {
+                    db.RetailStockMovements.AddRange(Enumerable.Range(offset + 1, 500).Select(n => new RetailStockMovement
+                    {
+                        BusinessId = id, LocationId = locationId, ProductId = ledgerProductId, ActorUserId = actor,
+                        SourceType = "ScaleFixture", SourceId = n, QuantityChange = 1m, BalanceAfter = n,
+                        MovementValue = 2.5m
+                    }));
+                    await db.SaveChangesAsync();
+                    db.ChangeTracker.Clear();
+                }
+            }
+            var stockRoot = prefix + "/stock/locations/" + locationId;
+            var movementPath = stockRoot + "/movements?productId=" + ledgerProductId;
+            var reconciliationPath = stockRoot + "/reconciliation/" + ledgerProductId;
+            async Task<JsonElement> MeasureStock(string label, string url)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var result = await owner.GetFromJsonAsync<JsonElement>(url);
+                output.WriteLine($"10,000 stock movements | {label}: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                return result;
+            }
+            for (var round = 1; round <= 3; round++)
+            {
+                var stockList = await MeasureStock($"stock list round {round}", stockRoot + "?page=1");
+                Assert.Equal(count, stockList.GetProperty("total").GetInt32());
+                var newest = await MeasureStock($"history first page round {round}", movementPath + "&page=1");
+                var oldest = await MeasureStock($"history last page round {round}", movementPath + "&page=500");
+                Assert.Equal(10000, newest.GetProperty("total").GetInt32());
+                Assert.Equal(10000m, newest.GetProperty("items")[0].GetProperty("balanceAfter").GetDecimal());
+                Assert.Equal(1m, oldest.GetProperty("items")[19].GetProperty("balanceAfter").GetDecimal());
+                var recon = await MeasureStock($"quantity and value reconciliation round {round}", reconciliationPath);
+                Assert.Equal("Matched", recon.GetProperty("status").GetString());
+                Assert.Equal("Matched", recon.GetProperty("valueStatus").GetString());
+                Assert.Equal(25000m, recon.GetProperty("ledgerValue").GetDecimal());
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(reconciliationPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(reconciliationPath)).StatusCode);
         }
     }
 

@@ -63,6 +63,10 @@ interface Reconciliation {
   latestBalance: number | null
   difference: number
   movementCount: number
+  valueStatus?: 'Matched' | 'Mismatch' | 'Unknown' | 'Unverified' | 'NotInitialized'
+  recordedValue?: number | null
+  ledgerValue?: number | null
+  valueDifference?: number | null
 }
 
 function StockReconciliation({ path }: { path: string }) {
@@ -100,6 +104,19 @@ function StockReconciliation({ path }: { path: string }) {
         <div className="col-6">Last posted balance: {result.latestBalance?.toFixed(3) ?? '—'}</div>
         <div className="col-6">Difference: {result.difference.toFixed(3)}</div>
       </div>
+      {result.valueStatus && <div className="border-top mt-2 pt-2">
+        <strong className={result.valueStatus === 'Mismatch' ? 'text-danger' : ''}>
+          {result.valueStatus === 'Matched' ? 'Stock value matches ledger' :
+            result.valueStatus === 'Mismatch' ? 'Stock value difference requires review' :
+            result.valueStatus === 'Unknown' ? 'Stock valuation cannot be verified: historical cost unknown' :
+            result.valueStatus === 'Unverified' ? 'Resolve quantity difference before verifying value' : 'Stock value not initialized'}
+        </strong>
+        <div className="row g-2 small mt-1">
+          <div className="col-6">Recorded value: {result.recordedValue?.toFixed(2) ?? 'Unknown'}</div>
+          <div className="col-6">Ledger value: {result.ledgerValue?.toFixed(2) ?? 'Unknown'}</div>
+          <div className="col-6">Value difference: {result.valueDifference?.toFixed(2) ?? '—'}</div>
+        </div>
+      </div>}
       <p className="small mb-0 mt-1">{result.movementCount} movements checked for totals. No stock is changed.</p>
     </div>}
   </div>
