@@ -550,6 +550,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<BusinessType> BusinessTypes => Set<BusinessType>();
     public DbSet<BusinessSubtype> BusinessSubtypes => Set<BusinessSubtype>();
     public DbSet<Business> Businesses => Set<Business>();
+    public DbSet<BusinessIdentifier> BusinessIdentifiers => Set<BusinessIdentifier>();
     public DbSet<BusinessUser> BusinessUsers => Set<BusinessUser>();
     public DbSet<BusinessUserLocation> BusinessUserLocations => Set<BusinessUserLocation>();
     public DbSet<BusinessSubscription> BusinessSubscriptions => Set<BusinessSubscription>();
@@ -969,11 +970,31 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<BusinessLocation>(entity =>
         {
+            entity.HasAlternateKey(x => new { x.BusinessId, x.Id });
             entity.HasIndex(x => new { x.BusinessId, x.Code }).IsUnique();
             entity.Property(x => x.Code).HasMaxLength(30).IsRequired();
             entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
             entity.HasOne<Business>().WithMany()
                 .HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Cascade);
+        });
+        // Verified identifiers only; unverified claims must not reserve a number.
+        builder.Entity<BusinessIdentifier>(entity =>
+        {
+            entity.Property(x => x.CountryCode).HasMaxLength(2).IsRequired();
+            entity.Property(x => x.Kind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.NormalizedNumber).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.VerificationReference).HasMaxLength(200).IsRequired();
+            entity.HasIndex(x => new { x.CountryCode, x.Kind, x.NormalizedNumber }).IsUnique();
+            entity.HasIndex(x => new { x.BusinessId, x.Kind });
+            entity.HasOne<Business>().WithMany()
+                .HasForeignKey(x => x.BusinessId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<BusinessLocation>().WithMany()
+                .HasForeignKey(x => new { x.BusinessId, x.LocationId })
+                .HasPrincipalKey(x => new { x.BusinessId, x.Id }).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<AppUser>().WithMany()
+                .HasForeignKey(x => x.VerifiedByUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_BusinessIdentifiers_Scope",
+                "[CountryCode] = 'IN' AND (([Kind] = 'FSSAI' AND [LocationId] IS NOT NULL) OR ([Kind] IN ('GSTIN','UDYAM') AND [LocationId] IS NULL))"));
         });
         builder.Entity<RetailCategory>(entity =>
         {
