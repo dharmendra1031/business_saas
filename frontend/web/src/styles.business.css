@@ -489,3 +489,53 @@
   [dir="rtl"] .owner-workspace .app-sidebar { left:auto; right:0; transform:translateX(100%); }
   [dir="rtl"] .owner-workspace .app-sidebar.is-open { transform:translateX(0); }
 }
+
+/* Owner mobile workspace: reuse the existing routes, permissions and forms.
+   Desktop, Cashier POS and Platform Admin retain their existing layouts. */
+.owner-mobile-nav { display:none; }
+@media(max-width:600px) {
+  .owner-workspace .app-main { min-width:0; }
+  .owner-workspace .app-sidebar { width:min(300px, 88vw); max-width:100%; height:100dvh; padding-bottom:calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .owner-workspace .page-content { padding:14px 12px calc(86px + env(safe-area-inset-bottom, 0px)); }
+  .owner-workspace .app-topbar { min-height:64px; height:auto; padding-block:8px; }
+  .owner-workspace .mobile-menu-toggle { min-width:44px; min-height:44px; justify-content:center; flex-shrink:0; }
+  .owner-workspace .topbar-title { min-width:0; }
+  .owner-workspace .topbar-workspace { min-width:0; overflow:hidden; }
+  .owner-workspace .topbar-workspace strong { display:block; overflow:hidden; text-overflow:ellipsis; }
+  .owner-workspace .topbar-account :is(button,select) { min-height:40px; }
+  .owner-workspace .owner-mobile-nav:not([hidden]) {
+    position:fixed; inset-inline:0; bottom:0; z-index:15;
+    display:grid; grid-template-columns:repeat(5,minmax(0,1fr));
+    gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    background:#fff; border-top:1px solid var(--owner-line);
+    box-shadow:0 -4px 18px #10193912;
+  }
+  .owner-workspace .owner-mobile-nav button {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:3px; min-width:0; min-height:54px; padding:4px 2px;
+    border:1px solid transparent; border-radius:9px; background:none;
+    color:var(--owner-muted); font-size:.69rem; font-weight:650; line-height:1.15;
+    text-align:center; overflow-wrap:anywhere;
+  }
+  .owner-workspace .owner-mobile-nav button svg { flex-shrink:0; }
+  .owner-workspace .owner-mobile-nav button[aria-current="page"] {
+    background:#eeecfc; color:#5146C5; border-color:#dcd7fa;
+  }
+  .owner-workspace .business-owner-actions-grid { gap:8px; }
+  .owner-workspace .business-owner-actions-grid button { min-height:54px; text-align:start; }
+  .owner-workspace .business-preview-tabs button { min-height:48px; text-align:start; }
+  .owner-workspace .business-preview-tabs button svg { flex-shrink:0; }
+  .owner-workspace .business-preview-tabs button span { overflow-wrap:anywhere; }
+  .owner-workspace .owner-report-filters :is(input,select),
+  .owner-workspace .form-grid :is(.form-control,.form-select) { min-height:44px; font-size:16px; }
+  .owner-workspace .form-grid { gap:12px; }
+  .owner-workspace .form-footer { flex-wrap:wrap; gap:8px; }
+  .owner-workspace .form-footer .btn { min-height:44px; flex:1 1 120px; }
+  .owner-workspace .page-header { gap:10px; margin-bottom:14px; }
+  .owner-workspace .page-header h1 { font-size:1.3rem; overflow-wrap:anywhere; }
+  .owner-workspace .table-responsive { max-width:100%; overflow-x:auto; }
+  .owner-workspace .owner-finance-card { grid-template-columns:minmax(0,1fr); align-content:start; gap:4px; }
+  .owner-workspace .owner-finance-card .owner-kpi-icon { grid-row:auto; }
+  .owner-workspace .owner-finance-card strong { font-size:1.15rem; }
+  .owner-workspace .owner-report-filters label { flex-basis:140px; }
+}
