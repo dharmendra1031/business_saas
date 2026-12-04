@@ -601,7 +601,7 @@ export default function App() {
             <Icon size={21} aria-hidden="true" /><span>{t(label)}</span>
           </button>)}
           <button type="button" aria-controls="main-navigation" aria-expanded={menuOpen}
-            aria-label={t('nav.open')} onClick={() => setMenuOpen(true)}>
+            onClick={() => setMenuOpen(true)}>
             <Menu size={21} aria-hidden="true" />
             <span>{locale.startsWith('hi') ? 'अधिक' : locale.startsWith('ar') ? 'المزيد' : 'More'}</span>
           </button>
