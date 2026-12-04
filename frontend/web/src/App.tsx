@@ -24,7 +24,7 @@ function isRetailSection(value: RetailPage): value is RetailSection {
 }
 
 export default function App() {
-  const { t } = useLocalization()
+  const { t, locale } = useLocalization()
   const { clearResolved } = useActionFeedback()
   const [page, setPage] = useState<Page>('loading')
   const [posHeader, setPosHeader] = useState<HTMLDivElement | null>(null)
@@ -589,6 +589,23 @@ export default function App() {
             </>
           )}
         </main>
+        {isOwnerWorkspace && <nav className="owner-mobile-nav" aria-label={t('nav.businessOps')} hidden={menuOpen}>
+          {([
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['sales', 'nav.sales', ReceiptText],
+            ['stock', 'nav.stock', Boxes],
+            ['reports', 'nav.reports', BarChart3]
+          ] as const).map(([section, label, Icon]) => <button key={section} type="button"
+            aria-current={retailPage === section ? 'page' : undefined}
+            onClick={() => navigateRetail(section)}>
+            <Icon size={21} aria-hidden="true" /><span>{t(label)}</span>
+          </button>)}
+          <button type="button" aria-controls="main-navigation" aria-expanded={menuOpen}
+            aria-label={t('nav.open')} onClick={() => setMenuOpen(true)}>
+            <Menu size={21} aria-hidden="true" />
+            <span>{locale.startsWith('hi') ? 'अधिक' : locale.startsWith('ar') ? 'المزيد' : 'More'}</span>
+          </button>
+        </nav>}
       </div>
     </div>
   )
