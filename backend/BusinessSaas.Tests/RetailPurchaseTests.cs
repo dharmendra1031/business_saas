@@ -792,7 +792,18 @@ public sealed class RetailPurchaseTests
                 .Select(x => x.Quantity).SingleAsync());
         }
 
-        var draftOrderId = await CreateId(owner, orders, keyedOrder with { requestKey = "purchase-edit-draft-001" });
+        // The master price was updated after the original order. A new order must
+        // reject that stale proposal without consuming its request key.
+        var draftRequest = keyedOrder with { requestKey = "purchase-edit-draft-001" };
+        using (var staleDraft = await Send(owner, orders, draftRequest))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, staleDraft.StatusCode);
+            Assert.Equal("PURCHASE_SALE_PRICE_CHANGED",
+                (await staleDraft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
+        var draftOrderId = await CreateId(owner, orders, draftRequest with {
+            lines = new[] { draftRequest.lines[0] with { expectedSalePrice = 180m, proposedSalePrice = 180m } }
+        });
         var draftPath = orders + "/" + draftOrderId;
         var draftDetail = await owner.GetFromJsonAsync<JsonElement>(draftPath);
         var draftLineId = draftDetail.GetProperty("lines")[0].GetProperty("id").GetInt64();
