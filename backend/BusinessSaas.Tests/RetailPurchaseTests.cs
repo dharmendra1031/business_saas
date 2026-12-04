@@ -802,7 +802,7 @@ public sealed class RetailPurchaseTests
                 (await staleDraft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         }
         var draftOrderId = await CreateId(owner, orders, draftRequest with {
-            lines = new[] { draftRequest.lines[0] with { expectedSalePrice = 180m, proposedSalePrice = 180m } }
+            lines = new[] { draftRequest.lines[0] with { expectedSalePrice = 180m, proposedSalePrice = 190m } }
         });
         var draftPath = orders + "/" + draftOrderId;
         var draftDetail = await owner.GetFromJsonAsync<JsonElement>(draftPath);
