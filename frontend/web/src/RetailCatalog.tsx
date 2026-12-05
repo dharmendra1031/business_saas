@@ -20,7 +20,7 @@ export default function RetailCatalog({ section, businessId, canOperate, currenc
 }) {
   switch (section) {
     case 'products':
-      return <RetailProducts globalCatalogueEnabled={globalCatalogueEnabled} businessId={businessId} canOperate={canOperate} currencyCode={currencyCode} />
+      return <RetailProducts simpleEntry={roleCode === 'Owner'} globalCatalogueEnabled={globalCatalogueEnabled} businessId={businessId} canOperate={canOperate} currencyCode={currencyCode} />
     case 'masters':
       return <RetailMasters businessId={businessId} canOperate={canOperate} />
     case 'stock':

@@ -64,7 +64,8 @@ function GrowthChart({ data }: { data: GrowthMonth[] }) {
   if (total === 0)
     return <p className="platform-chart-empty">No businesses were created during this period.</p>
 
-  const maximum = Math.max(1, ...data.map(item => item.businessesCreated))
+  // Use an even integer ceiling so the midpoint label is an exact count.
+  const maximum = Math.max(2, Math.ceil(Math.max(...data.map(item => item.businessesCreated)) / 2) * 2)
   const coordinates = data.map((item, index) => ({
     x: 44 + index * 550 / Math.max(1, data.length - 1),
     y: 176 - item.businessesCreated * 140 / maximum
@@ -81,7 +82,7 @@ function GrowthChart({ data }: { data: GrowthMonth[] }) {
       <line x1="44" y1={176 - ratio * 140} x2="600" y2={176 - ratio * 140}
         stroke="#e5eaf1" strokeDasharray={ratio ? '4 5' : undefined} />
       <text x="35" y={181 - ratio * 140} textAnchor="end" fill="#718198" fontSize="12">
-        {Math.round(maximum * ratio)}
+        {maximum * ratio}
       </text>
     </g>)}
     <path d={area} fill="#5947de" fillOpacity=".09" />
@@ -214,36 +215,39 @@ export default function PlatformOverview({
   const [summary, setSummary] = useState<Overview | null>(null)
   const [recent, setRecent] = useState<RecentBusiness[]>([])
   const [recentError, setRecentError] = useState(false)
+  const [recentLoading, setRecentLoading] = useState(true)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setLoading(true)
     setError('')
-    api<Overview>(`/platform/overview?months=${months}`)
-      .then(result => { if (active) setSummary(result) })
+    api<Overview>(`/platform/overview?months=${months}`, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setSummary(result) })
       .catch(cause => {
-        if (!active || cause instanceof SessionExpiredError) return
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
         setSummary(null)
         setError('Unable to load the platform dashboard. Please retry.')
       })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
   }, [months, reload])
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setRecentError(false)
-    api<RecentBusinessPage>('/platform/businesses?page=1&pageSize=5')
-      .then(result => { if (active) setRecent(result.items) })
+    setRecentLoading(true)
+    api<RecentBusinessPage>('/platform/businesses?page=1&pageSize=5', { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setRecent(result.items) })
       .catch(cause => {
-        if (!active || cause instanceof SessionExpiredError) return
+        if (controller.signal.aborted || cause instanceof SessionExpiredError) return
         setRecent([])
         setRecentError(true)
       })
-    return () => { active = false }
+      .finally(() => { if (!controller.signal.aborted) setRecentLoading(false) })
+    return () => controller.abort()
   }, [reload])
 
   const metrics = summary ? [
@@ -330,7 +334,8 @@ export default function PlatformOverview({
               View all <ArrowRight size={15} />
             </button>
           </div>
-          {recentError ? <p className="platform-chart-empty" role="status">
+          {recentLoading ? <p className="platform-chart-empty" role="status">Loading recent businesses…</p>
+          : recentError ? <p className="platform-chart-empty" role="status">
             Recent businesses are temporarily unavailable. Use Refresh to retry.
           </p> : recent.length === 0 ? <p className="platform-chart-empty">
             No businesses to show yet. Create the first business to get started.

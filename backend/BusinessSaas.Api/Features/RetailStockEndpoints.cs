@@ -29,7 +29,7 @@ public static class RetailStockEndpoints
                 return Results.BadRequest(new { message = "Invalid page or search." });
 
             var products = db.RetailProducts.AsNoTracking()
-                .Where(x => x.BusinessId == businessId);
+                .Where(x => x.BusinessId == businessId && x.InventoryMode == "StockManaged");
             if (term.Length > 0)
                 products = products.Where(x => x.Name.ToUpper().Contains(term) ||
                     x.Sku.Contains(term) || x.Barcode != null && x.Barcode.Contains(term));
@@ -131,25 +131,52 @@ public static class RetailStockEndpoints
                     return Results.NotFound();
                 var balance = await db.RetailStockBalances.AsNoTracking().Where(x =>
                     x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == productId)
-                    .Select(x => (decimal?)x.Quantity).SingleOrDefaultAsync(cancellationToken);
+                    .Select(x => new { x.Quantity, x.InventoryValue }).SingleOrDefaultAsync(cancellationToken);
                 var movements = db.RetailStockMovements.AsNoTracking().Where(x =>
                     x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == productId);
                 var ledger = await movements.GroupBy(x => x.ProductId).Select(g => new
                 {
-                    Count = g.Count(), Quantity = g.Sum(x => x.QuantityChange)
+                    Count = g.Count(), Quantity = g.Sum(x => x.QuantityChange),
+                    Value = g.Sum(x => x.MovementValue ?? 0m),
+                    Unknown = g.Count(x => x.MovementValue == null && x.QuantityChange != 0m)
                 }).SingleOrDefaultAsync(cancellationToken);
                 var latest = await movements.OrderByDescending(x => x.Id)
                     .Select(x => (decimal?)x.BalanceAfter).FirstOrDefaultAsync(cancellationToken);
                 var ledgerQuantity = ledger?.Quantity ?? 0m;
-                var difference = (balance ?? 0m) - ledgerQuantity;
+                var difference = (balance?.Quantity ?? 0m) - ledgerQuantity;
                 var status = balance is null && ledger is null ? "NotInitialized" :
-                    balance.HasValue && ledger is not null && difference == 0m && balance == latest
+                    balance is not null && ledger is not null && difference == 0m && balance.Quantity == latest
                         ? "Matched" : "Mismatch";
+                decimal? ledgerValue = ledger is not null && ledger.Unknown == 0 ? ledger.Value : null;
+                // An exhausted stock balance resets cost to zero. Earlier unknown costs must
+                // not make later, fully valued stock unverifiable forever.
+                if (ledger is not null && ledger.Unknown > 0 && status == "Matched")
+                {
+                    var resetId = await movements.Where(x => x.BalanceAfter == 0m)
+                        .OrderByDescending(x => x.Id).Select(x => (long?)x.Id).FirstOrDefaultAsync(cancellationToken);
+                    if (resetId.HasValue)
+                    {
+                        var afterReset = await movements.Where(x => x.Id > resetId.Value)
+                            .GroupBy(x => x.ProductId).Select(g => new
+                            {
+                                Value = g.Sum(x => x.MovementValue ?? 0m),
+                                Unknown = g.Count(x => x.MovementValue == null && x.QuantityChange != 0m)
+                            }).SingleOrDefaultAsync(cancellationToken);
+                        if (afterReset is null || afterReset.Unknown == 0)
+                            ledgerValue = afterReset?.Value ?? 0m;
+                    }
+                }
+                var valueDifference = balance?.InventoryValue - ledgerValue;
+                var valueStatus = status == "NotInitialized" ? "NotInitialized" :
+                    status != "Matched" ? "Unverified" :
+                    ledgerValue is null ? "Unknown" :
+                    balance?.InventoryValue is null || valueDifference != 0m ? "Mismatch" : "Matched";
                 await transaction.CommitAsync(cancellationToken);
                 return Results.Ok(new
                 {
-                    productId, locationId, status, recordedQuantity = balance,
-                    ledgerQuantity, latestBalance = latest, difference, movementCount = ledger?.Count ?? 0
+                    productId, locationId, status, recordedQuantity = balance?.Quantity,
+                    ledgerQuantity, latestBalance = latest, difference, movementCount = ledger?.Count ?? 0,
+                    valueStatus, recordedValue = balance?.InventoryValue, ledgerValue, valueDifference
                 });
             }
             catch (Exception error) when (StockPosting.IsSqlConflict(error))
@@ -190,8 +217,12 @@ public static class RetailStockEndpoints
         {
             var rows = requests.Select(x => x!).OrderBy(x => x.ProductId).ToArray();
             var ids = rows.Select(x => x.ProductId).ToArray();
-            var activeIds = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId &&
-                x.IsActive && ids.Contains(x.Id)).Select(x => x.Id).ToListAsync(ct);
+            var activeProducts = await db.RetailProducts.AsNoTracking().Where(x => x.BusinessId == businessId &&
+                x.IsActive && ids.Contains(x.Id)).Select(x => new { x.Id, x.InventoryMode }).ToListAsync(ct);
+            if (activeProducts.Count != ids.Length) return Results.NotFound();
+            if (activeProducts.Any(x => x.InventoryMode != "StockManaged"))
+                return Results.Conflict(new { code = "STOCK_MANAGEMENT_REQUIRED",
+                    message = "Opening stock requires stock-managed products. No rows were posted." });
             var initialized = await db.RetailStockBalances.AsNoTracking().Where(x => x.BusinessId == businessId &&
                 x.LocationId == locationId && ids.Contains(x.ProductId)).Select(x => x.ProductId).ToListAsync(ct);
             var previous = await db.RetailStockMovements.AsNoTracking().Where(x => x.BusinessId == businessId &&
@@ -201,7 +232,6 @@ public static class RetailStockEndpoints
             var created = 0;
             foreach (var row in rows)
             {
-                if (!activeIds.Contains(row.ProductId)) return Results.NotFound();
                 if (initialized.Contains(row.ProductId) || previous.ContainsKey(row.ProductId))
                 {
                     // A replay confirms the original opening, not the current stock balance.

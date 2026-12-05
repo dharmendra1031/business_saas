@@ -4,21 +4,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BusinessSaas.Api.Data;
 
-public sealed class AppUser : IdentityUser<long>;
-
-public sealed class PlatformOwnerInvitation
+public sealed class AppUser : IdentityUser<long>
 {
-    public long Id { get; set; }
-    public string Email { get; set; } = "";
-    public string NormalizedEmail { get; set; } = "";
-    public string TokenHash { get; set; } = "";
-    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
-    public DateTime ExpiresAtUtc { get; set; }
-    public DateTime? AcceptedAtUtc { get; set; }
-    public DateTime? RevokedAtUtc { get; set; }
-    public long CreatedByUserId { get; set; }
-    public long? AcceptedUserId { get; set; }
-    public string Reason { get; set; } = "";
+    public bool IsActive { get; set; } = true;
 }
 
 public sealed class PlatformAuditEvent
@@ -88,6 +76,8 @@ public sealed class Business
 {
     public long Id { get; set; }
     public long BusinessTypeId { get; set; }
+    // Optional classification only; it does not enable a module or alter billing.
+    public long? BusinessSubtypeId { get; set; }
     public long CreatedByUserId { get; set; }
     public string CreationKey { get; set; } = "";
     public string Name { get; set; } = "";
@@ -96,8 +86,17 @@ public sealed class Business
     public string TimeZoneId { get; set; } = "";
     // Owner-managed Retail payment methods. Credit stays off until its ledger is released.
     public bool CashSalesEnabled { get; set; } = true;
+    public bool CashRegisterEnabled { get; set; } = true;
     public bool CreditSalesEnabled { get; set; }
+    public bool ReturnsEnabled { get; set; } = true;
+    public bool CashRefundEnabled { get; set; } = true;
+    public bool UpiRefundEnabled { get; set; }
+    // Saved preferences only until the complete payment workflow is released.
+    public bool UpiPaymentsEnabled { get; set; }
+    public bool PartialPaymentsEnabled { get; set; }
     public int BillingSettingsRevision { get; set; }
+    // Default for future product creation; never changes existing products implicitly.
+    public string DefaultInventoryMode { get; set; } = "StockManaged";
     public bool AllowProductPriceEditing { get; set; }
     public bool PreventSellingBelowCost { get; set; }
     public bool EnableDiscount { get; set; }
@@ -215,8 +214,10 @@ public sealed class SubscriptionPayment
 {
     public long Id { get; set; }
     public long PaymentRequestId { get; set; }
-    public string ProviderPaymentId { get; set; } = "";
-    public string ProviderOrderId { get; set; } = "";
+    public string? ProviderPaymentId { get; set; }
+    public string? ProviderOrderId { get; set; }
+    public string PaymentMethod { get; set; } = "Razorpay";
+    public string? CashReceiptReference { get; set; }
     public string CurrencyCode { get; set; } = "";
     public decimal Amount { get; set; }
     public string ActivationStatus { get; set; } = "Review";
@@ -309,6 +310,10 @@ public sealed class RetailProduct
     public string? Barcode { get; set; }
     public string? ImageUrl { get; set; }
     public decimal SalePrice { get; set; }
+    public string InventoryMode { get; set; } = "StockManaged";
+    // Optional owner-configured cost per base unit, not an inventory valuation.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? UntrackedUnitCost { get; set; }
     public decimal? ReorderLevel { get; set; }
     public string TaxClassification { get; set; } = "";
     public bool IsActive { get; set; } = true;
@@ -415,6 +420,8 @@ public sealed class RetailPurchaseOrderLine
     public long Id { get; set; }
     public long PurchaseOrderId { get; set; }
     public long ProductId { get; set; }
+    public decimal? ExpectedSalePrice { get; set; }
+    public decimal? ProposedSalePrice { get; set; }
     public decimal OrderedQuantity { get; set; }
     public decimal UnitCost { get; set; }
     public long? SelectedUnitId { get; set; }
@@ -441,6 +448,9 @@ public sealed class RetailReceivingLine
     public long ReceivingId { get; set; }
     public long PurchaseOrderLineId { get; set; }
     public decimal Quantity { get; set; }
+    public decimal? PreviousSalePrice { get; set; }
+    public decimal? ResultingSalePrice { get; set; }
+    public string? SalePriceOutcome { get; set; }
 }
 
 public sealed class RetailPurchaseReturn
@@ -499,6 +509,7 @@ public sealed class RetailStockTransfer
     public long? ApprovedByUserId { get; set; }
     public long? DispatchedByUserId { get; set; }
     public string RequestKey { get; set; } = "";
+    public string? CreationIntent { get; set; }
     public string Status { get; set; } = "";
     public string Reason { get; set; } = "";
     public DateTime RequestedAtUtc { get; set; }
@@ -533,11 +544,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     : IdentityUserContext<AppUser, long>(options)
 {
     public DbSet<PlatformAuditEvent> PlatformAuditEvents => Set<PlatformAuditEvent>();
-    public DbSet<PlatformOwnerInvitation> PlatformOwnerInvitations => Set<PlatformOwnerInvitation>();
     public DbSet<PlatformModulePolicy> PlatformModulePolicies => Set<PlatformModulePolicy>();
     public DbSet<PlatformMaintenanceWindow> PlatformMaintenanceWindows => Set<PlatformMaintenanceWindow>();
     public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
     public DbSet<BusinessType> BusinessTypes => Set<BusinessType>();
+    public DbSet<BusinessSubtype> BusinessSubtypes => Set<BusinessSubtype>();
     public DbSet<Business> Businesses => Set<Business>();
     public DbSet<BusinessUser> BusinessUsers => Set<BusinessUser>();
     public DbSet<BusinessUserLocation> BusinessUserLocations => Set<BusinessUserLocation>();
@@ -589,17 +600,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     {
         base.OnModelCreating(builder);
 
-        builder.Entity<PlatformOwnerInvitation>(entity =>
-        {
-            entity.Property(x => x.Email).HasMaxLength(254).IsRequired();
-            entity.Property(x => x.NormalizedEmail).HasMaxLength(254).IsRequired();
-            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
-            entity.Property(x => x.Reason).HasMaxLength(200).IsRequired();
-            entity.HasIndex(x => x.TokenHash).IsUnique();
-            entity.HasIndex(x => new { x.NormalizedEmail, x.CreatedAtUtc });
-            entity.HasOne<AppUser>().WithMany()
-                .HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
-        });
+        builder.Entity<AppUser>().Property(x => x.IsActive).HasDefaultValue(true);
 
         builder.Entity<PlatformAuditEvent>(entity =>
         {
@@ -650,11 +651,108 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
                 Code = "RETAIL",
                 Name = "General Retail Shop",
                 IsSupported = true
-            });
+            },
+            new BusinessType { Id = 2, Code = "RESTAURANT", Name = "Food & Restaurant", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 3, Code = "SALON", Name = "Salon & Spa", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 4, Code = "WHOLESALE", Name = "Wholesale & Distribution", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 5, Code = "MANUFACTURING", Name = "Manufacturing", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 6, Code = "REPAIR", Name = "Service & Repair", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 7, Code = "HEALTHCARE", Name = "Healthcare", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 8, Code = "CONSTRUCTION", Name = "Construction", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 9, Code = "HOSPITALITY", Name = "Hotel & Hospitality", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 10, Code = "EDUCATION", Name = "Education", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 11, Code = "RENTAL", Name = "Rental Business", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 12, Code = "FITNESS", Name = "Fitness & Wellness", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 13, Code = "PROFESSIONAL_SERVICES", Name = "Professional Services", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 14, Code = "LAUNDRY", Name = "Laundry & Dry Cleaning", IsSupported = false, ReleaseState = "Coming Soon" },
+            new BusinessType { Id = 15, Code = "TAILORING", Name = "Tailoring & Boutique", IsSupported = false, ReleaseState = "Coming Soon" });
+        });
+
+        builder.Entity<BusinessSubtype>(entity =>
+        {
+            entity.Property(x => x.Code).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            entity.HasAlternateKey(x => new { x.Id, x.BusinessTypeId });
+            entity.HasIndex(x => new { x.BusinessTypeId, x.Code }).IsUnique();
+            entity.HasOne<BusinessType>().WithMany()
+                .HasForeignKey(x => x.BusinessTypeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasData(
+                new BusinessSubtype { Id = 1L, BusinessTypeId = 1L, Code = "RET-01", Name = "Kirana / Grocery Store", IsActive = true },
+                new BusinessSubtype { Id = 2L, BusinessTypeId = 1L, Code = "RET-02", Name = "Supermarket", IsActive = true },
+                new BusinessSubtype { Id = 3L, BusinessTypeId = 1L, Code = "RET-03", Name = "Departmental Store", IsActive = true },
+                new BusinessSubtype { Id = 4L, BusinessTypeId = 1L, Code = "RET-04", Name = "Garments & Clothing", IsActive = true },
+                new BusinessSubtype { Id = 5L, BusinessTypeId = 1L, Code = "RET-05", Name = "Footwear Shop", IsActive = true },
+                new BusinessSubtype { Id = 6L, BusinessTypeId = 1L, Code = "RET-06", Name = "Electronics Shop", IsActive = true },
+                new BusinessSubtype { Id = 7L, BusinessTypeId = 1L, Code = "RET-07", Name = "Mobile & Accessories", IsActive = true },
+                new BusinessSubtype { Id = 8L, BusinessTypeId = 1L, Code = "RET-08", Name = "Hardware Shop", IsActive = true },
+                new BusinessSubtype { Id = 9L, BusinessTypeId = 1L, Code = "RET-09", Name = "Electrical Shop", IsActive = true },
+                new BusinessSubtype { Id = 10L, BusinessTypeId = 1L, Code = "RET-10", Name = "Cosmetics Shop", IsActive = true },
+                new BusinessSubtype { Id = 11L, BusinessTypeId = 1L, Code = "RET-11", Name = "Stationery & Book Shop", IsActive = true },
+                new BusinessSubtype { Id = 12L, BusinessTypeId = 1L, Code = "RET-12", Name = "Automobile Spare Parts", IsActive = true },
+                new BusinessSubtype { Id = 13L, BusinessTypeId = 1L, Code = "RET-13", Name = "Furniture Shop", IsActive = true },
+                new BusinessSubtype { Id = 14L, BusinessTypeId = 1L, Code = "RET-14", Name = "Jewellery Shop", IsActive = true },
+                new BusinessSubtype { Id = 15L, BusinessTypeId = 1L, Code = "RET-15", Name = "Sports & Toys Shop", IsActive = true },
+                new BusinessSubtype { Id = 16L, BusinessTypeId = 1L, Code = "RET-16", Name = "Gift Shop", IsActive = true },
+                new BusinessSubtype { Id = 17L, BusinessTypeId = 1L, Code = "RET-17", Name = "Fruits & Vegetables", IsActive = true },
+                new BusinessSubtype { Id = 18L, BusinessTypeId = 1L, Code = "RET-18", Name = "Dairy Shop", IsActive = true },
+                new BusinessSubtype { Id = 19L, BusinessTypeId = 1L, Code = "RET-19", Name = "General Store", IsActive = true },
+                new BusinessSubtype { Id = 20L, BusinessTypeId = 1L, Code = "RET-20", Name = "Other Retail Shop", IsActive = true },
+                new BusinessSubtype { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Food & Snacks Shop", IsActive = true },
+                new BusinessSubtype { Id = 102L, BusinessTypeId = 2L, Code = "FOOD-02", Name = "Sweet & Namkeen Shop", IsActive = true },
+                new BusinessSubtype { Id = 103L, BusinessTypeId = 2L, Code = "FOOD-03", Name = "Bakery", IsActive = true },
+                new BusinessSubtype { Id = 104L, BusinessTypeId = 2L, Code = "FOOD-04", Name = "Cafe", IsActive = true },
+                new BusinessSubtype { Id = 105L, BusinessTypeId = 2L, Code = "FOOD-05", Name = "Restaurant", IsActive = true },
+                new BusinessSubtype { Id = 106L, BusinessTypeId = 2L, Code = "FOOD-06", Name = "Food Stall", IsActive = true },
+                new BusinessSubtype { Id = 201L, BusinessTypeId = 3L, Code = "SAL-01", Name = "Men's Salon", IsActive = true },
+                new BusinessSubtype { Id = 202L, BusinessTypeId = 3L, Code = "SAL-02", Name = "Beauty Parlour", IsActive = true },
+                new BusinessSubtype { Id = 203L, BusinessTypeId = 3L, Code = "SAL-03", Name = "Unisex Salon", IsActive = true },
+                new BusinessSubtype { Id = 204L, BusinessTypeId = 3L, Code = "SAL-04", Name = "Spa", IsActive = true },
+                new BusinessSubtype { Id = 301L, BusinessTypeId = 4L, Code = "WHL-01", Name = "FMCG Distributor", IsActive = true },
+                new BusinessSubtype { Id = 302L, BusinessTypeId = 4L, Code = "WHL-02", Name = "Garments Wholesale", IsActive = true },
+                new BusinessSubtype { Id = 303L, BusinessTypeId = 4L, Code = "WHL-03", Name = "Electronics Wholesale", IsActive = true },
+                new BusinessSubtype { Id = 304L, BusinessTypeId = 4L, Code = "WHL-04", Name = "Hardware Distributor", IsActive = true },
+                new BusinessSubtype { Id = 401L, BusinessTypeId = 5L, Code = "MFG-01", Name = "Food Manufacturing", IsActive = true },
+                new BusinessSubtype { Id = 402L, BusinessTypeId = 5L, Code = "MFG-02", Name = "Garments Manufacturing", IsActive = true },
+                new BusinessSubtype { Id = 403L, BusinessTypeId = 5L, Code = "MFG-03", Name = "Furniture Manufacturing", IsActive = true },
+                new BusinessSubtype { Id = 404L, BusinessTypeId = 5L, Code = "MFG-04", Name = "Industrial Manufacturing", IsActive = true },
+                new BusinessSubtype { Id = 501L, BusinessTypeId = 6L, Code = "REP-01", Name = "Mobile Repair", IsActive = true },
+                new BusinessSubtype { Id = 502L, BusinessTypeId = 6L, Code = "REP-02", Name = "Computer Repair", IsActive = true },
+                new BusinessSubtype { Id = 503L, BusinessTypeId = 6L, Code = "REP-03", Name = "Automobile Garage", IsActive = true },
+                new BusinessSubtype { Id = 601L, BusinessTypeId = 7L, Code = "HLT-01", Name = "Clinic", IsActive = true },
+                new BusinessSubtype { Id = 602L, BusinessTypeId = 7L, Code = "HLT-02", Name = "Pharmacy", IsActive = true },
+                new BusinessSubtype { Id = 603L, BusinessTypeId = 7L, Code = "HLT-03", Name = "Diagnostic Centre", IsActive = true },
+                new BusinessSubtype { Id = 701L, BusinessTypeId = 8L, Code = "CON-01", Name = "Civil Contractor", IsActive = true },
+                new BusinessSubtype { Id = 702L, BusinessTypeId = 8L, Code = "CON-02", Name = "Builder", IsActive = true },
+                new BusinessSubtype { Id = 703L, BusinessTypeId = 8L, Code = "CON-03", Name = "Interior Contractor", IsActive = true },
+                new BusinessSubtype { Id = 801L, BusinessTypeId = 9L, Code = "HOS-01", Name = "Hotel", IsActive = true },
+                new BusinessSubtype { Id = 802L, BusinessTypeId = 9L, Code = "HOS-02", Name = "Guest House", IsActive = true },
+                new BusinessSubtype { Id = 803L, BusinessTypeId = 9L, Code = "HOS-03", Name = "Resort", IsActive = true },
+                new BusinessSubtype { Id = 804L, BusinessTypeId = 9L, Code = "HOS-04", Name = "Hostel", IsActive = true },
+                new BusinessSubtype { Id = 901L, BusinessTypeId = 10L, Code = "EDU-01", Name = "School", IsActive = true },
+                new BusinessSubtype { Id = 902L, BusinessTypeId = 10L, Code = "EDU-02", Name = "Coaching Centre", IsActive = true },
+                new BusinessSubtype { Id = 903L, BusinessTypeId = 10L, Code = "EDU-03", Name = "Training Institute", IsActive = true },
+                new BusinessSubtype { Id = 1001L, BusinessTypeId = 11L, Code = "RNT-01", Name = "Vehicle Rental", IsActive = true },
+                new BusinessSubtype { Id = 1002L, BusinessTypeId = 11L, Code = "RNT-02", Name = "Equipment Rental", IsActive = true },
+                new BusinessSubtype { Id = 1003L, BusinessTypeId = 11L, Code = "RNT-03", Name = "Furniture Rental", IsActive = true },
+                new BusinessSubtype { Id = 1101L, BusinessTypeId = 12L, Code = "FIT-01", Name = "Gym", IsActive = true },
+                new BusinessSubtype { Id = 1102L, BusinessTypeId = 12L, Code = "FIT-02", Name = "Yoga Centre", IsActive = true },
+                new BusinessSubtype { Id = 1103L, BusinessTypeId = 12L, Code = "FIT-03", Name = "Fitness Studio", IsActive = true },
+                new BusinessSubtype { Id = 1201L, BusinessTypeId = 13L, Code = "PRO-01", Name = "IT Company", IsActive = true },
+                new BusinessSubtype { Id = 1202L, BusinessTypeId = 13L, Code = "PRO-02", Name = "Consultancy", IsActive = true },
+                new BusinessSubtype { Id = 1203L, BusinessTypeId = 13L, Code = "PRO-03", Name = "Accounting Firm", IsActive = true },
+                new BusinessSubtype { Id = 1301L, BusinessTypeId = 14L, Code = "LND-01", Name = "Laundry Shop", IsActive = true },
+                new BusinessSubtype { Id = 1302L, BusinessTypeId = 14L, Code = "LND-02", Name = "Dry Cleaning", IsActive = true },
+                new BusinessSubtype { Id = 1303L, BusinessTypeId = 14L, Code = "LND-03", Name = "Commercial Laundry", IsActive = true },
+                new BusinessSubtype { Id = 1401L, BusinessTypeId = 15L, Code = "TLR-01", Name = "Men's Tailor", IsActive = true },
+                new BusinessSubtype { Id = 1402L, BusinessTypeId = 15L, Code = "TLR-02", Name = "Ladies Tailor", IsActive = true },
+                new BusinessSubtype { Id = 1403L, BusinessTypeId = 15L, Code = "TLR-03", Name = "Boutique", IsActive = true });
         });
 
         builder.Entity<Business>(entity =>
         {
+            entity.Property(x => x.DefaultInventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_Businesses_DefaultInventoryMode",
+                "[DefaultInventoryMode] IN ('StockManaged', 'Untracked')"));
             entity.Property(x => x.DiscountType).HasMaxLength(24).HasDefaultValue("FixedAmount");
             entity.Property(x => x.MaximumDiscountLimit).HasPrecision(18, 2);
             entity.Property(x => x.Name).HasMaxLength(150).IsRequired();
@@ -672,6 +770,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.HasIndex(x => new { x.CreatedByUserId, x.CreationKey }).IsUnique();
             entity.HasOne<BusinessType>().WithMany()
                 .HasForeignKey(x => x.BusinessTypeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<BusinessSubtype>().WithMany()
+                .HasForeignKey(x => new { x.BusinessSubtypeId, x.BusinessTypeId })
+                .HasPrincipalKey(x => new { x.Id, x.BusinessTypeId }).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<AppUser>().WithMany()
                 .HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
         });
@@ -760,13 +861,16 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<SubscriptionPayment>(entity =>
         {
-            entity.Property(x => x.ProviderPaymentId).HasMaxLength(80).IsRequired();
-            entity.Property(x => x.ProviderOrderId).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.ProviderPaymentId).HasMaxLength(80);
+            entity.Property(x => x.ProviderOrderId).HasMaxLength(80);
+            entity.Property(x => x.PaymentMethod).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.CashReceiptReference).HasMaxLength(80);
             entity.Property(x => x.CurrencyCode).HasMaxLength(3).IsRequired();
             entity.Property(x => x.Amount).HasPrecision(18, 2);
             entity.Property(x => x.ActivationStatus).HasMaxLength(24).IsRequired();
             entity.HasIndex(x => x.PaymentRequestId).IsUnique();
-            entity.HasIndex(x => x.ProviderPaymentId).IsUnique();
+            entity.HasIndex(x => x.ProviderPaymentId).IsUnique().HasFilter("[ProviderPaymentId] IS NOT NULL");
+            entity.HasIndex(x => x.CashReceiptReference).IsUnique().HasFilter("[CashReceiptReference] IS NOT NULL");
             entity.HasOne<SubscriptionPaymentRequest>().WithMany()
                 .HasForeignKey(x => x.PaymentRequestId).OnDelete(DeleteBehavior.Restrict);
         });
@@ -978,6 +1082,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailProduct>(entity =>
         {
+            entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
+                "[InventoryMode] IN ('StockManaged', 'Untracked')"));
+            entity.Property(x => x.UntrackedUnitCost).HasPrecision(18, 2);
+            if (Database.IsSqlServer())
+                entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_UntrackedUnitCost",
+                    "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)"));
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0"));
             entity.Property(x => x.ReorderLevel).HasPrecision(18, 3);
@@ -1091,6 +1202,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.CurrencyCode).HasMaxLength(3);
             entity.Property(x => x.Total).HasPrecision(18, 2);
             entity.Property(x => x.Tendered).HasPrecision(18, 2);
+            entity.Property(x => x.InitialCashAmount).HasPrecision(18, 2);
+            entity.Property(x => x.InitialUpiAmount).HasPrecision(18, 2);
             entity.HasIndex(x => new { x.BusinessId, x.PostedAtUtc, x.Id });
             entity.HasIndex(x => new { x.BusinessId, x.CustomerId, x.CreditDueDate });
             entity.HasIndex(x => new { x.BusinessId, x.CashierId, x.RequestKey }).IsUnique();
@@ -1101,6 +1214,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailCashSaleLine>(entity =>
         {
+            entity.Property(x => x.InventoryMode).HasMaxLength(24).HasDefaultValue("StockManaged").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
+                "[InventoryMode] IN ('StockManaged', 'Untracked')"));
+            entity.Property(x => x.UntrackedUnitCost).HasPrecision(18, 2);
+            if (Database.IsSqlServer())
+                entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashSaleLine_UntrackedUnitCost",
+                    "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)"));
             entity.Property(x => x.ProductSku).HasMaxLength(50);
             entity.Property(x => x.UnitCode).HasMaxLength(12);
             entity.Property(x => x.BaseUnitCode).HasMaxLength(12);
@@ -1159,6 +1279,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailCreditPayment>(entity =>
         {
+            entity.Property(x => x.Method).HasMaxLength(8).HasDefaultValue("Cash").IsRequired();
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCreditPayment_Method",
+                "[Method] IN ('Cash', 'UPI') AND ([Method] = 'Cash' OR [RegisterSessionId] IS NULL)"));
             entity.HasOne<RetailCashRegisterSession>().WithMany().HasForeignKey(x => x.RegisterSessionId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Amount).HasPrecision(18, 2);
@@ -1176,6 +1299,13 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(x => x.Reason).HasMaxLength(200);
             entity.Property(x => x.Total).HasPrecision(18, 2);
             entity.Property(x => x.NetCashSettlement).HasPrecision(18, 2);
+            entity.Property(x => x.NetUpiSettlement).HasPrecision(18, 2);
+            entity.Property(x => x.ExchangeAppliedAmount).HasPrecision(18, 2);
+            entity.Property(x => x.CashRefundAmount).HasPrecision(18, 2);
+            entity.Property(x => x.UpiRefundAmount).HasPrecision(18, 2);
+            entity.Property(x => x.CreditAdjustmentAmount).HasPrecision(18, 2);
+            entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashReturns_Allocation",
+                "([NetUpiSettlement] IS NULL AND [ExchangeAppliedAmount] IS NULL AND (([CashRefundAmount] IS NULL AND [UpiRefundAmount] IS NULL AND [CreditAdjustmentAmount] IS NULL) OR ([CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ReplacementSaleId] IS NULL AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] + [UpiRefundAmount] + [CreditAdjustmentAmount] = [Total] AND ([CashRefundAmount] > 0 OR [RegisterSessionId] IS NULL)))) OR ([NetUpiSettlement] IS NOT NULL AND [ExchangeAppliedAmount] IS NOT NULL AND [ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ExchangeAppliedAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CashRefundAmount] = CASE WHEN [NetCashSettlement] < 0 THEN -[NetCashSettlement] ELSE 0 END AND [UpiRefundAmount] = CASE WHEN [NetUpiSettlement] < 0 THEN -[NetUpiSettlement] ELSE 0 END AND (([NetCashSettlement] >= 0 AND [NetUpiSettlement] >= 0) OR ([NetCashSettlement] <= 0 AND [NetUpiSettlement] <= 0)) AND [ExchangeAppliedAmount] + [CreditAdjustmentAmount] + [CashRefundAmount] + [UpiRefundAmount] = [Total] AND ([NetCashSettlement] <> 0 OR [RegisterSessionId] IS NULL))"));
             entity.ToTable(t => t.HasCheckConstraint("CK_RetailCashReturns_ExchangeLink",
                 "([ReplacementSaleId] IS NULL AND [NetCashSettlement] IS NULL) OR ([ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [ReplacementSaleId] <> [SaleId])"));
             entity.HasIndex(x => x.ReplacementSaleId).IsUnique().HasFilter("[ReplacementSaleId] IS NOT NULL");
@@ -1201,6 +1331,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         builder.Entity<RetailStockTransfer>(entity =>
         {
             entity.Property(x => x.RequestKey).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.CreationIntent).HasMaxLength(8);
             entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
             entity.Property(x => x.Reason).HasMaxLength(200).IsRequired();
             entity.HasIndex(x => new { x.BusinessId, x.RequestKey }).IsUnique();
@@ -1314,11 +1445,16 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailPurchaseOrderLine>(entity =>
         {
+            entity.Property(x => x.ExpectedSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.ProposedSalePrice).HasPrecision(18, 2);
             entity.Property(x => x.OrderedQuantity).HasPrecision(18, 3);
             entity.Property(x => x.SelectedUnitCode).HasMaxLength(12);
             entity.Property(x => x.ConversionFactor).HasPrecision(18, 3);
             entity.Property(x => x.UnitCost).HasPrecision(18, 2);
-            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId }).IsUnique();
+            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId }).IsUnique()
+                .HasFilter("[SelectedUnitId] IS NULL");
+            entity.HasIndex(x => new { x.PurchaseOrderId, x.ProductId, x.SelectedUnitId }).IsUnique()
+                .HasFilter("[SelectedUnitId] IS NOT NULL");
             entity.HasOne<RetailPurchaseOrder>().WithMany()
                 .HasForeignKey(x => x.PurchaseOrderId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<RetailProduct>().WithMany()
@@ -1379,6 +1515,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         builder.Entity<RetailReceivingLine>(entity =>
         {
+            entity.Property(x => x.PreviousSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.ResultingSalePrice).HasPrecision(18, 2);
+            entity.Property(x => x.SalePriceOutcome).HasMaxLength(24);
             entity.Property(x => x.Quantity).HasPrecision(18, 3);
             entity.HasIndex(x => new { x.ReceivingId, x.PurchaseOrderLineId }).IsUnique();
             entity.HasOne<RetailReceiving>().WithMany()

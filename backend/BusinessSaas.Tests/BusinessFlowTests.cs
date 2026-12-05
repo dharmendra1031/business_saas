@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -65,14 +66,9 @@ public sealed class BusinessFlowTests
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var unsupportedType = new BusinessType
-            {
-                Code = "SALON",
-                Name = "Salon / Barber",
-                IsSupported = false
-            };
-            db.BusinessTypes.Add(unsupportedType);
-            await db.SaveChangesAsync();
+            var unsupportedType = await db.BusinessTypes.SingleAsync(x => x.Code == "SALON");
+            Assert.False(unsupportedType.IsSupported);
+            Assert.Equal("Coming Soon", unsupportedType.ReleaseState);
             unsupportedTypeId = unsupportedType.Id;
         }
 
@@ -389,6 +385,55 @@ public sealed class BusinessFlowTests
             (await owner.SendAsync(revokeCashier)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound,
             (await cashier.GetAsync($"/api/businesses/{businessId}/dashboard")).StatusCode);
+
+        // Bind the paid subscription to an immutable two-user plan. A newer
+        // published version must not silently raise the assigned quota.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var assigned = new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = 1, SourceDraftRevision = 1,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300,
+                YearlyPrice = 1200, MaxLocations = 1, MaxUsers = 2, MaxProducts = 100,
+                PublishedByUserId = ownerId
+            };
+            db.PublishedPlanVersions.Add(assigned);
+            db.PublishedPlanVersions.Add(new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = 2, SourceDraftRevision = 2,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300,
+                YearlyPrice = 1200, MaxLocations = 1, MaxUsers = 10, MaxProducts = 100,
+                PublishedByUserId = ownerId
+            });
+            await db.SaveChangesAsync();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.Status = "Active";
+            subscription.PaidPlanVersionId = assigned.Id;
+            subscription.PaidStartsAtUtc = DateTime.UtcNow.AddDays(-1);
+            subscription.PaidEndsAtUtc = DateTime.UtcNow.AddDays(20);
+            await db.SaveChangesAsync();
+        }
+        var overLimit = await Post(owner, staffPath,
+            new { email = "team-outsider@example.test", roleCode = "Cashier" });
+        Assert.Equal(HttpStatusCode.Conflict, overLimit.StatusCode);
+        Assert.Equal("PLAN_USER_LIMIT_REACHED", (await overLimit.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        var managerId = (await managerAdded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("userId").GetInt64();
+        async Task<HttpResponseMessage> ChangeManagerStatus(bool active, bool expected)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Put, staffPath + "/" + managerId + "/status");
+            req.Headers.Add("X-CSRF-TOKEN", csrf.GetProperty("token").GetString());
+            req.Content = JsonContent.Create(new { isActive = active, expectedIsActive = expected });
+            return await owner.SendAsync(req);
+        }
+        Assert.Equal(HttpStatusCode.NoContent, (await ChangeManagerStatus(false, true)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, staffPath,
+            new { email = "team-outsider@example.test", roleCode = "Cashier" })).StatusCode);
+        var reactivate = await ChangeManagerStatus(true, false);
+        Assert.Equal(HttpStatusCode.Conflict, reactivate.StatusCode);
+        Assert.Equal("PLAN_USER_LIMIT_REACHED", (await reactivate.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
     }
 
     [Fact]
@@ -633,6 +678,8 @@ public sealed class BusinessFlowTests
         var audit = await admin.GetFromJsonAsync<JsonElement>("/api/platform/audit");
         Assert.Equal(2, audit.GetProperty("total").GetInt32());
         Assert.Equal(2, audit.GetProperty("items").GetArrayLength());
+        foreach (var item in audit.GetProperty("items").EnumerateArray())
+            Assert.Equal(DateTimeKind.Utc, item.GetProperty("createdAtUtc").GetDateTime().Kind);
         Assert.Equal("PlatformOwner.MfaEnabled", audit.GetProperty("items")[1]
             .GetProperty("action").GetString());
         Assert.Equal(8, ownerMfa.recoveryCodes.Length);
@@ -695,9 +742,54 @@ public sealed class BusinessFlowTests
             .GetProperty("businessId").GetInt64());
         Assert.Equal("directory-owner@example.test", overview.GetProperty("expiringTrials")[0]
             .GetProperty("ownerEmail").GetString());
+        Assert.EndsWith("Z", overview.GetProperty("expiringTrials")[0].GetProperty("trialEndsAtUtc").GetString()!);
+        Assert.All(overview.GetProperty("recentActivity").EnumerateArray(), item =>
+            Assert.EndsWith("Z", item.GetProperty("createdAtUtc").GetString()!));
         Assert.Equal(2, overview.GetProperty("recentActivity").GetArrayLength());
         Assert.Equal("PlatformOwner.SignIn", overview.GetProperty("recentActivity")[0]
             .GetProperty("action").GetString());
+
+        // A suspended trial must not appear in active or expiring totals.
+        // An expired trial still belongs to its assigned plan.
+        DateTime dashboardOriginalTrialEnd;
+        long dashboardSecondBusinessId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var first = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            var second = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId != firstId);
+            dashboardOriginalTrialEnd = second.TrialEndsAtUtc;
+            dashboardSecondBusinessId = second.BusinessId;
+            first.Status = "Suspended";
+            second.TrialEndsAtUtc = DateTime.UtcNow.AddDays(-1);
+            await db.SaveChangesAsync();
+        }
+        var mixedDashboard = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
+        Assert.Equal(2, mixedDashboard.GetProperty("totalBusinesses").GetInt32());
+        Assert.Equal(0, mixedDashboard.GetProperty("activeTrials").GetInt32());
+        Assert.Equal(1, mixedDashboard.GetProperty("expiredTrials").GetInt32());
+        Assert.Equal(0, mixedDashboard.GetProperty("expiringTrialCount").GetInt32());
+        Assert.Equal(2, mixedDashboard.GetProperty("businessesByPlan")[0].GetProperty("businessCount").GetInt32());
+        var dashboardSuspended = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=Suspended");
+        var dashboardExpired = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=TrialExpired");
+        Assert.Equal(1, dashboardSuspended.GetProperty("total").GetInt32());
+        Assert.Equal(1, dashboardExpired.GetProperty("total").GetInt32());
+        Assert.Equal(dashboardSecondBusinessId, dashboardExpired.GetProperty("items")[0].GetProperty("id").GetInt64());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId)).Status = "Trial";
+            (await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == dashboardSecondBusinessId)).TrialEndsAtUtc = dashboardOriginalTrialEnd;
+            await db.SaveChangesAsync();
+        }
+
+        // Dashboard drill-down counts must match the directory filters.
+        foreach (var (metric, status) in new[] {
+            ("activeSubscriptions", "Active"), ("activeTrials", "Trial"), ("expiredTrials", "TrialExpired") })
+        {
+            var dashboardDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=" + status);
+            Assert.Equal(overview.GetProperty(metric).GetInt32(), dashboardDirectory.GetProperty("total").GetInt32());
+        }
 
         var customers = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/customers?page=1&pageSize=1");
@@ -1449,6 +1541,23 @@ public sealed class BusinessFlowTests
             Assert.True(sub.PaidStartsAtUtc < DateTime.UtcNow);
             Assert.True(sub.PaidEndsAtUtc > DateTime.UtcNow);
         }
+        var replayAfterCapture = await Post(admin,
+            $"/api/platform/billing/payment-requests/{paymentRequestId}/reconcile-order",
+            new { orderId, reason = "Recover lost reconciliation response after capture" });
+        Assert.Equal(HttpStatusCode.OK, replayAfterCapture.StatusCode);
+        var reconciledCapture = await replayAfterCapture.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(reconciledCapture.GetProperty("alreadyReconciled").GetBoolean());
+        Assert.Equal("Captured", reconciledCapture.GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+            $"/api/platform/billing/payment-requests/{paymentRequestId}/reconcile-order",
+            new { orderId = "order_wrong_mapping_001", reason = "Reject changing a captured order mapping" })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.PlatformAuditEvents.CountAsync(x =>
+                x.Action == "Billing.OrderReconciled" && x.TargetId == paymentRequestId));
+            Assert.Equal(1, await db.SubscriptionPayments.CountAsync());
+        }
         var paidHistory = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/billing/drafts");
         Assert.Equal("Captured", paidHistory.GetProperty("items")[0]
@@ -1477,6 +1586,9 @@ public sealed class BusinessFlowTests
         Assert.Equal(HttpStatusCode.OK, resumePaid.StatusCode);
         var paidOverview = await admin.GetFromJsonAsync<JsonElement>("/api/platform/overview");
         Assert.Equal(1, paidOverview.GetProperty("activeSubscriptions").GetInt32());
+        var dashboardPaidDirectory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/businesses?status=Active");
+        Assert.Equal(1, dashboardPaidDirectory.GetProperty("total").GetInt32());
+        Assert.Equal(firstId, dashboardPaidDirectory.GetProperty("items")[0].GetProperty("id").GetInt64());
 
         var paidDashboard = await owner.GetFromJsonAsync<JsonElement>(
             $"/api/businesses/{firstId}/dashboard");
@@ -1697,6 +1809,67 @@ public sealed class BusinessFlowTests
                 new { email = "directory-outsider@example.test", roleCode = "Cashier" }))
             .StatusCode);
 
+        // A verified late payment for a contiguous but fully expired period must
+        // be recorded for review without extending paid validity.
+        var lateStart = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-3);
+        var lateEnd = lateStart.AddMonths(1);
+        DateTime latePreviousEnd;
+        string lateOrderId;
+        long lateRequestId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == firstId);
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
+            latePreviousEnd = TimeZoneInfo.ConvertTimeToUtc(lateStart.ToDateTime(TimeOnly.MinValue), zone);
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            sub.PaidStartsAtUtc = latePreviousEnd.AddMonths(-1);
+            sub.PaidEndsAtUtc = latePreviousEnd;
+            var lateDraft = new SubscriptionBillingDraft
+            {
+                BusinessId = firstId, PublishedPlanVersionId = planVersionId,
+                PlanCode = sub.PlanCode, BillingCycle = "Monthly", CurrencyCode = "INR",
+                Amount = 1099m, RequestKey = "late-renewal-fixture-draft",
+                PeriodStartDate = lateStart, PeriodEndDate = lateEnd, CreatedByUserId = platformOwnerId
+            };
+            db.SubscriptionBillingDrafts.Add(lateDraft);
+            await db.SaveChangesAsync();
+            var lateRequest = new SubscriptionPaymentRequest
+            {
+                BusinessId = firstId, BillingDraftId = lateDraft.Id, CurrencyCode = "INR",
+                Amount = 1099m, RequestKey = "late-renewal-fixture-payment",
+                CreatedByUserId = platformOwnerId, Status = "OrderCreated"
+            };
+            db.SubscriptionPaymentRequests.Add(lateRequest);
+            await db.SaveChangesAsync();
+            lateRequestId = lateRequest.Id;
+            lateOrderId = (await gateway.CreateOrder(lateRequestId, 109900, CancellationToken.None)).Id;
+            lateRequest.ProviderOrderId = lateOrderId;
+            lateRequest.OrderCreatedAtUtc = DateTime.UtcNow.AddMonths(-2);
+            await db.SaveChangesAsync();
+        }
+        var lateBody = webhookBody.Replace(orderId, lateOrderId)
+            .Replace(providerPaymentId, "pay_test_expired_renewal_01");
+        var lateCapture = await Webhook("evt_expired_renewal_001", lateBody);
+        Assert.Equal(HttpStatusCode.OK, lateCapture.StatusCode);
+        Assert.False((await lateCapture.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("activated").GetBoolean());
+        Assert.Equal(HttpStatusCode.OK,
+            (await Webhook("evt_expired_renewal_001", lateBody)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == firstId);
+            Assert.Equal(latePreviousEnd, sub.PaidEndsAtUtc);
+            Assert.Equal(planVersionId, sub.PaidPlanVersionId);
+            Assert.Equal("CapturedReview", (await db.SubscriptionPaymentRequests
+                .SingleAsync(x => x.Id == lateRequestId)).Status);
+            Assert.Equal("NeedsReview", (await db.SubscriptionPayments
+                .SingleAsync(x => x.PaymentRequestId == lateRequestId)).ActivationStatus);
+        }
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>(
+            $"/api/businesses/{firstId}/dashboard")).GetProperty("canOperate").GetBoolean());
+
         // An active paid subscription must never accept a trial extension.
         using (var scope = factory.Services.CreateScope())
         {
@@ -1717,6 +1890,134 @@ public sealed class BusinessFlowTests
             (await Post(admin, $"/api/platform/businesses/{activeBusinessId}/extend-trial",
                 request)).StatusCode);
 
+        // Cash collection uses the same request exclusivity and activation rules as online checkout.
+        long cashRequestId;
+        long blockedCashRequestId;
+        DateTime cashExpiry;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == activeBusinessId);
+            var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
+            var cashStart = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone));
+            cashExpiry = TimeZoneInfo.ConvertTimeToUtc(cashStart.AddMonths(1).ToDateTime(TimeOnly.MinValue), zone);
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == activeBusinessId);
+            subscription.Status = "Trial";
+            subscription.PaidStartsAtUtc = null;
+            subscription.PaidEndsAtUtc = null;
+            subscription.PaidPlanVersionId = null;
+            async Task<long> SeedCashRequest(DateOnly start, string key, bool online)
+            {
+                var draft = new SubscriptionBillingDraft
+                {
+                    BusinessId = activeBusinessId, PublishedPlanVersionId = planVersionId,
+                    PlanCode = "STARTER", BillingCycle = "Monthly", CurrencyCode = business.CurrencyCode,
+                    Amount = 1099m, RequestKey = key + "-draft", PeriodStartDate = start,
+                    PeriodEndDate = start.AddMonths(1), CreatedByUserId = platformOwnerId
+                };
+                db.SubscriptionBillingDrafts.Add(draft);
+                await db.SaveChangesAsync();
+                var paymentRequest = new SubscriptionPaymentRequest
+                {
+                    BusinessId = activeBusinessId, BillingDraftId = draft.Id, CurrencyCode = business.CurrencyCode,
+                    Amount = draft.Amount, RequestKey = key + "-payment", CreatedByUserId = platformOwnerId,
+                    Status = online ? "OrderCreated" : "AwaitingGateway",
+                    ProviderOrderId = online ? "order_cash_block_test" : null
+                };
+                db.SubscriptionPaymentRequests.Add(paymentRequest);
+                await db.SaveChangesAsync();
+                return paymentRequest.Id;
+            }
+            cashRequestId = await SeedCashRequest(cashStart, "cash-current-fixture", false);
+            blockedCashRequestId = await SeedCashRequest(cashStart.AddMonths(1), "cash-online-fixture", true);
+        }
+        var cashPath = $"/api/platform/billing/payment-requests/{cashRequestId}/record-cash";
+        var cashInput = new { amount = 1099m, receiptReference = "CASH-TEST-001",
+            reason = "Full physical cash received for subscription" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(outsider, cashPath, cashInput)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, cashPath, new {
+            amount = 100m, cashInput.receiptReference, cashInput.reason
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+            $"/api/platform/billing/payment-requests/{blockedCashRequestId}/record-cash", cashInput)).StatusCode);
+        var cash = await Post(admin, cashPath, cashInput);
+        Assert.True(cash.StatusCode == HttpStatusCode.OK, await cash.Content.ReadAsStringAsync());
+        var cashResult = await cash.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("CashCaptured", cashResult.GetProperty("status").GetString());
+        Assert.False(cashResult.GetProperty("alreadyExists").GetBoolean());
+        var cashReplay = await Post(admin, cashPath, cashInput);
+        Assert.Equal(HttpStatusCode.OK, cashReplay.StatusCode);
+        Assert.True((await cashReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("alreadyExists").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, cashPath, new {
+            cashInput.amount, receiptReference = "CASH-TEST-002", cashInput.reason
+        })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var payment = await db.SubscriptionPayments.SingleAsync(x => x.PaymentRequestId == cashRequestId);
+            Assert.Equal("Cash", payment.PaymentMethod);
+            Assert.Equal("CASH-TEST-001", payment.CashReceiptReference);
+            Assert.Null(payment.ProviderOrderId);
+            Assert.Null(payment.ProviderPaymentId);
+            Assert.Equal("Activated", payment.ActivationStatus);
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == activeBusinessId);
+            Assert.Equal("Active", subscription.Status);
+            Assert.Equal(cashExpiry, subscription.PaidEndsAtUtc);
+            Assert.Equal(1, await db.PlatformAuditEvents.CountAsync(x =>
+                x.Action == "Billing.CashRecorded" && x.TargetId == cashRequestId));
+        }
+        var cashLedger = await admin.GetFromJsonAsync<JsonElement>("/api/platform/billing/reconciliation");
+        var cashRow = cashLedger.GetProperty("items").EnumerateArray().Single(x =>
+            x.GetProperty("paymentRequestId").GetInt64() == cashRequestId);
+        Assert.Equal("Cash", cashRow.GetProperty("paymentMethod").GetString());
+        Assert.Equal("CASH-TEST-001", cashRow.GetProperty("cashReceiptReference").GetString());
+
+        // Deactivation between password and MFA must reject the pending challenge.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await Post(admin, "/api/auth/logout", new { })).StatusCode);
+        var pendingMfa = await Post(admin, "/api/auth/login", new
+        {
+            email = "directory-admin@example.test", password = "SecurePassword123!"
+        });
+        Assert.True((await pendingMfa.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("requiresTwoFactor").GetBoolean());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == "directory-admin@example.test");
+            account.IsActive = false;
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                code = AuthenticatorCode(ownerMfa.secret)
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                recoveryCode = ownerMfa.recoveryCodes[0]
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await admin.GetAsync("/api/platform/overview")).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == "directory-admin@example.test");
+            account.IsActive = true;
+            await db.SaveChangesAsync();
+        }
+        // Start a new password challenge; the rejected recovery code must remain unused.
+        await Post(admin, "/api/auth/login", new
+        {
+            email = "directory-admin@example.test", password = "SecurePassword123!"
+        });
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await Post(admin, "/api/auth/mfa/verify", new
+            {
+                code = AuthenticatorCode(ownerMfa.secret)
+            })).StatusCode);
+
         // A recovery code signs in once, but cannot be reused.
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);
@@ -1726,16 +2027,38 @@ public sealed class BusinessFlowTests
         });
         Assert.True((await loginWithRecovery.Content.ReadFromJsonAsync<JsonElement>())
             .GetProperty("requiresTwoFactor").GetBoolean());
-        Assert.Equal(HttpStatusCode.NoContent,
-            (await Post(admin, "/api/auth/mfa/verify", new
-            {
-                recoveryCode = ownerMfa.recoveryCodes[0]
-            })).StatusCode);
+        var verifiedRecovery = await Post(admin, "/api/auth/mfa/verify", new
+        {
+            recoveryCode = ownerMfa.recoveryCodes[0]
+        });
+        Assert.Equal(HttpStatusCode.NoContent, verifiedRecovery.StatusCode);
         Assert.Equal(HttpStatusCode.OK,
             (await admin.GetAsync("/api/platform/overview")).StatusCode);
 
+        // The real platform ticket has a fixed one-hour lifetime, and a copy
+        // must no longer authenticate after logout.
+        var cookie = verifiedRecovery.Headers.GetValues("Set-Cookie")
+            .Single(x => x.StartsWith("BusinessSaas.Auth=", StringComparison.Ordinal))
+            .Split(';')[0];
+        var cookieOptions = factory.Services.GetRequiredService<
+            Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>()
+            .Get(Microsoft.AspNetCore.Identity.IdentityConstants.ApplicationScheme);
+        var ticket = cookieOptions.TicketDataFormat.Unprotect(
+            Uri.UnescapeDataString(cookie["BusinessSaas.Auth=".Length..]));
+        Assert.NotNull(ticket);
+        Assert.Equal(false, ticket!.Properties.AllowRefresh);
+        Assert.Equal(TimeSpan.FromHours(1),
+            ticket.Properties.ExpiresUtc!.Value - ticket.Properties.IssuedUtc!.Value);
+
+        using var platformSessionReplay = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        platformSessionReplay.DefaultRequestHeaders.Add("Cookie", cookie);
+        Assert.Equal(HttpStatusCode.OK,
+            (await platformSessionReplay.GetAsync("/api/platform/overview")).StatusCode);
+
         Assert.Equal(HttpStatusCode.NoContent,
             (await Post(admin, "/api/auth/logout", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await platformSessionReplay.GetAsync("/api/platform/overview")).StatusCode);
         await Post(admin, "/api/auth/login", new
         {
             email = "directory-admin@example.test", password = "SecurePassword123!"
@@ -1772,6 +2095,53 @@ public sealed class BusinessFlowTests
             .StatusCode);
         Assert.False((await admin.GetFromJsonAsync<JsonElement>("/api/platform/access"))
             .GetProperty("isPlatformOwner").GetBoolean());
+    }
+
+    [Fact]
+    public async Task All_five_plan_drafts_can_be_created_and_edited_by_platform_owner()
+    {
+        using var database = new SqliteConnection("Data Source=:memory:");
+        await database.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+            });
+        });
+        using var admin = factory.CreateClient();
+        await SignInProvisioningAdmin(factory.Services, admin, "all-plans-admin@example.test");
+        foreach (var code in new[] { "STARTER", "GROWTH", "PROFESSIONAL", "BUSINESS", "ENTERPRISE" })
+        {
+            for (var revision = 0; revision < 2; revision++)
+            {
+                var draft = await Post(admin, $"/api/platform/plans/{code}/draft", new
+                {
+                    expectedRevision = revision, currencyCode = "INR", monthlyPrice = 123m + revision,
+                    quarterlyPrice = 350m, yearlyPrice = 1200m,
+                    maxLocations = 2, maxUsers = 5, maxProducts = 1000,
+                    reason = "Verify editable existing subscription plan"
+                });
+                Assert.True(draft.StatusCode == HttpStatusCode.OK, await draft.Content.ReadAsStringAsync());
+                Assert.Equal(revision + 1, (await draft.Content.ReadFromJsonAsync<JsonElement>())
+                    .GetProperty("revision").GetInt32());
+                var catalog = await admin.GetFromJsonAsync<JsonElement>("/api/platform/plans");
+                var saved = catalog.GetProperty("items").EnumerateArray()
+                    .Single(x => x.GetProperty("code").GetString() == code);
+                Assert.Equal(123m + revision, saved.GetProperty("draft").GetProperty("monthlyPrice").GetDecimal());
+                Assert.Equal(revision + 1, saved.GetProperty("draft").GetProperty("revision").GetInt32());
+                Assert.False(saved.GetProperty("pricingConfigured").GetBoolean());
+            }
+        }
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Post(admin, "/api/platform/plans/ENTERPRISE/publish", new
+            {
+                expectedDraftRevision = 2, expectedPublishedVersion = 0,
+                reason = "Custom publication must remain restricted"
+            })).StatusCode);
     }
 
     [Fact]
@@ -1818,19 +2188,29 @@ public sealed class BusinessFlowTests
     }
 
     [Theory]
-    [InlineData("Production", false)]
-    [InlineData("Staging", false)]
-    [InlineData("RetailAcceptance", true)]
-    public async Task Retail_acceptance_routes_are_explicit_and_registration_remains_disabled(string environment, bool pilot)
+    [InlineData("Production", false, false)]
+    [InlineData("Staging", false, false)]
+    [InlineData("RetailAcceptance", false, true)]
+    [InlineData("Production", true, true)]
+    [InlineData("Staging", true, true)]
+    [InlineData("Unreleased", true, false)]
+    public async Task Retail_acceptance_routes_are_explicit_and_registration_remains_disabled(string environment, bool release, bool pilot)
     {
+        using var keys = new TemporaryProductionKeyRing();
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            if (environment is "Production" or "Staging")
+                keys.Configure(builder);
+            builder.UseSetting("RetailRelease:Enabled", release ? "true" : "false");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
             builder.UseSetting("RetailAcceptance:Enabled", "true");
             builder.UseSetting("Payments:AllowLive", "false");
             builder.UseSetting("Razorpay:Mode", "Test");
             builder.UseSetting("ConnectionStrings:Default",
-                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
         });
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -1842,19 +2222,173 @@ public sealed class BusinessFlowTests
         Assert.Equal(pilot, routes.Any(x => x.Contains("/credit-sales", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/cash-register", StringComparison.Ordinal)));
         Assert.Equal(pilot, routes.Any(x => x.Contains("/global-products", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/held-bills", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/global-masters", StringComparison.Ordinal)));
+        Assert.Equal(pilot, routes.Any(x => x.Contains("/starter-templates", StringComparison.Ordinal)));
+        if (environment is "Production" or "Staging")
+            Assert.NotEmpty(Directory.EnumerateFiles(keys.KeyDirectory, "key-*.xml"));
         var options = await client.GetFromJsonAsync<JsonElement>("/api/auth/options");
         Assert.False(options.GetProperty("canRegister").GetBoolean());
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/api/ready")).StatusCode);
     }
 
-    [Fact]
-    public async Task Production_registration_stays_disabled_without_email_verification()
+    [Theory]
+    [InlineData("Production", "RetailCashRegister:OpeningEnabled", "OpeningEnabled")]
+    [InlineData("Production", "RetailCashRegister:LinkingEnabled", "LinkingEnabled")]
+    [InlineData("Staging", "RetailCashRegister:ClosingEnabled", "ClosingEnabled")]
+    [InlineData("Production", "RetailCredit:CollectionsEnabled", "RetailCredit:CollectionsEnabled")]
+    [InlineData("Staging", "RetailReturns:PostingEnabled", "RetailReturns:PostingEnabled")]
+    public void Released_retail_host_rejects_inconsistent_financial_configuration(
+        string environment, string disabledSetting, string expectedMessage)
     {
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
-            builder.UseEnvironment("Production");
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "true");
+            foreach (var setting in new[] {
+                "RetailCashRegister:OpeningEnabled", "RetailCashRegister:LinkingEnabled",
+                "RetailCashRegister:ClosingEnabled", "RetailCredit:PostingEnabled",
+                "RetailCredit:CollectionsEnabled", "RetailReturns:PostingEnabled",
+                "RetailExchanges:PostingEnabled", "RetailCredit:ReturnsEnabled"
+            })
+                builder.UseSetting(setting, setting == disabledSetting ? "false" : "true");
             builder.UseSetting("ConnectionStrings:Default",
-                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False");
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient(
+            new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") }));
+        Assert.Contains(expectedMessage, error.Message);
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void Nondevelopment_http_host_rejects_missing_persistent_keys(string environment)
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "false");
+            builder.UseSetting("DataProtection:KeyDirectory", "");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        Assert.Contains("DataProtection:KeyDirectory", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void Nondevelopment_http_host_rejects_unavailable_key_directory(string environment)
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        Directory.Delete(keys.KeyDirectory);
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting("RetailRelease:Enabled", "false");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+            keys.Configure(builder);
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+        Assert.Contains("usable persistent encrypted Data Protection key ring", error.Message);
+    }
+
+    [Theory]
+    [InlineData("Production", true, false, true, true, true, true)]
+    [InlineData("Staging", true, false, true, true, true, true)]
+    [InlineData("Production", false, false, true, true, true, false)]
+    [InlineData("Production", true, true, true, true, true, false)]
+    [InlineData("Production", true, false, false, true, true, false)]
+    [InlineData("Staging", true, false, true, false, true, false)]
+    [InlineData("Production", true, false, true, true, false, false)]
+    [InlineData("Development", true, false, true, true, true, false)]
+    public void Untracked_production_release_requires_complete_explicit_configuration(
+        string environment, bool retailRelease, bool testSwitch, bool returns, bool exchanges,
+        bool creditReturns, bool allowed)
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            keys.Configure(builder);
+            builder.UseSetting("RetailRelease:Enabled", retailRelease ? "true" : "false");
+            builder.UseSetting(InventoryPolicy.ReleaseSetting, "true");
+            builder.UseSetting(InventoryPolicy.CheckoutTestSetting, testSwitch ? "true" : "false");
+            foreach (var setting in new[] {
+                "RetailCashRegister:OpeningEnabled", "RetailCashRegister:LinkingEnabled",
+                "RetailCashRegister:ClosingEnabled", "RetailCredit:PostingEnabled", "RetailCredit:CollectionsEnabled"
+            })
+                builder.UseSetting(setting, "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", returns ? "true" : "false");
+            builder.UseSetting("RetailExchanges:PostingEnabled", exchanges ? "true" : "false");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", creditReturns ? "true" : "false");
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
+        });
+        if (!allowed)
+        {
+            Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+            return;
+        }
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        Assert.True(InventoryPolicy.UntrackedEnabled(factory.Services.GetRequiredService<IConfiguration>()));
+    }
+
+    [Fact]
+    public void Untracked_is_disabled_by_default()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection().Build();
+        Assert.False(InventoryPolicy.UntrackedEnabled(config));
+        Assert.NotNull(InventoryPolicy.ValidateReleasedMode("Untracked"));
+        Assert.Null(InventoryPolicy.ValidateReleasedMode("StockManaged"));
+    }
+
+    private sealed class TemporaryProductionKeyRing : IDisposable
+    {
+        private readonly string root = Directory.CreateTempSubdirectory("business-saas-dp-").FullName;
+        private readonly string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        public string KeyDirectory { get; }
+
+        public TemporaryProductionKeyRing()
+        {
+            KeyDirectory = Directory.CreateDirectory(Path.Combine(root, "keys")).FullName;
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=BusinessSaas Test", rsa,
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5),
+                DateTimeOffset.UtcNow.AddDays(1));
+            File.WriteAllBytes(Path.Combine(root, "test.pfx"), certificate.Export(X509ContentType.Pfx, password));
+        }
+
+        public void Configure(IWebHostBuilder builder)
+        {
+            builder.UseSetting("DataProtection:KeyDirectory", KeyDirectory);
+            builder.UseSetting("DataProtection:CertificatePath", Path.Combine(root, "test.pfx"));
+            builder.UseSetting("DataProtection:CertificatePassword", password);
+        }
+
+        public void Dispose() => Directory.Delete(root, recursive: true);
+    }
+
+    [Fact]
+    public async Task Production_registration_stays_disabled_without_email_verification()
+    {
+        using var keys = new TemporaryProductionKeyRing();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            keys.Configure(builder);
+            builder.UseSetting("ConnectionStrings:Default",
+                "Server=localhost;Database=BusinessSaasUnused;Trusted_Connection=True;Encrypt=False;Connect Timeout=1");
         });
 
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
@@ -1960,6 +2494,7 @@ public sealed class BusinessFlowTests
     {
         using var database = new SqliteConnection("Data Source=:memory:");
         await database.OpenAsync();
+        var modulePolicyReads = 0;
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
@@ -1967,7 +2502,12 @@ public sealed class BusinessFlowTests
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
                 services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
-                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database)
+                    .LogTo(message =>
+                    {
+                        if (message.Contains("FROM \"PlatformModulePolicies\"", StringComparison.Ordinal))
+                            Interlocked.Increment(ref modulePolicyReads);
+                    }, new[] { Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.CommandExecuted }));
             });
         });
         using var admin = factory.CreateClient();
@@ -2028,11 +2568,29 @@ public sealed class BusinessFlowTests
                 state = "Paused", expectedRevision = 0, reason = "Unauthorized test"
             })).StatusCode);
         var controls = await admin.GetFromJsonAsync<JsonElement>(controlsPath);
+        Assert.Equal(15, controls.GetArrayLength());
+        Assert.Equal(15, controls.EnumerateArray().Select(x => x.GetProperty("code").GetString()).Distinct().Count());
+        Assert.Equal("RETAIL", controls[0].GetProperty("code").GetString());
         Assert.True(controls[0].GetProperty("canProvision").GetBoolean());
+        foreach (var futureType in controls.EnumerateArray().Where(x => x.GetProperty("code").GetString() != "RETAIL"))
+        {
+            Assert.False(futureType.GetProperty("isSupported").GetBoolean());
+            Assert.False(futureType.GetProperty("canProvision").GetBoolean());
+            Assert.Equal("Coming Soon", futureType.GetProperty("releaseState").GetString());
+            Assert.Equal(HttpStatusCode.Conflict, (await Post(admin,
+                controlsPath + "/" + futureType.GetProperty("code").GetString() + "/release", new {
+                    state = "Available", expectedRevision = 0, reason = "Unsupported activation regression"
+                })).StatusCode);
+        }
         var pause = await Post(admin, controlsPath + "/RETAIL/release", new {
             state = "Paused", expectedRevision = 0, reason = "Scheduled pause for setup tests"
         });
         Assert.Equal(HttpStatusCode.OK, pause.StatusCode);
+        var pausedTypeReadback = (await admin.GetFromJsonAsync<JsonElement>(controlsPath)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "RETAIL");
+        Assert.Equal("Paused", pausedTypeReadback.GetProperty("releaseState").GetString());
+        Assert.Equal(1, pausedTypeReadback.GetProperty("releaseRevision").GetInt32());
+        Assert.False(pausedTypeReadback.GetProperty("canProvision").GetBoolean());
         Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, controlsPath + "/RETAIL/release", new {
             state = "Coming Soon", expectedRevision = 0, reason = "Stale update must be rejected"
         })).StatusCode);
@@ -2064,6 +2622,11 @@ public sealed class BusinessFlowTests
             reason = "Pause catalog during planned test maintenance"
         });
         Assert.Equal(HttpStatusCode.OK, pauseCatalog.StatusCode);
+        var pausedModuleReadback = (await admin.GetFromJsonAsync<JsonElement>(modulePath)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "CATALOG");
+        Assert.Equal("Paused", pausedModuleReadback.GetProperty("releaseState").GetString());
+        Assert.Equal(1, pausedModuleReadback.GetProperty("revision").GetInt32());
+        Assert.False(pausedModuleReadback.GetProperty("canOperate").GetBoolean());
         var blockedModule = await admin.GetFromJsonAsync<JsonElement>(eligibilityPath);
         Assert.Empty(blockedModule.GetProperty("types").EnumerateArray());
         Assert.Equal("MODULE_NOT_AVAILABLE", blockedModule.GetProperty("block").GetProperty("code").GetString());
@@ -2165,6 +2728,13 @@ public sealed class BusinessFlowTests
         Assert.Single(publicStatus.GetProperty("announcements").EnumerateArray());
         Assert.Equal("Scheduled update", publicStatus.GetProperty("announcements")[0]
             .GetProperty("title").GetString());
+        Assert.Equal(DateTimeKind.Utc, publicStatus.GetProperty("serverTimeUtc").GetDateTime().Kind);
+        Assert.Equal(DateTimeKind.Utc, publicStatus.GetProperty("announcements")[0]
+            .GetProperty("endUtc").GetDateTime().Kind);
+        var noticeHistory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/announcements");
+        var noticeRow = noticeHistory.EnumerateArray().Single(x => x.GetProperty("id").GetInt64() == noticeId);
+        foreach (var field in new[] { "startUtc", "endUtc", "createdAtUtc" })
+            Assert.Equal(DateTimeKind.Utc, noticeRow.GetProperty(field).GetDateTime().Kind);
         Assert.Equal(HttpStatusCode.OK, (await Post(admin,
             $"/api/platform/announcements/{noticeId}/archive",
             new { reason = "Confirmed public notice lifecycle works" })).StatusCode);
@@ -2180,6 +2750,16 @@ public sealed class BusinessFlowTests
             startUtc = start, endUtc = end
         });
         Assert.Equal(HttpStatusCode.Created, maintenance.StatusCode);
+        var maintenanceFeed = await outsider.GetFromJsonAsync<JsonElement>("/api/public/platform-availability");
+        var feedEnd = maintenanceFeed.GetProperty("maintenance").GetProperty("endUtc").GetDateTime();
+        Assert.Equal(DateTimeKind.Utc, feedEnd.Kind);
+        Assert.Equal(end, feedEnd);
+        var maintenanceHistory = await admin.GetFromJsonAsync<JsonElement>("/api/platform/maintenance");
+        var savedMaintenance = maintenanceHistory.EnumerateArray().First();
+        foreach (var field in new[] { "startUtc", "endUtc", "createdAtUtc" })
+            Assert.Equal(DateTimeKind.Utc, savedMaintenance.GetProperty(field).GetDateTime().Kind);
+        Assert.Equal(start, savedMaintenance.GetProperty("startUtc").GetDateTime());
+        Assert.Equal(end, savedMaintenance.GetProperty("endUtc").GetDateTime());
         var blockedMaintenance = await admin.GetFromJsonAsync<JsonElement>(eligibilityPath);
         Assert.Empty(blockedMaintenance.GetProperty("types").EnumerateArray());
         Assert.Equal("PLATFORM_MAINTENANCE",
@@ -2256,7 +2836,11 @@ public sealed class BusinessFlowTests
         // before endpoint binding, posting or any financial mutations.
         await AssertBlocked("purchase-orders/1/receivings/1/returns");
         await AssertBlocked("PURCHASE-ORDERS/1/RECEIVINGS/1/POST/");
+        // POS is available and Inventory is paused: both decisions must come
+        // from a single executed policy SELECT, not one round trip per dependency.
+        var readsBefore = Volatile.Read(ref modulePolicyReads);
         await AssertBlocked("credit-sales");
+        Assert.Equal(1, Volatile.Read(ref modulePolicyReads) - readsBefore);
         await AssertBlocked("credit-sales/business-invoices/1/returns");
         Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
             state = "Available", expectedRevision = 1,
@@ -2267,7 +2851,21 @@ public sealed class BusinessFlowTests
             state = "Paused", expectedRevision = 0, reason = "Pause all point of sale financial posting"
         })).StatusCode);
         await AssertBlocked("credit-sales");
+        // With both dependencies paused the existing POS-first denial stays stable.
+        Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
+            state = "Paused", expectedRevision = 2, reason = "Verify combined module denial precedence"
+        })).StatusCode);
+        var bothBlocked = await Post(owner, $"/api/businesses/{businessId}/credit-sales", new { });
+        Assert.Equal(HttpStatusCode.Conflict, bothBlocked.StatusCode);
+        Assert.Contains("Module POS ", (await bothBlocked.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("message").GetString()!);
+        Assert.Equal(HttpStatusCode.OK, (await Post(admin, modulePath + "/INVENTORY/release", new {
+            state = "Available", expectedRevision = 3, reason = "Restore inventory after combined policy test"
+        })).StatusCode);
         await AssertBlocked("CASH-REGISTER/open/");
+        await AssertBlocked("held-bills");
+        await AssertBlocked("HELD-BILLS/1/RESUME/");
+        await AssertBlocked("held-bills/1/cancel");
         await AssertBlocked("cash-register/1/close");
         await AssertBlocked("cash-register/1/movements");
         await AssertBlocked("customers/1/credit-invoices/1/payments");
@@ -2361,6 +2959,65 @@ public sealed class BusinessFlowTests
                 platform.Id.ToString();
         }
         await EnableOwnerMfaAndSignIn(admin, adminEmail);
+    }
+
+    [Fact]
+    public async Task Platform_mfa_enrollment_rolls_back_when_audit_write_fails()
+    {
+        using var database = new SqliteConnection("Data Source=:memory:");
+        await database.OpenAsync();
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlite(database));
+            });
+        });
+        using var admin = factory.CreateClient();
+        const string email = "mfa-rollback@example.test";
+        const string password = "SecurePassword123!";
+        await RegisterAndLogin(admin, email);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = await db.Users.SingleAsync(x => x.Email == email);
+            scope.ServiceProvider.GetRequiredService<IConfiguration>()["Platform:OwnerUserId"] = account.Id.ToString();
+        }
+        var setup = await Post(admin, "/api/auth/mfa/setup", new { password });
+        Assert.Equal(HttpStatusCode.OK, setup.StatusCode);
+        var secret = (await setup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("secret").GetString()!;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER reject_mfa_audit BEFORE INSERT ON PlatformAuditEvents " +
+                "WHEN NEW.Action = 'PlatformOwner.MfaEnabled' BEGIN SELECT RAISE(ABORT, 'test audit failure'); END;");
+        }
+
+        // The development exception middleware converts the database failure
+        // into an HTTP 500. Assert the response and independently inspect the
+        // rolled-back Identity and audit records below.
+        var failedEnrollment = await Post(admin, "/api/auth/mfa/enable",
+            new { password, code = AuthenticatorCode(secret) });
+        Assert.Equal(HttpStatusCode.InternalServerError, failedEnrollment.StatusCode);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<AppUser>>();
+            var account = await db.Users.SingleAsync(x => x.Email == email);
+            Assert.False(await users.GetTwoFactorEnabledAsync(account));
+            Assert.Equal(0, await users.CountRecoveryCodesAsync(account));
+            Assert.False(await db.PlatformAuditEvents.AnyAsync(x => x.Action == "PlatformOwner.MfaEnabled"));
+            await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_mfa_audit;");
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync("/api/platform/overview")).StatusCode);
+        var retry = await Post(admin, "/api/auth/mfa/enable", new { password, code = AuthenticatorCode(secret) });
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(8, (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("recoveryCodes").GetArrayLength());
     }
 
     private static async Task<(string secret, string[] recoveryCodes)> EnableOwnerMfaAndSignIn(

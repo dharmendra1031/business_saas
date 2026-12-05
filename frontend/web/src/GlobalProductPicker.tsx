@@ -5,10 +5,11 @@ import { moneyCents } from './posMoney'
 
 interface Item { id: number; name: string; barcode: string | null; brand: string; packSize: string; unit: string; revision: number; imageUrl?: string | null }
 interface Page { items: Item[]; nextAfterId: number | null }
-export interface AdoptedProduct { id: number; name: string; sku: string; unitCode: string; isActive: boolean; conversions?: { unitId: number; factor: number; unitCode?: string; isActive?: boolean }[] }
+export interface AdoptedProduct { id: number; name: string; sku: string; unitCode: string; isActive: boolean; inventoryMode?: string; conversions?: { unitId: number; factor: number; unitCode?: string; isActive?: boolean }[] }
 
-export default function GlobalProductPicker({ businessId, currencyCode, initialSearch = '', onClose, onSelect, onPrivateProduct }: {
+export default function GlobalProductPicker({ businessId, currencyCode, initialSearch = '', onClose, onSelect, onPrivateProduct, requireStockManaged = false }: {
   onPrivateProduct?: () => void
+  requireStockManaged?: boolean
   businessId: number; currencyCode: string; initialSearch?: string; onClose: () => void; onSelect: (product: AdoptedProduct) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -27,7 +28,7 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     return () => { element?.close() }
   }, [])
   const base = '/businesses/' + businessId
-  const validPrice = price !== '' && moneyCents(price) > 0 && moneyCents(price) <= 999999999999
+  const validPrice = price === '' || (moneyCents(price) >= 0 && moneyCents(price) <= 999999999999)
   async function search(event?: FormEvent, afterId?: number) {
     event?.preventDefault()
     if (lock.current || !term.trim()) return
@@ -46,10 +47,13 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     lock.current = true; setBusy(true); setError('')
     try {
       const id = savedId ?? (await post<{ id: number }>(base + '/global-products/' + selected.id + '/adopt',
-        { salePrice: Number(price), expectedRevision: selected.revision, linkExisting })).id
+        { salePrice: Number(price), expectedRevision: selected.revision, linkExisting,
+          ...(requireStockManaged ? { requireStockManaged: true } : {}) })).id
       setSavedId(id)
       const product = await api<AdoptedProduct>(base + '/products/' + id)
       if (!product.isActive) throw new Error('Product is inactive. Review it in My Products.')
+      if (requireStockManaged && product.inventoryMode && product.inventoryMode !== 'StockManaged')
+        throw new Error('This product is not stock-managed and cannot be purchased.')
       onSelect(product)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to verify product. Retry the same selection.') }
     finally { lock.current = false; setBusy(false) }
@@ -81,15 +85,15 @@ export default function GlobalProductPicker({ businessId, currencyCode, initialS
     </> : <form onSubmit={event => void adopt(event)}>
       <p><strong>{selected.name}</strong><span className="d-block small">{[selected.brand, selected.packSize, selected.unit, selected.barcode].filter(Boolean).join(' · ')}</span></p>
       <fieldset disabled={busy || savedId !== null}>
-        <label htmlFor="catalogue-price" className="form-label">Selling price ({currencyCode}) *</label>
-        <input id="catalogue-price" type="number" min="0.01" max="9999999999.99" step="0.01" required className="form-control"
+        <label htmlFor="catalogue-price" className="form-label">Selling price ({currencyCode}, optional)</label>
+        <input id="catalogue-price" type="number" min="0" max="9999999999.99" step="0.01" className="form-control"
           value={price} onChange={event => setPrice(event.target.value)} />
         {selected.barcode && <label className="d-flex gap-2 mt-2">
           <input type="checkbox" checked={linkExisting} onChange={event => setLinkExisting(event.target.checked)} />
           <span>Link an existing active product with matching barcode and unit; retain its price.</span>
         </label>}
       </fieldset>
-      <p className="small mt-2">Stock does not change. Previously linked products keep their price.</p>
+      <p className="small mt-2">Stock does not change. Previously linked products keep their price. Set a positive price before billing.</p>
       <div className="d-flex gap-2">
         <button type="button" className="btn btn-outline-secondary" disabled={busy || savedId !== null} onClick={() => { setSelected(null); setError('') }}>Back</button>
         <ActionButton busy={busy} disabled={!validPrice}>{savedId !== null ? 'Verify saved product' : 'Add to My Products'}</ActionButton>

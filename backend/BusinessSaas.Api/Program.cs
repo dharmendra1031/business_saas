@@ -5,6 +5,7 @@ using BusinessSaas.Api.Data;
 using BusinessSaas.Api.Features;
 using BusinessSaas.Api.Reports;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -19,12 +20,15 @@ if (builder.Environment.IsEnvironment("RetailAcceptance") &&
      !string.Equals(builder.Configuration["Razorpay:Mode"], "Test", StringComparison.OrdinalIgnoreCase)))
     throw new InvalidOperationException("RetailAcceptance requires explicit enablement and test-only payments.");
 
+RetailModule.ValidateReleaseConfiguration(builder.Environment, builder.Configuration);
+
+InventoryPolicy.ValidateConfiguration(builder.Environment, builder.Configuration);
+
 var connectionString = builder.Configuration.GetConnectionString("Default");
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("ConnectionStrings:Default is required.");
 
 builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
-builder.Services.AddSingleton<IOwnerInvitationMailer, SmtpOwnerInvitationMailer>();
 builder.Services.AddHttpClient<IRazorpayGateway, RazorpayGateway>(client =>
 {
     client.BaseAddress = new Uri("https://api.razorpay.com/v1/");
@@ -68,6 +72,41 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
         ? CookieSecurePolicy.SameAsRequest
         : CookieSecurePolicy.Always;
+    // Platform sessions have a fixed lifetime; tenant session behavior is unchanged.
+    options.Events.OnSigningIn = context =>
+    {
+        if (context.Principal is not null &&
+            PlatformOwner.IsOwner(context.Principal,
+                context.HttpContext.RequestServices.GetRequiredService<IConfiguration>()))
+        {
+            var issued = context.Properties.IssuedUtc ?? DateTimeOffset.UtcNow;
+            context.Properties.IssuedUtc = issued;
+            context.Properties.ExpiresUtc = issued.AddMinutes(60);
+            context.Properties.AllowRefresh = false;
+        }
+        return Task.CompletedTask;
+    };
+    // Check the current account state and stamp on each authenticated request.
+    // Preserve the existing MFA authentication-method claim rather than rebuilding the principal.
+    options.Events.OnValidatePrincipal = async context =>
+    {
+        var signIn = context.HttpContext.RequestServices.GetRequiredService<SignInManager<AppUser>>();
+        var account = await signIn.ValidateSecurityStampAsync(context.Principal);
+        var platformSession = context.Principal is not null &&
+            PlatformOwner.IsOwner(context.Principal,
+                context.HttpContext.RequestServices.GetRequiredService<IConfiguration>());
+        // Reject legacy sliding platform tickets on rollout rather than extending them.
+        var invalidPlatformSession = platformSession &&
+            (context.Properties.AllowRefresh != false ||
+             context.Properties.IssuedUtc is not DateTimeOffset issued ||
+             context.Properties.ExpiresUtc is not DateTimeOffset expires ||
+             expires > issued.AddMinutes(60) || expires <= DateTimeOffset.UtcNow);
+        if (account is null || !account.IsActive || invalidPlatformSession)
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);
+        }
+    };
     options.Events.OnRedirectToLogin = context =>
     {
         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -131,12 +170,43 @@ var app = builder.Build();
 
 if (args.Contains("--bootstrap-platform-owner", StringComparer.Ordinal))
 {
+    if (args.Contains("--recover-platform-owner", StringComparer.Ordinal))
+        throw new InvalidOperationException("Use exactly one platform account operation.");
     var userId = await PlatformOwnerBootstrap.CreateAsync(app.Services, app.Configuration,
         Environment.GetEnvironmentVariable("PLATFORM_BOOTSTRAP_EMAIL"),
         Environment.GetEnvironmentVariable("PLATFORM_BOOTSTRAP_PASSWORD"));
     Console.WriteLine($"Platform owner created with numeric User ID {userId}.");
     Console.WriteLine("Set Platform__OwnerUserId to this ID in the API host configuration and restart.");
     return;
+}
+
+if (args.Contains("--recover-platform-owner", StringComparer.Ordinal))
+{
+    if (args.Contains("--bootstrap-platform-owner", StringComparer.Ordinal))
+        throw new InvalidOperationException("Use exactly one platform account operation.");
+    var userId = await PlatformOwnerBootstrap.RecoverAsync(app.Services, app.Configuration,
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_EMAIL"),
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_PASSWORD"),
+        Environment.GetEnvironmentVariable("PLATFORM_RECOVERY_REASON"));
+    Console.WriteLine($"Platform owner {userId} recovered. New MFA enrollment is required.");
+    return;
+}
+
+// Offline platform account operations above do not serve HTTP traffic.
+if (app.Environment.IsProduction() || app.Environment.IsStaging())
+{
+    if (string.IsNullOrWhiteSpace(keyDirectory))
+        throw new InvalidOperationException("Production and Staging require DataProtection:KeyDirectory.");
+
+    try
+    {
+        if (!VerifyPersistentKeys(keyDirectory, app.Services.GetRequiredService<IDataProtectionProvider>()))
+            throw new InvalidOperationException("The configured Data Protection key ring is not persistent or usable.");
+    }
+    catch (Exception error)
+    {
+        throw new InvalidOperationException("Production and Staging require a usable persistent encrypted Data Protection key ring.", error);
+    }
 }
 
 if (app.Environment.IsDevelopment())
@@ -247,17 +317,17 @@ app.Use(async (context, next) =>
                 if (isWrite)
                 {
                     var environment = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
-                    foreach (var module in PlatformModuleReleaseEndpoints.ModulesForWrite(parts))
+                    var blockedModule = await PlatformModuleReleaseEndpoints.FirstUnavailable(
+                        db, environment, app.Configuration,
+                        PlatformModuleReleaseEndpoints.ModulesForWrite(parts), context.RequestAborted);
+                    if (blockedModule is not null)
                     {
-                        if (!await PlatformModuleReleaseEndpoints.Available(db, environment, module))
-                        {
-                            context.Response.StatusCode = StatusCodes.Status409Conflict;
-                            await context.Response.WriteAsJsonAsync(new {
-                                code = "MODULE_NOT_AVAILABLE",
-                                message = $"Module {module} is currently unavailable for new changes."
-                            });
-                            return;
-                        }
+                        context.Response.StatusCode = StatusCodes.Status409Conflict;
+                        await context.Response.WriteAsJsonAsync(new {
+                            code = "MODULE_NOT_AVAILABLE",
+                            message = $"Module {blockedModule} is currently unavailable for new changes."
+                        });
+                        return;
                     }
                 }
             }
@@ -307,7 +377,7 @@ app.Use(async (context, next) =>
 });
 
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
-app.MapGet("/api/ready", async (AppDbContext db, ILogger<Program> logger) =>
+app.MapGet("/api/ready", async (AppDbContext db, IDataProtectionProvider protection, ILogger<Program> logger) =>
 {
     if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(keyDirectory))
     {
@@ -315,11 +385,36 @@ app.MapGet("/api/ready", async (AppDbContext db, ILogger<Program> logger) =>
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
+    if (!app.Environment.IsDevelopment())
+    {
+        try
+        {
+            if (!VerifyPersistentKeys(keyDirectory, protection))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "Data Protection readiness check failed");
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
     try
     {
-        if (!await db.Database.CanConnectAsync() ||
-            db.Database.IsSqlServer() && (await db.Database.GetPendingMigrationsAsync()).Any())
+        if (!await db.Database.CanConnectAsync())
             return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+        if (db.Database.IsSqlServer())
+        {
+            // An older binary must not advertise readiness against a newer schema.
+            var applied = await db.Database.GetAppliedMigrationsAsync();
+            var expected = db.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
+            if (!expected.SetEquals(applied))
+            {
+                logger.LogError("Database migration history does not match this application release");
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }
 
         return Results.Ok(new { status = "ready" });
     }
@@ -330,7 +425,6 @@ app.MapGet("/api/ready", async (AppDbContext db, ILogger<Program> logger) =>
     }
 });
 app.MapAuthEndpoints();
-app.MapOwnerInvitationEndpoints();
 app.MapBusinessEndpoints();
 app.MapBusinessStaffEndpoints();
 app.MapRetailModule();
@@ -363,5 +457,16 @@ if (app.Environment.IsDevelopment() && OperatingSystem.IsWindows() &&
 }
 
 app.Run();
+
+static bool VerifyPersistentKeys(string? directory, IDataProtectionProvider protection)
+{
+    if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        return false;
+
+    var protector = protection.CreateProtector("BusinessSaas.Readiness.v1");
+    const string probe = "ready";
+    return protector.Unprotect(protector.Protect(probe)) == probe &&
+        Directory.EnumerateFiles(directory, "key-*.xml").Any();
+}
 
 public partial class Program;

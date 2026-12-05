@@ -46,6 +46,7 @@ export default function PlatformGlobalProducts() {
   const writeLock = useRef(false)
 
   useEffect(() => {
+    if (showMasters || showTemplates) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
@@ -63,7 +64,7 @@ export default function PlatformGlobalProducts() {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [filter, reload])
+  }, [filter, reload, showMasters, showTemplates])
 
   function applySearch(event: FormEvent) {
     event.preventDefault()
@@ -100,7 +101,7 @@ export default function PlatformGlobalProducts() {
   }
 
   if (showTemplates) return <PlatformStarterTemplates onBack={() => setShowTemplates(false)}/>
-  if (showMasters) return <PlatformGlobalMasters onBack={() => { setShowMasters(false); setReload(value => value + 1) }}/>
+  if (showMasters) return <PlatformGlobalMasters onBack={() => setShowMasters(false)}/>
   return <>
     <div className="page-header"><div><h1>Global Products</h1></div>
       {!form && <div className="d-flex flex-wrap gap-2">

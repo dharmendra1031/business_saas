@@ -361,12 +361,9 @@ public static class RetailMasterEndpoints
             return null;
 
         var role = await (from member in db.BusinessUsers.AsNoTracking()
-                          join business in db.Businesses.AsNoTracking()
+                          join business in RetailModule.Workspaces(db)
                               on member.BusinessId equals business.Id
-                          join type in db.BusinessTypes.AsNoTracking()
-                              on business.BusinessTypeId equals type.Id
                           where member.BusinessId == businessId && member.UserId == userId
-                              && type.Code == "RETAIL"
                           select member.RoleCode).SingleOrDefaultAsync(cancellationToken);
         return role is "Owner" or "Manager" ? role : null;
     }

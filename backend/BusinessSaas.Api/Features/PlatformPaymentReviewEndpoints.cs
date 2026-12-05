@@ -31,6 +31,7 @@ public static class PlatformPaymentReviewEndpoints
                               select new
                               {
                                   payment.Id, payment.PaymentRequestId, payment.ProviderPaymentId,
+                                  payment.PaymentMethod, payment.CashReceiptReference,
                                   request.BusinessId, businessName = business.Name,
                                   payment.Amount, payment.CurrencyCode,
                                   payment.ActivationStatus, payment.CapturedAtUtc,
@@ -43,7 +44,7 @@ public static class PlatformPaymentReviewEndpoints
 
             var items = rows.Select(x => new
             {
-                x.Id, x.PaymentRequestId, x.ProviderPaymentId, x.BusinessId,
+                x.Id, x.PaymentRequestId, x.ProviderPaymentId, x.PaymentMethod, x.CashReceiptReference, x.BusinessId,
                 x.businessName, x.Amount, x.CurrencyCode, x.ActivationStatus,
                 x.CapturedAtUtc, x.subscriptionStatus, x.PaidEndsAtUtc,
                 x.refundedAmount, netAmount = x.Amount - x.refundedAmount
@@ -87,8 +88,11 @@ public static class PlatformPaymentReviewEndpoints
                 .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
             if (prepared is null)
                 return Results.NotFound();
-            if (prepared.Status == "OrderCreated" && prepared.ProviderOrderId == orderId)
-                return Results.Ok(new { id, orderId, status = "OrderCreated", alreadyReconciled = true });
+            // A retry can arrive after the capture webhook advanced the request.
+            // Keep the established mapping and report its actual status without another gateway call.
+            if (prepared.Status is ("OrderCreated" or "Captured" or "CapturedReview") &&
+                prepared.ProviderOrderId == orderId)
+                return Results.Ok(new { id, orderId, status = prepared.Status, alreadyReconciled = true });
             if (prepared.Status is not ("OrderUncertain" or "CreatingOrder") ||
                 prepared.ProviderOrderId is not null || prepared.CurrencyCode != "INR")
                 return Results.Conflict(new { message = "This request does not need order reconciliation." });
@@ -117,7 +121,8 @@ public static class PlatformPaymentReviewEndpoints
                 await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var current = await db.SubscriptionPaymentRequests
                 .SingleAsync(x => x.Id == id, cancellationToken);
-            if (current.Status == "OrderCreated" && current.ProviderOrderId == orderId)
+            if (current.Status is ("OrderCreated" or "Captured" or "CapturedReview") &&
+                current.ProviderOrderId == orderId)
                 return Results.Ok(new { id, orderId, status = current.Status, alreadyReconciled = true });
             if (current.Status is not ("OrderUncertain" or "CreatingOrder") ||
                 current.ProviderOrderId is not null)

@@ -7,8 +7,13 @@ import { moneyCents } from './posMoney'
 import { MasterLookup } from './LookupDialog'
 import GlobalProductPicker, { type AdoptedProduct } from './GlobalProductPicker'
 import BulkProductSetup from './BulkProductSetup'
+import { useLocalization } from './Localization'
+
+type InventoryMode = 'StockManaged' | 'Untracked'
 
 interface Product {
+  inventoryMode?: InventoryMode
+  untrackedUnitCost?: number | null
   id: number
   globalProductId?: number | null
   name: string
@@ -47,9 +52,17 @@ interface CatalogOptions {
   categories: CatalogOption[]
   units: CatalogOption[]
   brands: CatalogOption[]
+  defaultInventoryMode?: InventoryMode
+  inventoryModesAvailable?: boolean
+  canConfigureInventory?: boolean
 }
 
 interface ProductForm {
+  inventoryMode: InventoryMode
+  expectedInventoryMode: InventoryMode
+  untrackedUnitCost: string
+  originalUnitCost: string
+  inventoryChangeReason: string
   name: string
   sku: string
   barcode: string
@@ -64,6 +77,8 @@ interface ProductForm {
 }
 
 const initialForm: ProductForm = {
+  inventoryMode: 'StockManaged', expectedInventoryMode: 'StockManaged',
+  untrackedUnitCost: '', originalUnitCost: '', inventoryChangeReason: '',
   name: '', sku: '', barcode: '', categoryId: 0, unitId: 0, conversions: [], brandId: 0,
   salePrice: '', reorderLevel: '', taxClassification: '', isActive: true
 }
@@ -72,20 +87,23 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed. Please try again.'
 }
 
-export default function RetailProducts({ businessId, canOperate, currencyCode, globalCatalogueEnabled = false, onCreated, onCancel }: {
+export default function RetailProducts({ businessId, canOperate, currencyCode, globalCatalogueEnabled = false, simpleEntry = false, onCreated, onCancel }: {
   onCreated?: (product: AdoptedProduct) => void
   onCancel?: () => void
   globalCatalogueEnabled?: boolean
+  simpleEntry?: boolean
   businessId: number
   canOperate: boolean
   currencyCode: string
 }) {
   const { run } = useActionFeedback()
+  const { t } = useLocalization()
   const embedded = !!onCreated
   const initialized = useRef(false)
   const writeLock = useRef(false)
   const [savedId, setSavedId] = useState<number | null>(null)
   const [needsReview, setNeedsReview] = useState(false)
+  const [unitReview, setUnitReview] = useState<'none' | 'required' | 'confirmed'>('none')
   const [verificationError, setVerificationError] = useState('')
   const [products, setProducts] = useState<Product[]>([])
   const [options, setOptions] = useState<CatalogOptions>({ categories: [], units: [], brands: [] })
@@ -180,6 +198,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   function newProductForm(options: CatalogOptions): ProductForm {
     return {
       ...initialForm,
+      inventoryMode: embedded && options.canConfigureInventory ? 'StockManaged' : options.defaultInventoryMode ?? 'StockManaged',
       categoryId: options.categories.find(item => item.parentId == null && item.isActive && item.name === 'General')?.id
         ?? options.categories.find(item => item.parentId == null && item.isActive)?.id ?? 0,
       unitId: options.units.find(item => item.code === 'ITEM')?.id
@@ -188,6 +207,8 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startCreate() {
+    setUnitReview('none')
+    setNeedsReview(false)
     setEditingId(null)
     setInlineType(null)
     setForm(newProductForm(options))
@@ -196,9 +217,16 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
   }
 
   function startEdit(item: Product) {
+    setUnitReview('none')
+    setNeedsReview(false)
     setEditingId(item.id)
     setInlineType(null)
     setForm({
+      inventoryMode: item.inventoryMode ?? 'StockManaged',
+      expectedInventoryMode: item.inventoryMode ?? 'StockManaged',
+      untrackedUnitCost: item.untrackedUnitCost == null ? '' : String(item.untrackedUnitCost),
+      originalUnitCost: item.untrackedUnitCost == null ? '' : String(item.untrackedUnitCost),
+      inventoryChangeReason: '',
       name: item.name,
       sku: item.sku,
       barcode: item.barcode ?? '',
@@ -220,26 +248,61 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     if (field === 'sku' || field === 'barcode') setSkuError('')
   }
 
+  function changeBaseUnit(id: number) {
+    if (id === form.unitId) return
+    // The values belong to the previous unit. Retain them for deliberate review,
+    // rather than silently clearing prices or reinterpreting stock quantities.
+    if (editingId !== null || unitReview !== 'none' || form.salePrice.trim() ||
+        form.reorderLevel.trim() || form.untrackedUnitCost.trim() || form.conversions.length)
+      setUnitReview('required')
+    changeForm('unitId', id)
+  }
+
   const conversionValid = form.conversions.length <= 10 &&
     new Set(form.conversions.map(x => x.unitId)).size === form.conversions.length &&
     form.conversions.every(x => x.unitId > 0 && x.unitId !== form.unitId &&
       Number(x.factor) >= 0.001 && Number(x.factor) <= 9999999.999 &&
       /^\d+(?:\.\d{0,3})?$/.test(x.factor) &&
       (x.salePrice === '' || (moneyCents(x.salePrice) > 0 && moneyCents(x.salePrice) <= 999999999999)))
+  function automaticPrice(factor: string) {
+    const cents = moneyCents(form.salePrice)
+    const scaled = Number(factor) * 1000
+    if (!Number.isSafeInteger(cents) || cents <= 0 || !/^\d+(?:\.\d{0,3})?$/.test(factor) ||
+        !Number.isFinite(scaled) || scaled < 1 || scaled > 9999999999) return 'Auto'
+    const result = (BigInt(cents) * BigInt(Math.round(scaled)) + 500n) / 1000n
+    if (result <= 0n || result > 999999999999n) return 'Auto'
+    return `${result / 100n}.${String(result % 100n).padStart(2, '0')} ${currencyCode}`
+  }
+
   function changeConversion(index: number, value: Partial<ProductForm['conversions'][number]>) {
     changeForm('conversions', form.conversions.map((x, i) => i === index ? { ...x, ...value } : x))
   }
 
+  const modeChanged = editingId !== null && form.inventoryMode !== form.expectedInventoryMode
+  const inventoryValid = (!modeChanged || form.inventoryChangeReason.trim().length >= 10) &&
+    (!embedded || form.inventoryMode === 'StockManaged') &&
+    (form.untrackedUnitCost === '' || (/^\d+(?:\.\d{1,2})?$/.test(form.untrackedUnitCost) &&
+      moneyCents(form.untrackedUnitCost) >= 0 && moneyCents(form.untrackedUnitCost) <= 999999999999))
+
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!canOperate || writeLock.current || savedId !== null || needsReview || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid) return
+    if (!canOperate || writeLock.current || savedId !== null || needsReview || unitReview === 'required' || saving || inlineSaving || inlineType || optionsLoading || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid) return
 
     writeLock.current = true
     setSaving(true)
     setSkuError('')
 
+    const { inventoryMode, expectedInventoryMode, untrackedUnitCost, originalUnitCost, inventoryChangeReason, ...fields } = form
+    const costChanged = untrackedUnitCost !== originalUnitCost
     const body = {
-      ...form,
+      ...fields,
+      ...(options.inventoryModesAvailable && editingId !== null ? { expectedInventoryMode } : {}),
+      ...(options.canConfigureInventory ? {
+        inventoryMode,
+        ...(modeChanged ? { inventoryChangeReason: inventoryChangeReason.trim() } : {}),
+        ...(inventoryMode === 'Untracked' && costChanged ? untrackedUnitCost === ''
+          ? { clearUntrackedUnitCost: true } : { untrackedUnitCost: Number(untrackedUnitCost) } : {})
+      } : {}),
       name: form.name.trim(),
       sku: form.sku.trim().toUpperCase(),
       barcode: form.barcode.trim() || null,
@@ -248,13 +311,13 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
         salePrice: x.salePrice === '' ? null : moneyCents(x.salePrice) / 100 })),
       taxClassification: form.taxClassification.trim().toUpperCase(),
       salePrice: Number(form.salePrice),
-      reorderLevel: form.reorderLevel.trim() === '' ? null : Number(form.reorderLevel),
+      reorderLevel: form.inventoryMode === 'Untracked' || form.reorderLevel.trim() === '' ? null : Number(form.reorderLevel),
       ...(editingId === null ? { isActive: true } : {})
     }
 
     try {
       const result = await run('Saving product…',
-        editingId === null ? embedded ? 'Product added.' : 'Product added. Set its opening quantity from Stock when ready.'
+        editingId === null ? embedded || form.inventoryMode === 'Untracked' ? 'Product added.' : 'Product added. Set its opening quantity from Stock when ready.'
           : 'Product updated successfully.', () => editingId === null
             ? post<{ id: number }>(basePath, body)
             : api<{ id: number }>(`${basePath}/${editingId}`, { method: 'PUT', body: JSON.stringify(body) }))
@@ -268,7 +331,7 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       setForm(initialForm)
       setReload(value => value + 1)
     } catch (cause) {
-      if (embedded && cause instanceof UncertainWriteError) setNeedsReview(true)
+      if (editingId === null && cause instanceof UncertainWriteError) setNeedsReview(true)
       // Shared feedback reports the failure. Only SKU/barcode gets a field hint.
       if (!(cause instanceof SessionExpiredError)) {
         const message = errorMessage(cause)
@@ -364,7 +427,8 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
       ...(type === 'units' ? { code } : {}),
       ...(type === 'categories' ? { parentId: parentId || null } : {}) }
     setOptions(current => ({ ...current, [type]: [...current[type], option] }))
-    setForm(current => ({ ...current, [field]: added.id }))
+    if (type === 'units') changeBaseUnit(added.id)
+    else setForm(current => ({ ...current, [field]: added.id }))
     closeInline()
     setInlineNeedsReview(false)
     setInlineName('')
@@ -383,7 +447,9 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
     }
   }
 
-  const unitSelected = options.units.some(item => item.id === form.unitId)
+  const selectedStockUnit = options.units.find(item => item.id === form.unitId)
+  const baseUnitLabel = selectedStockUnit?.code ?? selectedStockUnit?.name ?? products.find(item => item.id === editingId)?.unitCode ?? 'base unit'
+  const unitSelected = Boolean(selectedStockUnit)
   const activeNodes = options.categories.filter(item => item.isActive)
   const groups = activeNodes.filter(item => item.parentId == null)
   const selectedTrail = classificationTrail(options.categories, form.categoryId)
@@ -444,11 +510,49 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onChange={event => changeForm('name', event.target.value)} />
           </div>
           <div>
-            <label className="form-label" htmlFor="product-price">Sale price ({currencyCode}) *</label>
-            <input id="product-price" className="form-control" type="number" min={0}
-              max={9999999999.99} step="0.01" inputMode="decimal" required
-              value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
+            <label className="form-label" htmlFor="product-unit">Base stock unit *</label>
+            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
+              options={[...options.units, ...(!unitSelected && form.unitId > 0
+                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
+              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={changeBaseUnit} />
+            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
+            <p className="field-help mb-0">Stock is counted in this unit. Choose KG for loose weight, LTR for loose liquids, or ITEM for individual packs.</p>
           </div>
+          <div>
+            <label className="form-label" htmlFor="product-price">Sale price / {baseUnitLabel} ({currencyCode}, optional)</label>
+            <input id="product-price" className="form-control" type="number" min={0}
+              max={9999999999.99} step="0.01" inputMode="decimal"
+              value={form.salePrice} onChange={event => changeForm('salePrice', event.target.value)} />
+            <small className="text-muted">Enter the price for one {baseUnitLabel}, not the purchase pack. Leave blank if not for sale yet. Set a positive price before billing.</small>
+          </div>
+          {options.inventoryModesAvailable && <div className="form-wide">
+            <label className="form-label" htmlFor="product-inventory-mode">{t('inventory.title')}</label>
+            <select id="product-inventory-mode" className="form-select" value={form.inventoryMode}
+              disabled={!options.canConfigureInventory || embedded}
+              onChange={event => {
+                const mode: InventoryMode = event.target.value === 'Untracked' ? 'Untracked' : 'StockManaged'
+                setForm(previous => ({ ...previous, inventoryMode: mode,
+                  reorderLevel: mode === 'Untracked' ? '' : previous.reorderLevel,
+                  untrackedUnitCost: mode === 'StockManaged' ? '' : previous.untrackedUnitCost }))
+              }}>
+              <option value="StockManaged">{t('inventory.managed')}</option>
+              <option value="Untracked">{t('inventory.untracked')}</option>
+            </select>
+            {embedded && form.inventoryMode === 'Untracked' && <p role="alert">{t('inventory.purchaseRequiresTracked')}</p>}
+            {form.inventoryMode === 'Untracked' && <div className="mt-2">
+              <label htmlFor="product-configured-cost" className="form-label">{t('inventory.costPerBaseUnit').replace('{currency}', currencyCode)}</label>
+              <input id="product-configured-cost" type="number" min="0" max="9999999999.99" step="0.01" inputMode="decimal"
+                className="form-control" disabled={!options.canConfigureInventory} value={form.untrackedUnitCost}
+                onChange={event => changeForm('untrackedUnitCost', event.target.value)} />
+              <div className="field-help">{t('inventory.costHelp')}</div>
+            </div>}
+            {modeChanged && <div className="mt-2">
+              <label htmlFor="product-mode-reason" className="form-label">{t('inventory.changeReason')}</label>
+              <input id="product-mode-reason" className="form-control" required minLength={10} maxLength={200}
+                value={form.inventoryChangeReason} onChange={event => changeForm('inventoryChangeReason', event.target.value)} />
+              <div className="field-help">{t('inventory.transitionHelp')}</div>
+            </div>}
+          </div>}
           <div>
             <label className="form-label" htmlFor="product-group">Group *</label>
             <MasterLookup id="product-group" title="Select group" value={selectedGroup} emptyLabel="Select group"
@@ -458,6 +562,62 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               disabled={saving || inlineSaving} onChange={id => changeForm('categoryId', id)} />
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('categories')}>+ Add group</button>
           </div>
+          <div>
+            <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
+            <input id="product-sku" className="form-control" required={editingId !== null} maxLength={50}
+              minLength={2} pattern="[a-zA-Z0-9._/-]{2,50}" autoComplete="off"
+              aria-invalid={Boolean(skuError)} aria-describedby={skuError ? 'product-code-error' : undefined}
+              value={form.sku} onChange={event => changeForm('sku', event.target.value.toUpperCase())} />
+            {skuError && <div id="product-code-error" className="field-help text-danger">{skuError}</div>}
+          </div>
+          <div>
+            <label className="form-label" htmlFor="product-barcode">Barcode</label>
+            <input id="product-barcode" className="form-control" maxLength={64}
+              autoComplete="off" value={form.barcode} readOnly={products.some(item => item.id === editingId && item.globalProductId != null)}
+              onChange={event => changeForm('barcode', event.target.value)} />
+          </div>
+          <div className="form-wide">
+            <section aria-label="Alternate units (optional)">
+              <strong>Purchase / selling units (optional)</strong>
+              <p className="field-help">Use the same units in Purchase and Billing. Example: 1 BOX = 12 ITEM or 1 QTL = 100 KG. Stock always stays in {baseUnitLabel}. Leave the selling price blank to calculate it automatically.</p>
+              {form.conversions.length > 0 && <div className="table-responsive">
+                <table className="table table-sm align-middle">
+                  <thead><tr><th>Unit</th><th>1 unit = how many {baseUnitLabel}?</th><th>Selling price / unit (optional)</th><th>Action</th></tr></thead>
+                  <tbody>{form.conversions.map((line, index) => <tr key={index}>
+                    <td><MasterLookup id={`product-conversion-unit-${index}`} title={`Alternate unit ${index + 1}`}
+                      value={line.unitId} emptyLabel="Select unit"
+                      options={[...options.units.filter(x => x.id !== form.unitId &&
+                        (x.id === line.unitId || !form.conversions.some(row => row.unitId === x.id))),
+                        ...(line.unitId > 0 && !options.units.some(x => x.id === line.unitId)
+                          ? [{ id: line.unitId, name: 'Previous unit (inactive)' }] : [])]}
+                      onChange={id => changeConversion(index, { unitId: id, factor: '', salePrice: '' })} /></td>
+                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
+                      aria-label={`Conversion factor ${index + 1}`} min="0.001" max="9999999.999" step="0.001"
+                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} />
+                      {line.unitId > 0 && Number(line.factor) > 0 && Number.isFinite(Number(line.factor)) &&
+                        <small className="d-block mt-1">1 {options.units.find(unit => unit.id === line.unitId)?.code ?? options.units.find(unit => unit.id === line.unitId)?.name ?? 'alternate unit'} = {line.factor} {baseUnitLabel}</small>}</td>
+                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
+                      aria-label={`Alternate selling price ${index + 1}`} min="0.01" max="9999999999.99" step="0.01"
+                      placeholder={automaticPrice(line.factor)} value={line.salePrice}
+                      onChange={event => changeConversion(index, { salePrice: event.target.value })} /></td>
+                    <td><button type="button" className="btn btn-sm btn-outline-secondary"
+                      onClick={() => changeForm('conversions', form.conversions.filter((_, i) => i !== index))}>Remove</button></td>
+                  </tr>)}</tbody>
+                </table>
+              </div>}
+              <button type="button" className="btn btn-sm btn-outline-secondary"
+                disabled={!form.unitId || form.conversions.length >= 10 ||
+                  !options.units.some(x => x.id !== form.unitId && !form.conversions.some(row => row.unitId === x.id))}
+                onClick={() => changeForm('conversions', [...form.conversions, { unitId: 0, factor: '', salePrice: '' }])}>
+                + Add alternate unit
+              </button>
+              {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
+            </section>
+          </div>
+          <details className="form-wide product-extra-details" open={!simpleEntry || editingId !== null ? true : undefined}
+            onInvalid={event => { event.currentTarget.open = true }}>
+            <summary>{t('product.moreDetails')}</summary>
+            <div className="form-grid">
           {selectedGroup > 0 && <div>
             <label className="form-label" htmlFor="product-subgroup">Subgroup (optional)</label>
             <MasterLookup id="product-subgroup" title="Select subgroup" value={selectedSubgroup} emptyLabel="No subgroup"
@@ -478,14 +638,6 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
               onClick={() => beginInline('categories', selectedSubgroup)}>+ Add category</button>
           </div>}
           <div>
-            <label className="form-label" htmlFor="product-unit">Stock unit *</label>
-            <MasterLookup id="product-unit" title="Select stock unit" value={form.unitId} emptyLabel="Select unit"
-              options={[...options.units, ...(!unitSelected && form.unitId > 0
-                ? [{ id: form.unitId, name: 'Previous unit (inactive)' }] : [])]}
-              disabled={products.some(item => item.id === editingId && item.globalProductId != null)} onChange={id => changeForm('unitId', id)} />
-            {!products.some(item => item.id === editingId && item.globalProductId != null) && <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('units')}>+ Add unit</button>}
-          </div>
-          <div>
             <label className="form-label" htmlFor="product-brand">Brand (optional)</label>
             <MasterLookup id="product-brand" title="Select brand" value={form.brandId} emptyLabel="No brand"
               options={[{ id: 0, name: 'No brand' }, ...options.brands,
@@ -495,73 +647,44 @@ export default function RetailProducts({ businessId, canOperate, currencyCode, g
             <button type="button" className="btn btn-sm btn-link" onClick={() => beginInline('brands')}>+ Add brand</button>
           </div>
           <div>
-            <label className="form-label" htmlFor="product-sku">Item code {editingId === null ? '(auto if blank)' : '*'}</label>
-            <input id="product-sku" className="form-control" required={editingId !== null} maxLength={50}
-              minLength={2} pattern="[a-zA-Z0-9._/-]{2,50}" autoComplete="off"
-              aria-invalid={Boolean(skuError)} aria-describedby={skuError ? 'product-code-error' : undefined}
-              value={form.sku} onChange={event => changeForm('sku', event.target.value.toUpperCase())} />
-            {skuError && <div id="product-code-error" className="field-help text-danger">{skuError}</div>}
-          </div>
-          <div>
-            <label className="form-label" htmlFor="product-barcode">Barcode</label>
-            <input id="product-barcode" className="form-control" maxLength={64}
-              autoComplete="off" value={form.barcode} readOnly={products.some(item => item.id === editingId && item.globalProductId != null)}
-              onChange={event => changeForm('barcode', event.target.value)} />
-          </div>
-          <div>
             <label className="form-label" htmlFor="product-reorder">Low stock alert</label>
             <input id="product-reorder" className="form-control" type="number" min="0"
               max="9999999999.999" step="0.001" inputMode="decimal"
+              disabled={form.inventoryMode === 'Untracked'}
               value={form.reorderLevel} onChange={event => changeForm('reorderLevel', event.target.value)} />
-            <div className="field-help">Leave blank to disable.</div>
+            <div className="field-help">Quantity in {baseUnitLabel}. Leave blank to disable.</div>
           </div>
+            </div>
+          </details>
           {editingId !== null && <div className="form-check form-wide">
             <input id="product-status" type="checkbox" className="form-check-input" checked={form.isActive}
               onChange={event => changeForm('isActive', event.target.checked)} />
             <label className="form-check-label" htmlFor="product-status">Active</label>
           </div>}
-          <div className="form-wide">
-            <details open={form.conversions.length > 0 || undefined}>
-              <summary>Alternate units (optional)</summary>
-              <p className="field-help">Example: 1 box = 12 pieces. Leave price blank to use the calculated price.</p>
-              {form.conversions.length > 0 && <div className="table-responsive">
-                <table className="table table-sm align-middle">
-                  <thead><tr><th>Alternate unit</th><th>Quantity per pack</th><th>Selling price (optional)</th><th>Action</th></tr></thead>
-                  <tbody>{form.conversions.map((line, index) => <tr key={index}>
-                    <td><MasterLookup id={`product-conversion-unit-${index}`} title={`Alternate unit ${index + 1}`}
-                      value={line.unitId} emptyLabel="Select unit"
-                      options={[...options.units.filter(x => x.id !== form.unitId &&
-                        (x.id === line.unitId || !form.conversions.some(row => row.unitId === x.id))),
-                        ...(line.unitId > 0 && !options.units.some(x => x.id === line.unitId)
-                          ? [{ id: line.unitId, name: 'Previous unit (inactive)' }] : [])]}
-                      onChange={id => changeConversion(index, { unitId: id, factor: '', salePrice: '' })} /></td>
-                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
-                      aria-label={`Conversion factor ${index + 1}`} min="0.001" max="9999999.999" step="0.001"
-                      required value={line.factor} onChange={event => changeConversion(index, { factor: event.target.value })} /></td>
-                    <td><input className="form-control form-control-sm" type="number" inputMode="decimal"
-                      aria-label={`Alternate selling price ${index + 1}`} min="0.01" max="9999999999.99" step="0.01"
-                      placeholder="Auto" value={line.salePrice}
-                      onChange={event => changeConversion(index, { salePrice: event.target.value })} /></td>
-                    <td><button type="button" className="btn btn-sm btn-outline-secondary"
-                      onClick={() => changeForm('conversions', form.conversions.filter((_, i) => i !== index))}>Remove</button></td>
-                  </tr>)}</tbody>
-                </table>
-              </div>}
-              <button type="button" className="btn btn-sm btn-outline-secondary"
-                disabled={!form.unitId || form.conversions.length >= 10 ||
-                  !options.units.some(x => x.id !== form.unitId && !form.conversions.some(row => row.unitId === x.id))}
-                onClick={() => changeForm('conversions', [...form.conversions, { unitId: 0, factor: '', salePrice: '' }])}>
-                + Add alternate unit
-              </button>
-              {!conversionValid && <p className="field-help">Choose a different unit and enter a valid quantity and price.</p>}
-            </details>
-          </div>
+          {unitReview !== 'none' && <div className="form-wide">
+            <div className="field-help">Base stock unit changed. Previous rates, stock alert, configured cost and alternate unit factors may no longer be correct. Review them for {baseUnitLabel} before saving.</div>
+            <label className="form-check d-flex align-items-start gap-2">
+              <input id="product-unit-review" type="checkbox" className="form-check-input"
+                checked={unitReview === 'confirmed'} onChange={event => setUnitReview(event.target.checked ? 'confirmed' : 'required')} />
+              <span>I have reviewed the values for the selected base unit.</span>
+            </label>
+          </div>}
         </fieldset>
         {needsReview && <p role="alert">Creation status is unknown. Close and search My Products before attempting to create this item again.</p>}
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary" disabled={saving || inlineSaving}
-            onClick={() => { if (embedded) onCancel?.(); else { setFormOpen(false); setSkuError('') } }}>Cancel</button>
-          <ActionButton busy={saving} disabled={needsReview || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid}>Save product</ActionButton>
+            onClick={() => {
+              if (embedded) onCancel?.()
+              else {
+                if (needsReview) {
+                  const term = form.barcode.trim() || form.sku.trim() || form.name.trim()
+                  setSearch(term); setQuery(term); setStatus('all'); setCategoryFilter(0); setPage(1)
+                  setReload(value => value + 1)
+                }
+                setFormOpen(false); setSkuError(''); setNeedsReview(false)
+              }
+            }}>{needsReview && !embedded ? 'Review My Products' : 'Cancel'}</button>
+          <ActionButton busy={saving} disabled={needsReview || unitReview === 'required' || optionsLoading || inlineSaving || !!inlineType || !form.categoryId || !form.unitId || !conversionValid || !inventoryValid}>Save product</ActionButton>
         </div>
       </form>}
 

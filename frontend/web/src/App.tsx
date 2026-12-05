@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, ArrowRight, BarChart3, Boxes, Building2, CreditCard, LayoutDashboard, LogOut, Menu, Package, ReceiptText, Search, Settings2, ShieldCheck, ShoppingCart, Store, Tags, Truck, UserRound, Users } from 'lucide-react'
+import { Activity, ArrowRight, BarChart3, Boxes, Building2, CreditCard, LayoutDashboard, LogOut, Menu, Package, ReceiptText, Search, Settings2, ShieldCheck, ShoppingCart, Store, Tags, Truck, Users } from 'lucide-react'
 import { api, ApiResponseError, resetCsrf, SessionExpiredError, setSessionExpiredHandler, type Business, type RetailDashboard, type User } from './api'
 import CashCheckout from './CashCheckout'
-import TeamMembers from './TeamMembers'
 import RetailCatalog, { type RetailSection } from './RetailCatalog'
 import BusinessOverview from './BusinessOverview'
-import BusinessPreview, { type BusinessPreviewModule } from './BusinessPreview'
+import type { DashboardReportScope } from './ownerDashboardData'
+import BusinessPreview, { type BusinessPreviewModule, type SettingsTab } from './BusinessPreview'
 import PlatformAdmin, { type PlatformSection } from './PlatformAdmin'
 import PlatformMfaSetup from './PlatformMfaSetup'
 import AuthPage from './AuthPage'
@@ -15,13 +15,16 @@ import { useActionFeedback } from './ActionFeedback'
 type Page = 'loading' | 'unavailable' | 'login' | 'register' | 'mfa-setup' | 'businesses' | 'retail' | 'platform'
 
 type RetailPage = RetailSection | 'cash' | 'overview' | 'team' | BusinessPreviewModule
+function canOpenRetailWorkspace(details: RetailDashboard) {
+  return details.business.typeCode === 'RETAIL' || details.business.retailWorkspace === true
+}
 function isRetailSection(value: RetailPage): value is RetailSection {
   return value === 'products' || value === 'masters' || value === 'stock' ||
     value === 'purchases' || value === 'suppliers' || value === 'customers'
 }
 
 export default function App() {
-  const { t } = useLocalization()
+  const { t, locale } = useLocalization()
   const { clearResolved } = useActionFeedback()
   const [page, setPage] = useState<Page>('loading')
   const [posHeader, setPosHeader] = useState<HTMLDivElement | null>(null)
@@ -45,6 +48,9 @@ export default function App() {
   const [stockAlertLocationId, setStockAlertLocationId] = useState<number | null>(null)
   const [billingBusiness, setBillingBusiness] = useState<{ id: number; name: string } | null>(null)
   const [retailPage, setRetailPage] = useState<RetailPage>('overview')
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
+  const [initialReportTab, setInitialReportTab] = useState(0)
+  const [dashboardReportScope, setDashboardReportScope] = useState<DashboardReportScope>()
   const [error, setError] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
@@ -172,7 +178,7 @@ export default function App() {
       const details = await api<RetailDashboard>(`/businesses/${id}/dashboard`)
       if (session !== sessionVersion.current || listRequest !== businessesVersion.current ||
           request !== openVersion.current) return
-      if (details.business.typeCode !== 'RETAIL') {
+      if (!canOpenRetailWorkspace(details)) {
         setDashboard(null)
         setPage('businesses')
         setError(`${details.business.typeName} workspace is not available yet.`)
@@ -180,6 +186,7 @@ export default function App() {
       }
       setApprovalList(false)
       setStockAlertLocationId(null)
+      setSettingsTab('general')
       setDashboard(details)
       setRetailPage(!showOverview && details.cashSaleEnabled && details.roleCode === 'Cashier' ? 'cash' : 'overview')
       setPage('retail')
@@ -212,7 +219,7 @@ export default function App() {
       const details = await api<RetailDashboard>(`/businesses/${businessId}/dashboard`)
       if (session !== sessionVersion.current || listRequest !== businessesVersion.current ||
           request !== dashboardRefreshVersion.current) return
-      if (details.business.id !== businessId || details.business.typeCode !== 'RETAIL') {
+      if (details.business.id !== businessId || !canOpenRetailWorkspace(details)) {
         void loadBusinesses()
         return
       }
@@ -264,6 +271,12 @@ export default function App() {
     setApprovalList(false)
     setError('')
     if (section === 'stock') setStockAlertLocationId(null)
+    if (section === 'reports') setInitialReportTab(0)
+    setDashboardReportScope(undefined)
+    if (dashboard?.roleCode === 'Owner' && (section === 'team' || section === 'masters' || section === 'settings')) {
+      setSettingsTab(section === 'team' ? 'staff' : section === 'masters' ? 'masters' : 'general')
+      section = 'settings'
+    }
     if (section === 'overview' && dashboard) void refreshDashboard()
     else {
       dashboardRefreshVersion.current++
@@ -298,10 +311,11 @@ export default function App() {
     }} />
 
   const isPosView = page === 'retail' && retailPage === 'cash' && !!dashboard?.cashSaleEnabled
+  const isOwnerWorkspace = page === 'retail' && dashboard?.roleCode === 'Owner' && !isPosView
   const isBusinessOverview = page === 'retail' && retailPage === 'overview' && !!dashboard && dashboard.roleCode !== 'Cashier'
 
   return (
-    <div className={`app-shell${page === 'platform' ? ' platform-shell' : ''}${isPosView ? ' pos-shell' : ''}${page === 'retail' && dashboard?.roleCode !== 'Cashier' ? ' business-shell' : ''}`}>
+    <div className={`app-shell${page === 'platform' ? ' platform-shell' : ''}${isPosView ? ' pos-shell' : ''}${page === 'retail' && dashboard?.roleCode !== 'Cashier' ? ' business-shell' : ''}${isOwnerWorkspace ? ' owner-workspace' : ''}`}>
       {!isPosView && menuOpen && <button type="button" className="sidebar-scrim" aria-label={t('nav.close')}
         onClick={() => { setMenuOpen(false); menuToggle.current?.focus() }} />}
       {!isPosView && <aside id="main-navigation" className={`app-sidebar${menuOpen ? ' is-open' : ''}`}>
@@ -329,7 +343,27 @@ export default function App() {
           }}>
           <Building2 size={18} /> {page === 'retail' ? t('nav.switch') : t('nav.myBusinesses')}
         </button>}
-        {page === 'retail' && dashboard && <>
+        {page === 'retail' && dashboard?.roleCode === 'Owner' && <>
+          <div className="sidebar-heading">{t('nav.businessOps')}</div>
+          {([
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['cash', 'nav.pos', ShoppingCart],
+            ['products', 'nav.products', Package],
+            ['purchases', 'nav.purchases', Truck],
+            ['stock', 'nav.stock', Boxes],
+            ['sales', 'nav.sales', ReceiptText],
+            ['customers', 'nav.customers', Users],
+            ['suppliers', 'nav.suppliers', Truck],
+            ['reports', 'nav.reports', BarChart3],
+            ['settings', 'nav.settings', Settings2]
+          ] as const).filter(([section]) => section !== 'cash' || dashboard.cashSaleEnabled)
+            .map(([section, label, Icon]) => <button key={section} type="button"
+              ref={section === 'overview' && businesses.length <= 1 ? businessNav : undefined}
+              className={`nav-entry${section === 'cash' ? ' pos-nav-entry' : ''}${['sales', 'reports', 'settings'].includes(section) ? ' business-preview-nav' : ''}${retailPage === section ? ' active' : ''}`}
+              aria-current={retailPage === section ? 'page' : undefined}
+              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{t(label)}</span></button>)}
+        </>}
+        {page === 'retail' && dashboard && dashboard.roleCode !== 'Owner' && <>
           <div className="sidebar-heading">{dashboard.roleCode === 'Cashier' ? t('nav.checkout') : t('nav.businessOps')}</div>
           {([
             ['overview', 'nav.dashboard', LayoutDashboard],
@@ -356,24 +390,6 @@ export default function App() {
               aria-current={retailPage === section ? 'page' : undefined}
               onClick={() => navigateRetail(section)}><Icon size={18} /> {t(label)}</button>)}
           </>}
-          {dashboard.roleCode === 'Owner' && <>
-            <div className="sidebar-heading">{t('nav.salesReports')}</div>
-            {([
-              ['sales', 'nav.sales', ReceiptText],
-              ['reports', 'nav.reports', BarChart3]
-            ] as const).map(([section, label, Icon]) => <button key={section} type="button"
-              className={`nav-entry business-preview-nav${retailPage === section ? ' active' : ''}`}
-              aria-current={retailPage === section ? 'page' : undefined}
-              onClick={() => navigateRetail(section)}><Icon size={18} /> <span>{t(label)}</span></button>)}
-          </>}
-          {dashboard.roleCode === 'Owner' && <button type="button"
-            className={`nav-entry${retailPage === 'team' ? ' active' : ''}`}
-            aria-current={retailPage === 'team' ? 'page' : undefined}
-            onClick={() => navigateRetail('team')}><UserRound size={18} /> {t('nav.staff')}</button>}
-          {dashboard.roleCode === 'Owner' && <button type="button"
-            className={`nav-entry business-preview-nav${retailPage === 'settings' ? ' active' : ''}`}
-            aria-current={retailPage === 'settings' ? 'page' : undefined}
-            onClick={() => navigateRetail('settings')}><Settings2 size={18} /> <span>{t('nav.settings')}</span></button>}
         </>}
         {canViewPlatform && page === 'platform' && <>
           <div className="sidebar-heading">{t('nav.superAdmin')}</div>
@@ -464,7 +480,7 @@ export default function App() {
           aria-busy={isBusinessOverview && dashboardRefreshing}>
           {error && <div className="alert alert-danger" role="alert">{error}</div>}
 
-          {page === 'platform' && canViewPlatform && <PlatformAdmin section={platformSection}
+          {page === 'platform' && canViewPlatform && user && <PlatformAdmin key={user.id} userId={user.id} section={platformSection}
             selectedBusinessId={platformBusinessId} billingBusiness={billingBusiness}
             startCreate={platformStartCreate} businessSearch={platformBusinessSearch} businessStatus={platformBusinessStatus}
             auditEventId={platformAuditEventId}
@@ -543,11 +559,12 @@ export default function App() {
                     : 'This business has no active subscription. Contact the platform administrator for help.'}
               </div>}
               {retailPage === 'overview' && dashboard.roleCode !== 'Cashier' && <>
-                <BusinessOverview dashboard={dashboard}
-                  onNavigate={(section, alertLocationId) => {
-                    setApprovalList(false)
+                <BusinessOverview key={user?.id + ':' + dashboard.business.id + ':' + dashboard.roleCode} dashboard={dashboard}
+                  onNavigate={(section, alertLocationId, reportTab, reportScope) => {
+                    navigateRetail(section)
                     if (section === 'stock') setStockAlertLocationId(alertLocationId ?? null)
-                    setRetailPage(section)
+                    if (section === 'reports') setInitialReportTab(reportTab ?? 0)
+                    if (section === 'reports' || section === 'sales') setDashboardReportScope(reportScope)
                   }}
                   onReviewApprovals={() => { setApprovalList(true); setRetailPage('purchases') }} />
               </>}
@@ -564,15 +581,31 @@ export default function App() {
                   businessId={dashboard.business.id} canOperate={dashboard.canOperate}
                   currencyCode={dashboard.business.currencyCode} locations={dashboard.locations}
                   roleCode={dashboard.roleCode} initialStockAlertLocationId={stockAlertLocationId} />}
-              {retailPage === 'team' && dashboard.roleCode === 'Owner' &&
-                <TeamMembers businessId={dashboard.business.id} canOperate={dashboard.canOperate} cashSaleEnabled={!!dashboard.cashSaleEnabled} locations={dashboard.locations} />}
               {(retailPage === 'sales' || retailPage === 'reports' || retailPage === 'settings') &&
                 dashboard.roleCode === 'Owner' && user && <BusinessPreview key={user.id + '-' + dashboard.business.id + '-' + retailPage}
                   module={retailPage} dashboard={dashboard} userId={user.id}
+                  settingsTab={settingsTab} onSettingsTabChange={setSettingsTab} initialReportTab={initialReportTab} dashboardReportScope={dashboardReportScope}
                   onBillingUpdated={() => void refreshDashboard(true)} />}
             </>
           )}
         </main>
+        {isOwnerWorkspace && <nav className="owner-mobile-nav" aria-label={t('nav.businessOps')} hidden={menuOpen}>
+          {([
+            ['overview', 'nav.dashboard', LayoutDashboard],
+            ['sales', 'nav.sales', ReceiptText],
+            ['stock', 'nav.stock', Boxes],
+            ['reports', 'nav.reports', BarChart3]
+          ] as const).map(([section, label, Icon]) => <button key={section} type="button"
+            aria-current={retailPage === section ? 'page' : undefined}
+            onClick={() => navigateRetail(section)}>
+            <Icon size={21} aria-hidden="true" /><span>{t(label)}</span>
+          </button>)}
+          <button type="button" aria-controls="main-navigation" aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(true)}>
+            <Menu size={21} aria-hidden="true" />
+            <span>{locale.startsWith('hi') ? 'अधिक' : locale.startsWith('ar') ? 'المزيد' : 'More'}</span>
+          </button>
+        </nav>}
       </div>
     </div>
   )

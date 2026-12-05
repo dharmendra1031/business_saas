@@ -27,6 +27,10 @@ public sealed class RetailCashSale
     public int? PricingRevision { get; set; }
     public string? PricingPolicy { get; set; }
     public decimal Tendered { get; set; }
+    // Actual initial payment allocations, excluding cash change. Null on legacy
+    // invoices and exchanges; these retain their existing reconciliation rules.
+    public decimal? InitialCashAmount { get; set; }
+    public decimal? InitialUpiAmount { get; set; }
     // Null identifies an immediately settled cash sale; credit is a separate receivable.
     public DateOnly? CreditDueDate { get; set; }
     public DateTime PostedAtUtc { get; set; }
@@ -38,6 +42,11 @@ public sealed class RetailCashSaleLine
     public long Id { get; set; }
     public long SaleId { get; set; }
     public long ProductId { get; set; }
+    // Historical behavior of this posted line, independent of future product edits.
+    public string InventoryMode { get; set; } = "StockManaged";
+    // Internal historical cost snapshot; never include it in cashier receipts.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? UntrackedUnitCost { get; set; }
     public string ProductName { get; set; } = "";
     public string? ProductSku { get; set; }
     public string? UnitCode { get; set; }
@@ -60,6 +69,13 @@ public sealed class RetailCashReturn
     // Both null for a standalone return. Positive settlement is cash collected, negative is refunded.
     public long? ReplacementSaleId { get; set; }
     public decimal? NetCashSettlement { get; set; }
+    // Null on legacy exchanges and standalone returns. A positive value is
+    // collected; a negative value is refunded. Applied value is not new money.
+    public decimal? NetUpiSettlement { get; set; }
+    public decimal? ExchangeAppliedAmount { get; set; }
+    public decimal? CashRefundAmount { get; set; }
+    public decimal? UpiRefundAmount { get; set; }
+    public decimal? CreditAdjustmentAmount { get; set; }
     public long ActorUserId { get; set; }
     public string RequestKey { get; set; } = "";
     public string Reason { get; set; } = "";
@@ -78,9 +94,10 @@ public sealed class RetailCashReturnLine
     public bool Restock { get; set; }
 }
 
-// Immutable cash collection against one posted credit invoice.
+// Immutable collection against one posted credit invoice.
 public sealed class RetailCreditPayment
 {
+    public string Method { get; set; } = "Cash";
     public long Id { get; set; }
     public long? RegisterSessionId { get; set; }
     public long BusinessId { get; set; }

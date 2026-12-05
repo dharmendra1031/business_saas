@@ -25,7 +25,7 @@ The defaults are disabled in `appsettings.json`. A complete and valid configurat
 3. `payment.captured` is accepted only with an HMAC-SHA256 signature over the **unchanged raw HTTP body**, validated with a constant-time comparison. The provider event reference (`X-Razorpay-Event-Id`) is deduplicated.
 4. The backend separately fetches the captured payment from Razorpay's Payments API and checks payment ID, provider order ID, `captured` state, currency and exact amount before storing the payment.
 5. One numeric `SubscriptionPayment.Id` is stored per numeric `SubscriptionPaymentRequest.Id`. The one-time event log uses numeric IDs, while externally supplied Razorpay IDs remain string references. The payment record, event and subscription update commit atomically.
-6. The platform converts the draft's start-inclusive/end-exclusive service dates from the business timezone to UTC. Access only works within the verified paid validity. A same-plan contiguous renewal may extend the end date.
+6. The platform converts the draft's start-inclusive/end-exclusive service dates from the business timezone to UTC. Access only works within the verified paid validity. A same-plan contiguous renewal may extend the end date only while the new period has not fully expired. A late capture for a fully elapsed period is recorded as CapturedReview / NeedsReview without changing paid validity.
 7. If the subscription is Suspended, capture **does not** unsuspend it: `HeldSuspended` is recorded and only the existing MFA-protected Admin reactivate action may resume access. Expired, mismatched or noncontiguous periods become `CapturedReview` and do **not** activate access.
 
 ## Failure rules

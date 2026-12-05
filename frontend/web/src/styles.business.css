@@ -313,3 +313,229 @@
 .lookup-status { min-height: 1.25rem; }
 .lookup-results tbody tr { cursor: pointer; }
 .lookup-results thead { position: sticky; top: 0; background: #fff; }
+
+/* Owner shortcuts are deliberately limited to daily work; settings stay grouped. */
+.business-owner-actions { margin-bottom: 14px; padding: 14px; }
+.business-owner-actions-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.business-shell .business-owner-actions-header h2 { margin: 0; font-size: 1.06rem; font-weight: 780; color: #000; }
+.business-owner-actions-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.business-owner-actions-grid button { display: flex; align-items: center; text-align: start; gap: 10px; min-width: 0; min-height: 46px; padding: 10px 12px; border: 1px solid #dce5f2; border-radius: 8px; color: #23476f; background: #f8faff; font-weight: 700; font-size: .85rem; }
+.business-owner-actions-grid button svg { flex-shrink: 0; }
+.business-owner-actions-grid button span { overflow-wrap: anywhere; }
+.business-owner-actions-grid button:hover { background: #edf3fd; border-color: #a1bbeb; }
+.business-owner-actions-grid button:focus-visible { outline: 3px solid #80aef2; outline-offset: 2px; }
+@media (max-width: 680px) {
+  .business-owner-actions-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+
+/* Keep optional classification and reorder fields out of basic entry until requested. */
+.product-extra-details { min-width: 0; border: 1px solid #dce5f2; border-radius: 8px; padding: 10px 12px; }
+.product-extra-details > summary { cursor: pointer; color: #23476f; font-size: .87rem; font-weight: 730; min-height: 28px; }
+.product-extra-details[open] > summary { margin-bottom: 12px; }
+.product-extra-details > .form-grid { min-width: 0; padding: 0; }
+
+.purchase-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.purchase-action-hint { flex-basis: 100%; color: #405367; font-size: .8rem; text-align: end; }
+.purchase-receiving-summary { margin: 12px 0 0; padding: 10px 12px; background: #f4f7fc; border: 1px solid #dce5f2; border-radius: 7px; color: #23476f; font-size: .86rem; font-weight: 650; }
+
+/* Stock and transfer workspace: preserve compact gutters and keep wide ledgers scrollable. */
+.business-shell .stock-transfer-workspace { min-width: 0; padding-inline: 18px; }
+.stock-transfer-workspace .table-responsive { max-width: 100%; }
+.stock-transfer-entry { min-width: 0; }
+.stock-transfer-entry input[type="number"] { min-width: 84px; }
+.stock-transfer-entry .btn { white-space: normal; }
+@media (max-width: 600px) {
+  .business-shell .stock-transfer-workspace { padding-inline: 12px; }
+  .stock-transfer-workspace .form-select, .stock-transfer-workspace .form-control { min-width: 0; }
+}
+
+/* Owner settings and staff: one clear action per row. */
+.owner-settings .business-preview-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.owner-settings .business-preview-tabs button { min-width:0; text-align:start; min-height:48px; }
+.owner-settings .business-preview-tabs button svg { flex-shrink:0; }
+.owner-settings .business-preview-tabs button span { overflow-wrap:anywhere; }
+.staff-workspace { padding:16px; min-width:0; }
+.staff-workspace-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:10px; }
+.staff-workspace-heading h2,.staff-workspace h3 { font-size:1rem; font-weight:750; color:#111827; overflow-wrap:anywhere; }
+.staff-workspace-heading .btn,.staff-manage { display:inline-flex; align-items:center; gap:6px; }
+.staff-workspace .product-form { margin:0; padding:14px; border:1px solid #dce5f2; border-radius:8px; }
+.staff-form-hint { color:#405367; font-size:.8rem; margin:10px 0; }
+.staff-single-branch { display:flex; flex-wrap:wrap; gap:8px; padding:10px; background:#f4f7fc; border-radius:8px; font-size:.85rem; margin-bottom:12px; }
+.staff-branch-choices .form-check { display:inline-flex; align-items:center; gap:8px; padding:8px 10px; margin:4px 8px 4px 0; border:1px solid #dce5f2; border-radius:7px; }
+.staff-branch-choices .form-check-input { margin:0; float:none; }
+.staff-status { display:inline-block; padding:3px 8px; border-radius:999px; font-size:.76rem; font-weight:700; }
+.staff-status.is-active { background:#e8f4ec; color:#166534; }
+.staff-status.is-inactive { background:#edf0f3; color:#475569; }
+.staff-mobile-meta { display:none; }
+.staff-row-actions { display:grid; gap:6px; margin-top:7px; max-width:180px; margin-inline-start:auto; }
+.staff-row-actions .btn { margin:0!important; white-space:normal; }
+@media(max-width:1024px){
+.owner-settings .business-preview-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.staff-workspace { padding:12px; }
+.staff-table .staff-desktop-meta { display:none; }
+.staff-mobile-meta { display:block; color:#475569; margin-top:4px; font-size:.72rem; overflow-wrap:anywhere; }
+.staff-table { table-layout:fixed; width:100%; }
+.staff-table th:first-child { width:47%; }
+.staff-table th:nth-child(3) { width:21%; }
+.staff-table td:first-child { overflow-wrap:anywhere; }
+.staff-table th,.staff-table td { padding:8px 4px; font-size:.78rem; vertical-align:top; }
+.staff-table .btn { font-size:.73rem; padding:6px; min-height:36px; }
+.staff-status { padding:3px 5px; overflow-wrap:anywhere; }
+.staff-manage { max-width:100%; flex-wrap:wrap; }
+}
+
+/* Owner-only polish: excluded from Manager, Cashier, POS and Super Admin. */
+.owner-workspace {
+  --brand: #5146C5; --brand-hover: #4035a5; --owner-navy: #101939;
+  --owner-line: #dce3ee; --owner-ink: #17243b; --owner-muted: #475569;
+  background: #F0F3F9;
+}
+.owner-workspace .app-sidebar { background: var(--owner-navy); }
+.owner-workspace .app-sidebar .brand-mark,
+.owner-workspace .app-sidebar .nav-entry.active,
+.owner-workspace .app-sidebar .nav-entry.active:hover { background: var(--brand); }
+.owner-workspace .app-sidebar .nav-entry:hover { background: #263459; }
+.owner-workspace .workspace-identity { background: #202d50; }
+.owner-workspace .app-topbar { background: var(--owner-navy); color: #fff; border-color: #263459; }
+.owner-workspace .topbar-account, .owner-workspace .topbar-workspace small,
+.owner-workspace .mobile-menu-toggle { color: #fff; }
+.owner-workspace .app-topbar .btn-outline-secondary { color: #fff; border-color: #8391b0; }
+.owner-workspace .app-topbar .btn-outline-secondary:hover { background: #263459; }
+.owner-workspace .app-topbar .form-select { background-color: #fff; color: var(--owner-ink); }
+.owner-workspace .content-section { border-color: var(--owner-line); box-shadow: 0 2px 8px #1019390a; }
+.owner-workspace .page-header h1, .owner-workspace .business-module-heading h2 { color: var(--owner-ink); }
+.owner-workspace .business-module-heading { background: #fafbfe; }
+.owner-workspace .business-record-table thead th,
+.owner-workspace .platform-table th { color: #34435c; background: #eef2fa; }
+.owner-workspace .business-record-table tbody td { color: var(--owner-ink); }
+.owner-workspace .form-control:focus, .owner-workspace .form-select:focus { border-color: var(--brand); box-shadow: 0 0 0 .2rem #5146c522; }
+.owner-workspace .lookup-dialog, .owner-workspace .entry-dialog { border-color: var(--owner-line); border-radius: 12px; }
+.owner-workspace .business-dashboard-summary { padding:5px 12px; background:#fff; margin-bottom:10px; }
+.owner-workspace .business-operational-section { margin-bottom:8px; }
+.owner-workspace .business-operational-section h2 { margin-bottom:6px; }
+.owner-workspace .business-setup-panel { margin-bottom:14px; }
+.owner-workspace .business-kpi-card { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; padding:14px; min-height:132px; border-radius:10px; border-color:var(--owner-line); box-shadow:0 2px 8px #10193908; }
+.owner-workspace .business-kpi-card strong { color:var(--owner-ink); font-size:clamp(1.2rem,2vw,1.75rem); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.owner-workspace .business-kpi-card small { color:var(--owner-muted); overflow-wrap:anywhere; }
+.owner-workspace .business-kpi-card > span { color:var(--owner-muted); font-size:.75rem; }
+.owner-workspace .owner-kpi-icon { display:grid; place-items:center; width:36px; height:36px; border-radius:8px; color:#5146C5; background:#eeecfc; }
+.owner-workspace .business-owner-actions { padding:16px; }
+.owner-workspace .business-owner-actions-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.owner-workspace .business-owner-actions-grid button { color:var(--owner-ink); background:#f8f9fd; border-color:var(--owner-line); }
+.owner-workspace .business-owner-actions-grid button svg { color:var(--brand); }
+.owner-workspace .business-owner-actions-grid button:hover { background:#eeecfc; border-color:#a79fe4; }
+.owner-workspace .owner-dashboard-detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:14px; }
+.owner-workspace .owner-dashboard-detail-grid > :only-child { grid-column:1/-1; }
+.owner-workspace .business-dashboard-panel { min-width:0; margin:0; }
+.owner-workspace .business-stock-alerts li { padding:10px 0; }
+.owner-workspace .business-stock-alerts li > span { min-width:0; overflow-wrap:anywhere; }
+.owner-workspace .business-stock-alerts li > span:last-child { text-align:end; color:#a35e0c; }
+.owner-workspace .business-attention-action, .owner-workspace .business-setup-alert-link { color:#5146C5; text-align:start; }
+.owner-workspace .business-receipt-activity li strong { overflow-wrap:anywhere; white-space:normal; }
+.owner-workspace :is(button,a,input,select,textarea):focus-visible { outline:2px solid #5146C5; outline-offset:2px; }
+.owner-workspace .app-topbar :is(button,select):focus-visible { outline-color:#c5bfff; }
+.owner-workspace .owner-report-panel { min-width:0; padding:12px; margin-bottom:10px; }
+.owner-workspace .owner-report-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
+.owner-workspace .owner-report-heading h2 { font-size:1.06rem; margin:0; padding:0; border:0; font-weight:780; color:var(--owner-ink); }
+.owner-workspace .owner-report-heading button { margin:0; }
+.owner-workspace .owner-report-heading-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.owner-workspace .owner-report-filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
+.owner-workspace .owner-report-filters label { flex:1 1 160px; min-width:0; max-width:280px; font-size:.82rem; color:var(--owner-muted); font-weight:650; }
+.owner-workspace .owner-report-filters :is(input,select) { width:100%; min-width:0; margin-top:4px; }
+.owner-workspace .owner-finance-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.owner-workspace .owner-finance-two { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:8px; }
+.owner-workspace .owner-finance-card {
+  min-width:0; display:grid; grid-template-columns:auto minmax(0,1fr);
+  align-content:start; align-items:center; gap:2px 8px; padding:8px;
+  border:1px solid var(--owner-line); border-radius:10px; background:#fff;
+}
+.owner-workspace .owner-finance-card .owner-kpi-icon { grid-row:span 2; width:28px; height:28px; }
+.owner-workspace .owner-finance-card .owner-kpi-icon svg { width:16px; height:16px; }
+.owner-workspace .owner-finance-card small { font-size:.8rem; color:var(--owner-muted); font-weight:680; overflow-wrap:anywhere; }
+.owner-workspace .owner-finance-card strong { font-size:clamp(1rem,1.8vw,1.4rem); line-height:1.2; color:var(--owner-ink); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.owner-workspace .tone-green .owner-kpi-icon { background:#e6f5ed; color:#15805D; }
+.owner-workspace .tone-red .owner-kpi-icon { background:#ffeded; color:#C53232; }
+.owner-workspace .owner-report-caption { color:var(--owner-muted); font-size:.78rem; margin:6px 0 4px; overflow-wrap:anywhere; }
+.owner-workspace .owner-report-message { font-size:.85rem; color:var(--owner-muted); padding:12px; border-radius:8px; background:#f4f6fb; margin:0; }
+.owner-workspace .owner-alert-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-bottom:12px; }
+.owner-workspace .owner-alert-counts > div { display:flex; flex-direction:column; gap:4px; min-width:0; border-radius:8px; background:#f0eefc; padding:8px; color:#5146C5; }
+.owner-workspace .owner-alert-counts > div:nth-child(2) { background:#fff4e4; color:#96580e; }
+.owner-workspace .owner-alert-counts > div:nth-child(3) { background:#fff0ed; color:#ad2525; }
+.owner-workspace .owner-alert-counts span { font-size:.73rem; font-weight:650; overflow-wrap:anywhere; }
+.owner-workspace .owner-alert-counts strong { font-size:1.2rem; overflow-wrap:anywhere; }
+.owner-workspace .owner-invoice-list li > span { min-width:0; overflow-wrap:anywhere; }
+.owner-workspace .owner-invoice-list li > strong { max-width:100%; overflow-wrap:anywhere; }
+.owner-workspace .owner-dashboard-detail-grid .owner-report-panel { margin-bottom:0; }
+@media(max-width:1100px) { .owner-workspace .owner-finance-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:900px) {
+  .owner-workspace .owner-dashboard-detail-grid { grid-template-columns:minmax(0,1fr); }
+  .owner-workspace .business-owner-actions-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:600px) {
+  .owner-workspace .app-topbar { padding-inline:12px; gap:8px; }
+  .owner-workspace .topbar-account { gap:6px; }
+  .owner-workspace .topbar-account .btn { font-size:.72rem; padding:5px 7px; }
+  .owner-workspace .topbar-account .form-select { font-size:.75rem; }
+  .owner-workspace .page-content { padding-inline:12px; }
+  .owner-workspace .business-kpi-card { padding:10px; min-height:124px; }
+  .owner-workspace .business-owner-actions { padding:12px; }
+  .owner-workspace .business-owner-actions-grid button { padding:8px; gap:6px; font-size:.8rem; }
+  .owner-workspace .business-dashboard-panel, .owner-workspace .owner-report-panel { padding:12px; }
+  .owner-workspace .owner-finance-card { padding:9px; }
+  .owner-workspace .owner-report-filters label { max-width:none; }
+}
+[dir="rtl"] .owner-workspace .mobile-menu-toggle { margin-inline-start:-8px; margin-inline-end:0; }
+@media(max-width:600px) {
+  [dir="rtl"] .owner-workspace .app-sidebar { left:auto; right:0; transform:translateX(100%); }
+  [dir="rtl"] .owner-workspace .app-sidebar.is-open { transform:translateX(0); }
+}
+
+/* Owner mobile workspace: reuse the existing routes, permissions and forms.
+   Desktop, Cashier POS and Platform Admin retain their existing layouts. */
+.owner-mobile-nav { display:none; }
+@media(max-width:600px) {
+  .owner-workspace .app-main { min-width:0; }
+  .owner-workspace .app-sidebar { width:min(300px, 88vw); max-width:100%; height:100dvh; padding-bottom:calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .owner-workspace .page-content { padding:14px 12px calc(86px + env(safe-area-inset-bottom, 0px)); }
+  .owner-workspace .app-topbar { min-height:64px; height:auto; padding-block:8px; }
+  .owner-workspace .mobile-menu-toggle { min-width:44px; min-height:44px; justify-content:center; flex-shrink:0; }
+  .owner-workspace .topbar-title { min-width:0; }
+  .owner-workspace .topbar-workspace { min-width:0; overflow:hidden; }
+  .owner-workspace .topbar-workspace strong { display:block; overflow:hidden; text-overflow:ellipsis; }
+  .owner-workspace .topbar-account :is(button,select) { min-height:40px; }
+  .owner-workspace .owner-mobile-nav:not([hidden]) {
+    position:fixed; inset-inline:0; bottom:0; z-index:15;
+    display:grid; grid-template-columns:repeat(5,minmax(0,1fr));
+    gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    background:#fff; border-top:1px solid var(--owner-line);
+    box-shadow:0 -4px 18px #10193912;
+  }
+  .owner-workspace .owner-mobile-nav button {
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:3px; min-width:0; min-height:54px; padding:4px 2px;
+    border:1px solid transparent; border-radius:9px; background:none;
+    color:var(--owner-muted); font-size:.69rem; font-weight:650; line-height:1.15;
+    text-align:center; overflow-wrap:anywhere;
+  }
+  .owner-workspace .owner-mobile-nav button svg { flex-shrink:0; }
+  .owner-workspace .owner-mobile-nav button[aria-current="page"] {
+    background:#eeecfc; color:#5146C5; border-color:#dcd7fa;
+  }
+  .owner-workspace .business-owner-actions-grid { gap:8px; }
+  .owner-workspace .business-owner-actions-grid button { min-height:54px; text-align:start; }
+  .owner-workspace .business-preview-tabs button { min-height:48px; text-align:start; }
+  .owner-workspace .business-preview-tabs button svg { flex-shrink:0; }
+  .owner-workspace .business-preview-tabs button span { overflow-wrap:anywhere; }
+  .owner-workspace .owner-report-filters :is(input,select),
+  .owner-workspace .form-grid :is(.form-control,.form-select) { min-height:44px; font-size:16px; }
+  .owner-workspace .form-grid { gap:12px; }
+  .owner-workspace .form-footer { flex-wrap:wrap; gap:8px; }
+  .owner-workspace .form-footer .btn { min-height:44px; flex:1 1 120px; }
+  .owner-workspace .page-header { gap:10px; margin-bottom:14px; }
+  .owner-workspace .page-header h1 { font-size:1.3rem; overflow-wrap:anywhere; }
+  .owner-workspace .table-responsive { max-width:100%; overflow-x:auto; }
+  .owner-workspace .owner-finance-card { grid-template-columns:minmax(0,1fr); align-content:start; gap:4px; }
+  .owner-workspace .owner-finance-card .owner-kpi-icon { grid-row:auto; }
+  .owner-workspace .owner-finance-card strong { font-size:1.15rem; }
+  .owner-workspace .owner-report-filters label { flex-basis:140px; }
+}

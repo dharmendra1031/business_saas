@@ -60,7 +60,8 @@ function statusStyle(status: string) {
 
 const directoryDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' })
 
-function PlatformBusinesses({ selectedBusinessId, onBilling, startCreate, onCreateHandled, incomingSearch, incomingStatus, onViewAudit }: {
+function PlatformBusinesses({ userId, selectedBusinessId, onBilling, startCreate, onCreateHandled, incomingSearch, incomingStatus, onViewAudit }: {
+  userId: number
   selectedBusinessId: number | null
   onBilling: (business: BusinessRow) => void
   startCreate: boolean
@@ -252,7 +253,7 @@ function PlatformBusinesses({ selectedBusinessId, onBilling, startCreate, onCrea
     if (selectedBusinessId !== null) void openBusiness(selectedBusinessId)
   }, [selectedBusinessId])
 
-  if (creating) return <PlatformCreateBusiness onCancel={() => { setCreating(false); onCreateHandled() }}
+  if (creating) return <PlatformCreateBusiness key={userId} userId={userId} onCancel={() => { setCreating(false); onCreateHandled() }}
     onCreated={id => {
       setCreating(false)
       onCreateHandled()
@@ -558,9 +559,10 @@ function PlatformBusinesses({ selectedBusinessId, onBilling, startCreate, onCrea
   )
 }
 
-export default function PlatformAdmin({ section, selectedBusinessId, onViewBusiness, onBilling,
+export default function PlatformAdmin({ userId, section, selectedBusinessId, onViewBusiness, onBilling,
   billingBusiness, onChooseBusiness, onSeeBusinesses, onStartCreate, startCreate, onCreateHandled,
   businessSearch, businessStatus, auditEventId, onViewAudit }: {
+  userId: number
   billingBusiness: { id: number; name: string } | null
   onBilling: (business: BusinessRow) => void
   onChooseBusiness: () => void
@@ -585,7 +587,7 @@ export default function PlatformAdmin({ section, selectedBusinessId, onViewBusin
   if (section === 'operations') return <PlatformOperations onViewAudit={onViewAudit} />
   if (section === 'settings') return <PlatformModulePreview />
   if (section === 'global-products') return <PlatformGlobalProducts />
-  return <PlatformBusinesses onBilling={onBilling} selectedBusinessId={selectedBusinessId}
+  return <PlatformBusinesses userId={userId} onBilling={onBilling} selectedBusinessId={selectedBusinessId}
     startCreate={startCreate} onCreateHandled={onCreateHandled}
     incomingSearch={businessSearch} incomingStatus={businessStatus} onViewAudit={onViewAudit} />
 }

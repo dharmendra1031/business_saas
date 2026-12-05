@@ -35,6 +35,7 @@ public sealed class RetailReceiptConcurrencyTests
                     Lines = Enumerable.Range(1, 5).Select(n => new RetailCashSaleLine
                     {
                         Id = n, ProductName = $"Benchmark Item {i:D3}-{n}",
+                        InventoryMode = n % 2 == 0 ? "Untracked" : "StockManaged",
                         Quantity = 1m, UnitPrice = i, LineTotal = i
                     }).ToList()
                 };

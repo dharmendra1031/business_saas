@@ -83,7 +83,9 @@ try {
   const detail = await get(path)
   assert.equal(detail.lines[0].remaining, 1)
   await page.locator('#transfer-line').selectOption(String(detail.lines[0].id))
-  await page.locator('#transfer-receive-qty').fill('1')
+  await page.getByRole('button', { name: 'Receive remaining quantity' }).click()
+  assert.equal(await page.locator('#transfer-receive-qty').inputValue(), '1')
+  assert.equal((await stock(destination.id)).quantity, 1, 'Filling the receiving quantity must not post stock')
   const received = page.waitForResponse(r => r.url().endsWith('/stock/transfers/' + transfer.id + '/receive') && r.request().method() === 'POST')
   await page.getByRole('button', { name: 'Post receiving' }).click()
   assert.equal((await received).status(), 200)
@@ -181,7 +183,7 @@ try {
   // Continue with the same SQL-backed product through purchase, unpaid credit, return and collection.
   async function preparePurchase(actorPage, quantity) {
     await actorPage.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await actorPage.getByRole('button', { name: 'New Purchase Order' }).click()
+    await actorPage.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     if (await actorPage.locator('#purchase-location').count()) {
       await actorPage.locator('#purchase-location').click()
       await actorPage.locator('#purchase-location-search-option-' + source.id).click()
@@ -195,27 +197,75 @@ try {
     await actorPage.getByLabel('SQL Pack Test unit cost').fill('4')
   }
   await preparePurchase(page, 2)
-  const purchaseCreated = page.waitForResponse(r => r.url().endsWith('/purchase-orders') && r.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Save & Approve' }).click()
-  const purchaseResponse = await purchaseCreated
-  assert.equal(purchaseResponse.status(), 201)
-  const purchase = await purchaseResponse.json()
+  // Lose a successful creation response after the real API committed, then reopen the module.
+  let purchase, originalPurchaseRequest
+  const purchaseRoute = '**/api' + prefix + '/purchase-orders'
+  await page.route(purchaseRoute, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const sent = route.request().postDataJSON()
+    if (!originalPurchaseRequest) {
+      originalPurchaseRequest = sent
+      const committed = await route.fetch()
+      assert.equal(committed.status(), 201)
+      purchase = await committed.json()
+      return route.abort('connectionreset')
+    }
+    assert.deepEqual(sent, originalPurchaseRequest)
+    const recovered = await route.fetch()
+    assert.equal(recovered.status(), 200)
+    assert.equal((await recovered.json()).id, purchase.id)
+    return route.fulfill({ response: recovered })
+  })
+  await page.getByRole('button', { name: 'Save Purchase' }).click()
+  await page.getByText('Purchase save status is unresolved.', { exact: false }).waitFor()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
+  await page.getByRole('button', { name: 'Retry original purchase request' }).click()
+  await page.getByRole('button', { name: 'Receive goods' }).waitFor()
+  await page.unroute(purchaseRoute)
+  assert.ok(purchase)
+  assert.equal((await get(prefix + '/purchase-orders/' + purchase.id)).status, 'Approved')
   const purchasePath = prefix + '/purchase-orders/' + purchase.id
   await page.getByRole('button', { name: 'Receive goods' }).waitFor()
   assert.equal((await get(purchasePath)).status, 'Approved')
   assert.equal((await stock(source.id)).quantity, 0.5)
   await page.getByRole('button', { name: 'Receive goods' }).click()
   await page.getByRole('button', { name: 'Receive all remaining' }).click()
+  let originalReceivingRequest, receivingId
+  const receivingRoute = '**/api' + purchasePath + '/receivings'
+  await page.route(receivingRoute, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    const sent = route.request().postDataJSON()
+    const committed = await route.fetch()
+    if (!originalReceivingRequest) {
+      originalReceivingRequest = sent
+      assert.equal(committed.status(), 201)
+      receivingId = (await committed.json()).id
+      return route.abort('connectionreset')
+    }
+    assert.deepEqual(sent, originalReceivingRequest)
+    assert.equal(committed.status(), 200)
+    assert.equal((await committed.json()).id, receivingId)
+    return route.fulfill({ response: committed })
+  })
+  await page.getByRole('button', { name: 'Confirm & Update Stock' }).click()
+  await page.getByText('Purchase save status is unresolved.', { exact: false }).waitFor()
+  assert.equal((await stock(source.id)).quantity, 0.5)
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
   const stockPosted = page.waitForResponse(r => r.url().includes('/purchase-orders/' + purchase.id + '/receivings/') && r.url().endsWith('/post') && r.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Receive & Post Stock' }).click()
+  await page.getByRole('button', { name: 'Retry original purchase request' }).click()
   assert.equal((await stockPosted).status(), 200)
+  await page.unroute(receivingRoute)
   await page.getByText(/posted\. Stock and remaining PO quantity updated\./).waitFor()
   const receivedPurchase = await get(purchasePath)
   assert.equal(receivedPurchase.lines[0].remainingQuantity, 0)
   assert.equal(receivedPurchase.lines[0].receivedQuantity, 2)
+  assert.equal(receivedPurchase.receivings.length, 1, 'Lost creation response must not create duplicate receiving')
+  assert.equal(receivedPurchase.receivings[0].id, receivingId)
   assert.equal((await stock(source.id)).quantity, 2.5)
   await captureResponsive(page, 'purchase-posted', page.getByRole('heading', { name: 'Receiving history' }))
-  console.log('PASS browser purchase approval and receiving, with stock unchanged before posting')
+  console.log('PASS real purchase and receiving creation response loss, same-key module reopen recovery and stock posted once')
 
   const ownerRegister = await get(prefix + '/cash-register/current?locationId=' + source.id)
   assert.ok(ownerRegister.session, 'SQL fixture must retain the open owner register')
@@ -346,7 +396,10 @@ try {
     assert.equal(await managerPage.getByText("Today's Cash Sales", { exact: true }).count(), 0)
     assert.equal(await managerPage.getByLabel('Recent recorded cash sales').count(), 0)
     for (const restricted of [prefix + '/stock/locations/' + destination.id, creditPath + '?locationId=' + source.id,
-      prefix + '/customers/' + credit.customerId + '/credit-ledger', ownerRegisterSummaryPath]) {
+      prefix + '/customers/' + credit.customerId + '/credit-ledger', ownerRegisterSummaryPath,
+      prefix + '/cash-sales/daily-report?locationId=0&date=2026-11-22&includeCredit=true',
+      prefix + '/cash-sales/business-receipts?locationId=0&payment=All',
+      prefix + '/customers/outstanding-report?page=1']) {
       assert.equal((await managerContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }
     await captureResponsive(managerPage, 'manager-dashboard', managerPage.getByRole('heading', { name: 'Business Overview' }))
@@ -447,9 +500,13 @@ try {
     return master.id
   }
   const groupId = await inlineMaster('group', 'Browser Group', 'categories')
+  await page.getByText('More product details (optional)', { exact: true }).click()
   const subgroupId = await inlineMaster('subgroup', 'Browser Subgroup', 'categories')
   const categoryId = await inlineMaster('category', 'Browser Category', 'categories')
   const unitId = await inlineMaster('unit', 'Browser Pieces', 'units', 'BRPCS')
+  assert.equal(await page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
+  assert.equal(await page.locator('#product-price').inputValue(), '12')
+  await page.locator('#product-unit-review').check()
   const brandId = await inlineMaster('brand', 'Browser Brand', 'brands')
   const options = await get(prefix + '/products/options')
   assert.equal(options.categories.find(x => x.id === subgroupId).parentId, groupId)
@@ -487,6 +544,8 @@ try {
   await page.locator('#product-group-search-option-' + groupId).click()
   await page.locator('#product-unit').click()
   await page.locator('#product-unit-search-option-' + unitId).click()
+  assert.equal(await page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
+  await page.locator('#product-unit-review').check()
   const duplicate = page.waitForResponse(r => r.url().endsWith('/products') && r.request().method() === 'POST')
   await page.getByRole('button', { name: 'Save product' }).click()
   assert.equal((await duplicate).status(), 409)
@@ -691,11 +750,35 @@ try {
   await purchaseReturnDialog.getByLabel('Item', { exact: true }).selectOption(String(purchaseReturnLine.id))
   await purchaseReturnDialog.getByLabel('Return quantity').fill('0.5')
   await purchaseReturnDialog.getByLabel('Reason', { exact: true }).fill('Browser supplier goods return')
-  const purchaseReturnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  // Commit the actual SQL-backed return, then deliberately lose its response.
+  let firstReturnRequest
+  let committedReturn
+  const lostReturnUrl = '**/api' + purchaseReturnPath
+  await page.route(lostReturnUrl, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    firstReturnRequest = route.request().postDataJSON()
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    committedReturn = await response.json()
+    await route.abort('failed')
+  })
   await purchaseReturnDialog.getByRole('button', { name: 'Post purchase return' }).click()
+  await purchaseReturnDialog.getByRole('alert').filter({ hasText: 'Connection lost' }).waitFor()
+  assert.ok(committedReturn)
+  assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
+  await page.unroute(lostReturnUrl)
+  await purchaseReturnDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await receiptRow.getByRole('button', { name: 'Returns', exact: true }).click()
+  await purchaseReturnDialog.getByText(/Unresolved return: item/).waitFor()
+  const purchaseReturnPosted = page.waitForResponse(r => r.url().endsWith(purchaseReturnPath) && r.request().method() === 'POST')
+  await purchaseReturnDialog.getByRole('button', { name: 'Retry same return' }).click()
   const returnResponse = await purchaseReturnPosted
   assert.equal(returnResponse.status(), 200)
+  assert.deepEqual(returnResponse.request().postDataJSON(), firstReturnRequest)
   const postedPurchaseReturn = await returnResponse.json()
+  assert.equal(postedPurchaseReturn.id, committedReturn.id)
+  assert.equal((await get(purchaseReturnPath)).history.filter(x => x.id === postedPurchaseReturn.id).length, 1)
+  console.log('PASS real purchase return response loss and dialog reopen recover original request without duplicate stock movement')
   assert.equal(postedPurchaseReturn.quantity, 0.5)
   await purchaseReturnDialog.getByText('Purchase return #' + postedPurchaseReturn.id + ' posted. Stock updated.').waitFor()
   assert.equal((await stock(source.id)).quantity, beforeSupplierStock - 0.5)
@@ -850,6 +933,50 @@ try {
   await page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'INR', exact: true }) }).waitFor()
   await captureResponsive(page, 'daily-sales-cash-credit', page.getByRole('heading', { name: 'Daily Sales Report' }))
   console.log('PASS real consolidated cash and credit report, independent collection totals and responsive scope selection')
+  // Compare the Owner dashboard to the existing SQL-backed reports after real writes.
+  await page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+  await page.getByRole('region',{name:'Sales performance'}).waitFor()
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Business date').fill(reportDate)
+  const realMetric=(id,code)=>page.locator('[data-metric="'+id+'"][data-currency="'+code+'"] strong')
+  for(const row of combinedDaily.totals) {
+    for(const id of ['netSales','cashSales','creditSales','refundTotal','creditCollections','receiptCount']) {
+      const expected=id==='receiptCount' ? row[id].toLocaleString('en') : new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row[id])
+      await realMetric(id,row.currencyCode).waitFor()
+      assert.equal(await realMetric(id,row.currencyCode).innerText(),expected,'dashboard '+row.currencyCode+' '+id)
+    }
+  }
+  const ownerAging=await get(prefix+'/customers/outstanding-report?page=1&overdueOnly=false')
+  for(const row of ownerAging.totals) for(const id of ['outstanding','overdue']) {
+    await realMetric(id,row.currencyCode).waitFor()
+    assert.equal(await realMetric(id,row.currencyCode).innerText(),new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row[id]))
+  }
+  const ownerInvoices=await get(prefix+'/cash-sales/business-receipts?locationId=0&page=1&fromDate='+reportDate+'&toDate='+reportDate+'&payment=All&status=All')
+  for(const invoice of ownerInvoices.items.slice(0,5)) {
+    const item=page.locator('[data-invoice-id="'+invoice.id+'"]')
+    await item.waitFor(); assert.match(await item.innerText(),new RegExp(invoice.paymentMethod))
+  }
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Branch',{exact:true}).selectOption(String(source.id))
+  const branchReport=await get(dailyReportPath+source.id+'&includeCredit=true')
+  for(const row of branchReport.totals) {
+    const value=new Intl.NumberFormat('en',{style:'currency',currency:row.currencyCode}).format(row.netSales)
+    await realMetric('netSales',row.currencyCode).waitFor()
+    assert.equal(await realMetric('netSales',row.currencyCode).innerText(),value)
+  }
+  await page.getByRole('region',{name:'Sales performance'}).getByLabel('Branch',{exact:true}).selectOption('0')
+  for (const [lang,previous,heading,direction] of [['en','Language','Business Dashboard','ltr'],['hi','Language','व्यवसाय डैशबोर्ड','ltr'],['ar','भाषा','لوحة تحكم الأعمال','rtl']]) {
+    await page.getByRole('combobox',{name:previous,exact:true}).selectOption(lang)
+    await page.getByRole('heading',{name:heading,exact:true}).waitFor()
+    await page.waitForFunction(d=>document.documentElement.dir===d,direction)
+    for(const width of [360,390,768,1024,1366,1920]) {
+      await page.setViewportSize({width,height:820})
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Owner '+lang+' at '+width)
+      await page.screenshot({path:fileURLToPath(new URL('owner-financial-dashboard-'+lang+'-'+width+'.png',output)),fullPage:true})
+    }
+  }
+  await page.getByRole('combobox',{name:'اللغة',exact:true}).selectOption('en')
+  console.log('PASS real Owner Dashboard values match existing SQL-backed sales, aging and invoice reports')
+
 
   // Adopt a global product and verify all three local hierarchy levels, brand and unit.
   await page.locator('.app-sidebar').getByRole('button', { name: 'Products', exact: true }).click()
@@ -885,7 +1012,7 @@ try {
   const setupDialog = page.getByRole('dialog', { name: 'Quick product setup' })
   await setupDialog.getByRole('button', { name: /Browser Kirana Starter/ }).click()
   await setupDialog.getByRole('button', { name: 'Select 2 available products' }).click()
-  await setupDialog.getByLabel('Selling price for Browser Bulk Product One', { exact: true }).fill('13.25')
+  await setupDialog.getByLabel('Selling price for Browser Bulk Product One', { exact: true }).fill('')
   await setupDialog.getByLabel('Selling price for Browser Bulk Product Two', { exact: true }).fill('26')
   const bulkResponsePromise = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
   await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
@@ -893,6 +1020,7 @@ try {
   assert.equal(bulkResponse.status(), 200)
   const bulkResult = await bulkResponse.json()
   assert.equal(bulkResult.created, 2)
+  assert.deepEqual(bulkResult.items.map(item => item.salePrice).sort((a, b) => a - b), [0, 26])
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
   for (const item of bulkResult.items) {
     const detail = await get(prefix + '/products/' + item.id)
@@ -906,19 +1034,42 @@ try {
   await setupDialog.getByRole('button', { name: 'Barcode / CSV', exact: true }).click()
   await setupDialog.getByLabel('Scan barcode', { exact: true }).fill('4006381333931')
   await setupDialog.getByLabel('Scan barcode', { exact: true }).press('Enter')
-  await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).fill('18')
+  const scannedPrice = setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true })
+  await scannedPrice.fill('18')
+  assert.equal(await scannedPrice.inputValue(), '18')
   await setupDialog.locator('#catalogue-csv').setInputFiles({
     name: 'catalogue.csv', mimeType: 'text/csv',
-    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457","19.50"\r\n"invalid","10"\r\n')
+    buffer: Buffer.from('Barcode,SellingPrice\r\n"5901234123457",""\r\n"4006381333931","99"\r\n"invalid","10"\r\n')
   })
   await setupDialog.getByText('Invalid GTIN', { exact: false }).waitFor()
+  await setupDialog.getByText('Already selected · 99', { exact: true }).waitFor()
   await setupDialog.getByRole('button', { name: 'Add matched rows', exact: true }).click()
-  assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '19.50')
-  const scanSave = page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST')
-  await setupDialog.getByRole('button', { name: 'Add selected products', exact: true }).click()
-  const scanResponse = await scanSave
+  assert.equal(await setupDialog.getByLabel('Selling price for Browser CSV Product', { exact: true }).inputValue(), '')
+  await setupDialog.getByText('Selected products (2/5000)', { exact: true }).waitFor()
+  assert.equal(await setupDialog.getByLabel('Selling price for Browser Scan Product', { exact: true }).inputValue(), '18')
+  const scanButton = setupDialog.getByRole('button', { name: 'Add selected products', exact: true })
+  try {
+    await page.waitForFunction(() => {
+      const dialog = document.querySelector('dialog[aria-label="Quick product setup"]')
+      const button = [...(dialog?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === 'Add selected products')
+      return button && !button.disabled
+    })
+    await scanButton.scrollIntoViewIfNeeded()
+  } catch (error) {
+    await page.screenshot({ path: fileURLToPath(new URL('barcode-save-not-ready.png', output)), fullPage: true })
+    throw error
+  }
+  const [scanResponse] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/global-products/bulk-adopt') && r.request().method() === 'POST'),
+    scanButton.click()
+  ]).catch(async error => {
+    await page.screenshot({ path: fileURLToPath(new URL('barcode-save-failure.png', output)), fullPage: true })
+    throw error
+  })
   assert.equal(scanResponse.status(), 200)
-  assert.equal((await scanResponse.json()).created, 2)
+  const scanResult = await scanResponse.json()
+  assert.equal(scanResult.created, 2)
+  assert.deepEqual(scanResult.items.map(item => item.salePrice).sort((a, b) => a - b), [0, 18])
   await setupDialog.getByText('2 products added;', { exact: false }).waitFor()
   console.log('PASS real barcode scan and CSV matching preview with bulk adoption')
   const csvRows = Array.from({ length: 100 }, (_, index) => {
@@ -946,6 +1097,32 @@ try {
   await setupDialog.getByRole('button', { name: 'Close', exact: true }).click()
 
   await page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
+  await page.getByLabel('Search stock products', { exact: true }).fill('Browser CSV Product')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('row').filter({ hasText: 'Browser CSV Product' }).getByRole('button', { name: 'Set opening', exact: true }).click()
+  await page.getByLabel('Opening quantity *', { exact: true }).fill('2.125')
+  await page.locator('#stock-opening-cost').fill('4.20')
+  await page.getByText('Opening value: 8.93', { exact: true }).waitFor()
+  const [singleResponse] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/opening') && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Post opening stock', exact: true }).click()
+  ])
+  assert.equal(singleResponse.status(), 201)
+  const singleOpening = await singleResponse.json()
+  assert.equal(singleOpening.openingUnitCost, 4.2)
+  assert.equal(singleOpening.openingValue, 8.93)
+  const singleStockPath = new URL(singleResponse.url()).pathname.replace(/^\/api/, '').replace(/\/opening$/, '')
+  const singleStock = await get(singleStockPath + '?search=Browser%20CSV%20Product')
+  assert.equal(singleStock.items[0].inventoryValue, 8.93)
+  const singleReconciliation = await get(singleStockPath + '/reconciliation/' + singleOpening.productId)
+  assert.equal(singleReconciliation.status, 'Matched')
+  assert.equal(singleReconciliation.valueStatus, 'Matched')
+  assert.equal(singleReconciliation.ledgerValue, 8.93)
+  await page.getByRole('row').filter({ hasText: 'Browser CSV Product' }).getByRole('button', { name: 'History', exact: true }).click()
+  await page.getByRole('button', { name: 'Check stock balance', exact: true }).click()
+  await page.getByText('Stock value matches ledger', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Back to inventory', exact: true }).click()
+  console.log('PASS single opening stock UI, fractional cost and inventory valuation')
   await page.getByRole('button', { name: 'Quick Opening Stock', exact: true }).click()
   const openingDialog = page.getByRole('dialog', { name: 'Quick opening stock' })
   await openingDialog.getByLabel('Search uninitialized products').fill('Browser Bulk Product')
@@ -1078,7 +1255,8 @@ try {
       prefix + '/stock/locations/' + source.id, path, prefix + '/stock/transfers',
       creditPath + '?locationId=' + source.id, prefix + '/customers/' + credit.customerId + '/credit-ledger',
       collectionPath, ownerRegisterSummaryPath, cashDetailPath, replacementPath + '?locationId=' + source.id,
-      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0', combinedDailyPath
+      purchaseReturnPath, supplierAccountPath, supplierLedgerPath, heldPath + '?locationId=' + source.id, dailyReportPath + '0', combinedDailyPath,
+      prefix + '/cash-sales/business-receipts?locationId=0&payment=All', prefix + '/customers/outstanding-report?page=1'
     ]) {
       assert.equal((await outsiderContext.request.get(base + '/api' + restricted)).status(), 404, restricted)
     }

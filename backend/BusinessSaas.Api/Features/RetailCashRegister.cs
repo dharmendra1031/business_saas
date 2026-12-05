@@ -17,9 +17,11 @@ public static class RetailCashRegister
         var group = app.MapGroup("/api/businesses/{businessId:long}/cash-register").RequireAuthorization();
         group.MapGet("", List);
         group.MapGet("/current", Current);
+        group.MapGet("/opening", FindOpening);
         group.MapPost("/{sessionId:long}/close", Close);
         group.MapPost("/open", Open);
         group.MapGet("/{sessionId:long}/summary", Summary);
+        group.MapGet("/{sessionId:long}/movements", MovementHistory);
         group.MapPost("/{sessionId:long}/movements", RecordMovement);
     }
 
@@ -36,6 +38,15 @@ public static class RetailCashRegister
         if (db.Database.CurrentTransaction is not { } transaction ||
             transaction.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable)
             throw new InvalidOperationException("Register linking requires a serializable posting transaction.");
+        // The host release stays enabled. Only the business preference may bypass linking.
+        // Do not expand the existing Owner/Cashier financial role policy when it is off.
+        if (!await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled))
+        {
+            if (!await db.BusinessUsers.AsNoTracking().AnyAsync(x => x.BusinessId == businessId &&
+                x.UserId == actor && (x.RoleCode == "Owner" || x.RoleCode == "Cashier")))
+                return (null, Results.NotFound());
+            return (null, null);
+        }
         var sessionId = await Active(db, businessId, locationId, actor)
             .Where(x => x.CurrencyCode == currencyCode && x.OpenedAtUtc <= DateTime.UtcNow)
             .Select(x => (long?)x.Id).SingleOrDefaultAsync();
@@ -56,6 +67,7 @@ public static class RetailCashRegister
     private static async Task<bool> CanOpen(AppDbContext db, long businessId, IConfiguration config,
         CancellationToken cancellationToken) =>
         config.GetValue<bool>("RetailCashRegister:OpeningEnabled") &&
+        await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken) &&
         await HasActiveSubscription(db, businessId, cancellationToken);
 
     private static bool ClosingEnabled(IConfiguration config) =>
@@ -66,7 +78,7 @@ public static class RetailCashRegister
         IWebHostEnvironment environment, CancellationToken cancellationToken) =>
         ClosingEnabled(config) &&
         await HasActiveSubscription(db, businessId, cancellationToken) &&
-        await PlatformModuleReleaseEndpoints.Available(db, environment, "POS") &&
+        await PlatformModuleReleaseEndpoints.Available(db, environment, config, "POS") &&
         await PlatformStatusEndpoints.ActiveMaintenance(db) is null;
 
     private static object Detail(RetailCashRegisterSession session) => new
@@ -92,12 +104,48 @@ public static class RetailCashRegister
             await CanOpen(db, businessId, config, cancellationToken), Session = session is null ? null : Detail(session) });
     }
 
+    // Read-only recovery must never create a new shift when another shift is active.
+    private static async Task<IResult> FindOpening(long businessId, long locationId, string requestKey,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await RetailCashSales.Shop(db, businessId, actor, locationId,
+                cancellationToken: cancellationToken, allowManager: false) is null)
+            return Results.NotFound();
+        if (string.IsNullOrWhiteSpace(requestKey) || requestKey.Length is < 12 or > 80)
+            return Results.BadRequest();
+        var session = await db.RetailCashRegisterSessions.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.BusinessId == businessId && x.LocationId == locationId && x.ActorUserId == actor &&
+            x.RequestKey == requestKey, cancellationToken);
+        return session is null ? Results.NotFound() : Results.Ok(Detail(session));
+    }
+
     private static object MovementDetail(RetailCashRegisterMovement movement) => new
     {
         movement.Id, movement.RegisterSessionId, movement.ActorUserId, movement.IsCashIn, movement.Amount,
         movement.Reason, movement.RequestKey,
         PostedAtUtc = DateTime.SpecifyKind(movement.PostedAtUtc, DateTimeKind.Utc)
     };
+
+    // Historical cash movements are read-only and remain visible after closing or disabling the register.
+    private static async Task<IResult> MovementHistory(long businessId, long sessionId, long locationId,
+        ClaimsPrincipal user, AppDbContext db, CancellationToken cancellationToken, int page = 1)
+    {
+        if (!long.TryParse(user.FindFirstValue(ClaimTypes.NameIdentifier), out var actor) ||
+            await RetailCashSales.Shop(db, businessId, actor, locationId, ownerOnly: true,
+                cancellationToken: cancellationToken) is null) return Results.NotFound();
+        if (page is < 1 or > 100000) return Results.BadRequest();
+        var session = await db.RetailCashRegisterSessions.AsNoTracking().SingleOrDefaultAsync(x =>
+            x.Id == sessionId && x.BusinessId == businessId && x.LocationId == locationId, cancellationToken);
+        if (session is null) return Results.NotFound();
+        var items = await db.RetailCashRegisterMovements.AsNoTracking().Where(x => x.RegisterSessionId == session.Id)
+            .OrderByDescending(x => x.Id).Skip((page - 1) * 20).Take(21)
+            .Select(x => new { x.Id, x.ActorUserId, x.IsCashIn, x.Amount, x.Reason, x.PostedAtUtc })
+            .ToListAsync(cancellationToken);
+        return Results.Ok(new { sessionId = session.Id, session.CurrencyCode, page, hasMore = items.Count > 20,
+            items = items.Take(20).Select(x => new { x.Id, x.ActorUserId, x.IsCashIn, x.Amount, x.Reason,
+                PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc) }) });
+    }
 
     private static async Task<IResult> RecordMovement(long businessId, long sessionId, MovementRequest request,
         ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken cancellationToken)
@@ -134,6 +182,8 @@ public static class RetailCashRegister
             if (!config.GetValue<bool>("RetailCashRegister:MovementsEnabled") ||
                 !config.GetValue<bool>("RetailCashRegister:LinkingEnabled"))
                 return Results.Conflict(new { message = "Cash register movements are not released on this host." });
+            if (!await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken))
+                return Results.Conflict(new { code = "REGISTER_DISABLED", message = "Cash register management is disabled for this business." });
             if (session.ClosedAtUtc is not null || session.OpenedAtUtc > DateTime.UtcNow)
                 return Results.Conflict(new { message = "Cash movements require an open register." });
             var subscription = await db.BusinessSubscriptions.AsNoTracking()
@@ -210,19 +260,34 @@ public static class RetailCashRegister
         // Reject inconsistent links rather than silently excluding financial records.
         if (await linkedSales.AnyAsync(x => x.BusinessId != businessId || x.LocationId != locationId ||
                 x.CurrencyCode != session.CurrencyCode || x.CashierId != session.ActorUserId ||
-                x.CreditDueDate != null || x.PostedAtUtc < session.OpenedAtUtc ||
+                (x.CreditDueDate != null && (x.InitialCashAmount == null || x.InitialCashAmount <= 0m)) ||
+                x.PostedAtUtc < session.OpenedAtUtc ||
+                (x.InitialCashAmount == null) != (x.InitialUpiAmount == null) ||
+                (x.InitialCashAmount != null && (x.InitialCashAmount < 0m ||
+                    x.InitialUpiAmount < 0m ||
+                    (x.CreditDueDate == null && x.InitialCashAmount + x.InitialUpiAmount != x.Total) ||
+                    (x.CreditDueDate != null && x.InitialCashAmount + x.InitialUpiAmount >= x.Total) ||
+                    x.InitialCashAmount > x.Tendered)) ||
                 x.PostedAtUtc > cutoff ||
                 returns.Any(r => r.ReplacementSaleId == x.Id &&
                     (r.BusinessId != businessId || r.RegisterSessionId != session.Id)), cancellationToken) ||
             await linkedReturns.AnyAsync(r => r.BusinessId != businessId ||
                 r.ActorUserId != session.ActorUserId || r.PostedAtUtc < session.OpenedAtUtc ||
                 r.PostedAtUtc > cutoff ||
-                !cashDocuments.Any(s => s.Id == r.SaleId) ||
+                (r.ExchangeAppliedAmount != null ?
+                    r.NetCashSettlement == null || r.NetCashSettlement == 0m ||
+                    !sales.Any(s => s.Id == r.SaleId && s.BusinessId == businessId &&
+                        s.LocationId == locationId && s.CurrencyCode == session.CurrencyCode) :
+                    r.CashRefundAmount == null ? !cashDocuments.Any(s => s.Id == r.SaleId) :
+                    r.CashRefundAmount <= 0m || !sales.Any(s => s.Id == r.SaleId && s.BusinessId == businessId &&
+                        s.LocationId == locationId && s.CurrencyCode == session.CurrencyCode)) ||
                 (r.ReplacementSaleId == null && r.NetCashSettlement != null) ||
                 (r.ReplacementSaleId != null && (r.NetCashSettlement == null ||
                     !linkedSales.Any(s => s.Id == r.ReplacementSaleId &&
-                        s.Total - r.Total == r.NetCashSettlement))), cancellationToken) ||
-            await payments.AnyAsync(x => x.BusinessId != businessId || x.ActorUserId != session.ActorUserId ||
+                        (r.ExchangeAppliedAmount == null ? s.Total - r.Total == r.NetCashSettlement :
+                            s.Total == r.ExchangeAppliedAmount + (r.NetCashSettlement > 0m ? r.NetCashSettlement : 0m) +
+                                (r.NetUpiSettlement > 0m ? r.NetUpiSettlement : 0m))))), cancellationToken) ||
+            await payments.AnyAsync(x => x.Method != "Cash" || x.BusinessId != businessId || x.ActorUserId != session.ActorUserId ||
                 x.PostedAtUtc < session.OpenedAtUtc ||
                 x.PostedAtUtc > cutoff ||
                 !creditDocuments.Any(s => s.Id == x.SaleId), cancellationToken))
@@ -231,9 +296,9 @@ public static class RetailCashRegister
 
         // A replacement invoice is not another cash sale. Its return records the net exchange settlement.
         var cashSales = await linkedSales.Where(s => !returns.Any(r => r.ReplacementSaleId == s.Id))
-            .SumAsync(s => (decimal?)s.Total, cancellationToken) ?? 0m;
+            .SumAsync(s => s.InitialCashAmount ?? (decimal?)s.Total, cancellationToken) ?? 0m;
         var refunds = await linkedReturns.Where(r => r.ReplacementSaleId == null)
-            .SumAsync(r => (decimal?)r.Total, cancellationToken) ?? 0m;
+            .SumAsync(r => r.CashRefundAmount ?? (decimal?)r.Total, cancellationToken) ?? 0m;
         var exchangeSettlement = await linkedReturns.Where(r => r.ReplacementSaleId != null)
             .SumAsync(r => r.NetCashSettlement, cancellationToken) ?? 0m;
         var creditCollections = await payments.SumAsync(x => (decimal?)x.Amount, cancellationToken) ?? 0m;
@@ -261,8 +326,10 @@ public static class RetailCashRegister
             .Where(x => x.BusinessId == businessId && x.LocationId == locationId);
         if (openOnly) query = query.Where(x => x.ClosedAtUtc == null);
         var items = await query.OrderByDescending(x => x.Id).Skip((page - 1) * 20).Take(21).ToListAsync(cancellationToken);
-        return Results.Ok(new { items = items.Take(20).Select(Detail), hasMore = items.Count > 20,
-            canClose = await CanClose(db, businessId, config, environment, cancellationToken) });
+        var canClose = await CanClose(db, businessId, config, environment, cancellationToken);
+        var canMove = canClose && config.GetValue<bool>("RetailCashRegister:MovementsEnabled") &&
+            await db.Businesses.AsNoTracking().AnyAsync(x => x.Id == businessId && x.CashRegisterEnabled, cancellationToken);
+        return Results.Ok(new { items = items.Take(20).Select(Detail), hasMore = items.Count > 20, canClose, canMove });
     }
 
     private static async Task<IResult> Close(long businessId, long sessionId, CloseRequest request,
@@ -293,7 +360,7 @@ public static class RetailCashRegister
             // Recheck mutable access rules inside the posting transaction, not only in middleware.
             if (!await HasActiveSubscription(db, businessId, cancellationToken))
                 return Results.Json(new { message = "Subscription access is unavailable, expired or suspended." }, statusCode: 403);
-            if (!ClosingEnabled(config) || !await PlatformModuleReleaseEndpoints.Available(db, environment, "POS"))
+            if (!ClosingEnabled(config) || !await PlatformModuleReleaseEndpoints.Available(db, environment, config, "POS"))
                 return Results.Conflict(new { code = "MODULE_NOT_AVAILABLE", message = "Register closing is not released on this host." });
             if (await PlatformStatusEndpoints.ActiveMaintenance(db) is not null)
                 return Results.Json(new { code = "PLATFORM_MAINTENANCE", message = "Register closing is unavailable during maintenance." }, statusCode: 503);

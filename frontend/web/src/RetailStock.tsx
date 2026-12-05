@@ -4,6 +4,7 @@ import { api, post, SessionExpiredError } from './api'
 import RetailStockAdjustments from './RetailStockAdjustments'
 import RetailStockTransfers from './RetailStockTransfers'
 import QuickOpeningStock from './QuickOpeningStock'
+import { openingValueCents, displayOpeningValue } from './stockQuantity'
 import { Boxes, MapPin, Search } from 'lucide-react'
 
 interface Location {
@@ -62,6 +63,10 @@ interface Reconciliation {
   latestBalance: number | null
   difference: number
   movementCount: number
+  valueStatus?: 'Matched' | 'Mismatch' | 'Unknown' | 'Unverified' | 'NotInitialized'
+  recordedValue?: number | null
+  ledgerValue?: number | null
+  valueDifference?: number | null
 }
 
 function StockReconciliation({ path }: { path: string }) {
@@ -99,6 +104,19 @@ function StockReconciliation({ path }: { path: string }) {
         <div className="col-6">Last posted balance: {result.latestBalance?.toFixed(3) ?? '—'}</div>
         <div className="col-6">Difference: {result.difference.toFixed(3)}</div>
       </div>
+      {result.valueStatus && <div className="border-top mt-2 pt-2">
+        <strong className={result.valueStatus === 'Mismatch' ? 'text-danger' : ''}>
+          {result.valueStatus === 'Matched' ? 'Stock value matches ledger' :
+            result.valueStatus === 'Mismatch' ? 'Stock value difference requires review' :
+            result.valueStatus === 'Unknown' ? 'Stock valuation cannot be verified: historical cost unknown' :
+            result.valueStatus === 'Unverified' ? 'Resolve quantity difference before verifying value' : 'Stock value not initialized'}
+        </strong>
+        <div className="row g-2 small mt-1">
+          <div className="col-6">Recorded value: {result.recordedValue?.toFixed(2) ?? 'Unknown'}</div>
+          <div className="col-6">Ledger value: {result.ledgerValue?.toFixed(2) ?? 'Unknown'}</div>
+          <div className="col-6">Value difference: {result.valueDifference?.toFixed(2) ?? '—'}</div>
+        </div>
+      </div>}
       <p className="small mb-0 mt-1">{result.movementCount} movements checked for totals. No stock is changed.</p>
     </div>}
   </div>
@@ -134,6 +152,8 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
   const [transfersOpen, setTransfersOpen] = useState(false)
   const [transferSource, setTransferSource] = useState<number | undefined>()
   const [quantity, setQuantity] = useState('')
+  const [openingCost, setOpeningCost] = useState('')
+  const openingValue = openingValueCents(quantity.trim(), openingCost.trim())
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [notice, setNotice] = useState('')
@@ -214,6 +234,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
     setOpening(item)
     setAdjusting(null)
     setQuantity('')
+    setOpeningCost('')
     setSaveError('')
     setNotice('')
   }
@@ -227,14 +248,21 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       setSaveError('Enter a non-negative quantity with up to three decimal places.')
       return
     }
-    if (!window.confirm(`Post opening stock of ${quantity} for ${opening.name}? This can only be done once.`))
+    if (openingCost.trim() && openingValue === null) {
+      setSaveError('Enter a valid non-negative purchase cost with up to two decimals. Maximum opening value is 9999999999.99.')
+      return
+    }
+    const costWarning = amount > 0 && !openingCost.trim()
+      ? ' Purchase cost is not entered; stock value and profit may remain unknown.' : ''
+    if (!window.confirm(`Post opening stock of ${quantity} for ${opening.name}? This can only be done once.${costWarning}`))
       return
 
     setSaving(true)
     setSaveError('')
     setNotice('')
     try {
-      await post(basePath + '/opening', { productId: opening.id, quantity: amount })
+      await post(basePath + '/opening', { productId: opening.id, quantity: amount,
+        ...(openingCost.trim() ? { openingUnitCost: Number(openingCost) } : {}) })
       setNotice(`Opening stock posted for ${opening.name}.`)
       setOpening(null)
       setReload(value => value + 1)
@@ -256,7 +284,7 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setTransfersOpen(false); setTransferSource(undefined); setReload(value => value + 1) }}>Stock</button>
       <button type="button" className="btn btn-sm btn-primary" aria-pressed="true">Stock Transfer</button>
     </div>
-    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} initialSource={transferSource} />
+    <RetailStockTransfers key={businessId + ':' + userId} businessId={businessId} userId={userId} canOperate={canOperate} initialSource={transferSource} suggestedSource={isOwner ? locationId : undefined} />
   </section>
 
   return (
@@ -307,7 +335,14 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
               type="number" min="0" max="9999999999.999" step="0.001" required
               value={quantity} disabled={saving} onChange={event => setQuantity(event.target.value)} />
           </div>
+          <div>
+            <label className="form-label" htmlFor="stock-opening-cost">Unit purchase cost {opening.unitCode ? '/ ' + opening.unitCode : ''}</label>
+            <input id="stock-opening-cost" className="form-control" type="number" min="0" max="9999999999.99"
+              step="0.01" value={openingCost} disabled={saving} onChange={event => setOpeningCost(event.target.value)} />
+            <small className="field-help">Optional if cost is unknown. Enter actual opening purchase cost, not selling price.</small>
+          </div>
         </div>
+        <p className="mt-2">Opening value: <strong>{openingValue === null ? (Number(quantity) === 0 && quantity.trim() ? '0.00' : 'Cost unknown') : displayOpeningValue(openingValue)}</strong></p>
         <div className="form-footer">
           <button type="button" className="btn btn-outline-secondary"
             disabled={saving} onClick={() => { setOpening(null); setSaveError('') }}>Cancel</button>
@@ -319,6 +354,8 @@ export default function RetailStock({ businessId, locations, canOperate, isOwner
 
       {!opening && !adjustmentsOpen && historyProductId === null && <>
       <div className="d-flex flex-wrap justify-content-end gap-2 px-3 mt-2">
+        {isOwner && canOperate && locations.length > 1 && <button type="button" className="btn btn-primary btn-sm"
+          onClick={() => { setTransferSource(locationId); setTransfersOpen(true) }}>Transfer stock</button>}
         {canOperate && <button type="button" className="btn btn-outline-primary btn-sm" onClick={() => setQuickOpening(true)}>Quick Opening Stock</button>}
         <button type="button" className="btn btn-outline-secondary btn-sm" onClick={() => { setAdjusting(null); setAdjustmentsOpen(true) }}>Stock adjustments</button></div>
       <form className="masters-search business-stock-search" onSubmit={event => {

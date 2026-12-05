@@ -15,19 +15,34 @@ public static class PlatformModuleReleaseEndpoints
     private static readonly string[] States =
         ["Available", "Coming Soon", "Under Construction", "Paused", "Retired"];
 
-    private static bool Installed(string code, IWebHostEnvironment environment) =>
+    private static bool Installed(string code, IWebHostEnvironment environment, IConfiguration config) =>
         code switch {
             "CATALOG" or "PURCHASE" or "INVENTORY" => true,
-            "POS" => RetailModule.PilotEnabled(environment),
+            "POS" => RetailModule.ReleaseEnabled(environment, config),
             _ => false
         };
 
-    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment, string code)
+    // Keep existing single-module callers on the same release-policy implementation.
+    internal static async Task<bool> Available(AppDbContext db, IWebHostEnvironment environment,
+        IConfiguration config, string code) =>
+        (await FirstUnavailable(db, environment, config, new[] { code })) is null;
+
+    // Read all required installed policies in one statement; keep the original
+    // first-blocked precedence and do not cache mutable release decisions.
+    internal static async Task<string?> FirstUnavailable(AppDbContext db,
+        IWebHostEnvironment environment, IConfiguration config, IEnumerable<string> requiredModules,
+        CancellationToken cancellationToken = default)
     {
-        if (!Installed(code, environment)) return false;
-        var state = await db.PlatformModulePolicies.AsNoTracking()
-            .Where(x => x.Code == code).Select(x => x.ReleaseState).FirstOrDefaultAsync();
-        return state is null or "Available";
+        var codes = requiredModules.ToArray();
+        var installed = codes.TakeWhile(code => Installed(code, environment, config)).ToArray();
+        if (installed.Length == 0) return codes.FirstOrDefault();
+
+        var blocked = await db.PlatformModulePolicies.AsNoTracking()
+            .Where(x => installed.Contains(x.Code) && x.ReleaseState != "Available")
+            .Select(x => x.Code).ToListAsync(cancellationToken);
+
+        return installed.FirstOrDefault(code => blocked.Contains(code))
+            ?? codes.Skip(installed.Length).FirstOrDefault();
     }
 
     // All module gates apply to operations, not historical reads.
@@ -58,7 +73,7 @@ public static class PlatformModuleReleaseEndpoints
                 yield return "POS";
                 yield return "INVENTORY";
                 break;
-            case "cash-register":
+            case "held-bills": case "cash-register":
                 yield return "POS";
                 break;
         }
@@ -75,12 +90,13 @@ public static class PlatformModuleReleaseEndpoints
             var items = Modules.Select(module =>
             {
                 var policy = policies.FirstOrDefault(x => x.Code == module.Code);
-                var installed = Installed(module.Code, environment);
+                var installed = Installed(module.Code, environment, config);
                 return new {
                     module.Code, module.Name, installed,
-                    releaseState = installed ? policy?.ReleaseState ?? "Available" : "Under Construction",
+                    releaseState = !installed && (policy is null || policy.ReleaseState == "Available")
+                        ? "Under Construction" : policy?.ReleaseState ?? "Available",
                     revision = policy?.Revision ?? 0,
-                    canOperate = installed && policy?.ReleaseState is null or "Available"
+                    canOperate = installed && (policy?.ReleaseState is null or "Available")
                 };
             });
             return Results.Ok(items);
@@ -97,7 +113,7 @@ public static class PlatformModuleReleaseEndpoints
             if (input.State is null || !States.Contains(input.State) ||
                 input.ExpectedRevision < 0 || reason.Length is < 10 or > 200)
                 return Results.BadRequest(new { message = "Valid state, expected revision and 10–200 character reason required." });
-            if (input.State == "Available" && !Installed(moduleCode, environment))
+            if (input.State == "Available" && !Installed(moduleCode, environment, config))
                 return Results.Conflict(new { message = "An uninstalled module cannot be released." });
 
             await using var transaction = await db.Database.BeginTransactionAsync();
@@ -105,7 +121,7 @@ public static class PlatformModuleReleaseEndpoints
                 .SingleOrDefaultAsync(x => x.Code == moduleCode);
             var actualRevision = old?.Revision ?? 0;
             var oldState = old?.ReleaseState ??
-                (Installed(moduleCode, environment) ? "Available" : "Under Construction");
+                (Installed(moduleCode, environment, config) ? "Available" : "Under Construction");
             if (actualRevision != input.ExpectedRevision)
                 return Results.Conflict(new { message = "Module release policy changed; reload." });
             if (oldState == input.State)

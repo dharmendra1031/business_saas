@@ -188,7 +188,8 @@ public static class RetailContactEndpoints
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var invoices = CreditCollections.Invoices(db, businessId, customerId);
             var billed = await invoices.GroupBy(x => x.CurrencyCode).Select(x => new {
-                CurrencyCode = x.Key, Debit = x.Sum(s => s.Total), InvoiceCount = x.Count()
+                CurrencyCode = x.Key, Debit = x.Sum(s => s.Total), InvoiceCount = x.Count(),
+                InitialPaid = x.Sum(s => (s.InitialCashAmount ?? 0m) + (s.InitialUpiAmount ?? 0m))
             }).ToListAsync(cancellationToken);
             var collections = await (from payment in db.RetailCreditPayments.AsNoTracking()
                                      join sale in invoices on payment.SaleId equals sale.Id
@@ -200,27 +201,36 @@ public static class RetailContactEndpoints
                                  join sale in invoices on returned.SaleId equals sale.Id
                                  where returned.BusinessId == businessId
                                  group returned by sale.CurrencyCode into amounts
-                                 select new { CurrencyCode = amounts.Key, Returned = amounts.Sum(r => r.Total) })
-                .ToDictionaryAsync(x => x.CurrencyCode, x => x.Returned, cancellationToken);
+                                 select new { CurrencyCode = amounts.Key, Returned = amounts.Sum(r => r.Total),
+                                     Refunded = amounts.Sum(r => (r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m) + (r.ExchangeAppliedAmount ?? 0m)) })
+                .ToDictionaryAsync(x => x.CurrencyCode, cancellationToken);
             var items = await invoices.OrderByDescending(x => x.Id).Skip((page - 1) * size)
                 .Take(size + 1).Select(x => new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
                     Debit = x.Total, x.CreditDueDate, PostedAtUtc = DateTime.SpecifyKind(x.PostedAtUtc, DateTimeKind.Utc),
-                    Paid = db.RetailCreditPayments.Where(p => p.BusinessId == businessId && p.SaleId == x.Id)
-                        .Sum(p => (decimal?)p.Amount) ?? 0m,
+                    Paid = (x.InitialCashAmount ?? 0m) + (x.InitialUpiAmount ?? 0m) +
+                        (db.RetailCreditPayments.Where(p => p.BusinessId == businessId && p.SaleId == x.Id)
+                            .Sum(p => (decimal?)p.Amount) ?? 0m) -
+                        (db.RetailCashReturns.Where(r => r.BusinessId == businessId && r.SaleId == x.Id)
+                            .Sum(r => (decimal?)((r.CashRefundAmount ?? 0m) + (r.UpiRefundAmount ?? 0m) + (r.ExchangeAppliedAmount ?? 0m))) ?? 0m),
                     Returned = db.RetailCashReturns.Where(r => r.BusinessId == businessId && r.SaleId == x.Id)
                         .Sum(r => (decimal?)r.Total) ?? 0m
                 }).ToListAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return Results.Ok(new { customerId, customer.Name, customer.CreditLimit,
-                registerRequired = RetailModule.PilotEnabled(environment) && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
-                canCollect = RetailModule.PilotEnabled(environment) && config.GetValue<bool>("RetailCredit:CollectionsEnabled") &&
+                registerRequired = RetailModule.ReleaseEnabled(environment, config) && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
+                canCollect = RetailModule.ReleaseEnabled(environment, config) && config.GetValue<bool>("RetailCredit:CollectionsEnabled") &&
                     await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, cancellationToken) is null,
                 totals = billed.Select(x => new { x.CurrencyCode, x.Debit, x.InvoiceCount,
-                    Paid = collections.GetValueOrDefault(x.CurrencyCode),
-                    Returned = credits.GetValueOrDefault(x.CurrencyCode),
-                    Outstanding = x.Debit - collections.GetValueOrDefault(x.CurrencyCode) - credits.GetValueOrDefault(x.CurrencyCode) }),
-                items = items.Take(size).Select(x => new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
-                    x.Debit, x.Paid, x.Returned, Outstanding = x.Debit - x.Paid - x.Returned, x.CreditDueDate, x.PostedAtUtc }),
+                    Paid = x.InitialPaid + collections.GetValueOrDefault(x.CurrencyCode) - (credits.GetValueOrDefault(x.CurrencyCode)?.Refunded ?? 0m),
+                    Returned = credits.GetValueOrDefault(x.CurrencyCode)?.Returned ?? 0m,
+                    Outstanding = x.Debit - x.InitialPaid - collections.GetValueOrDefault(x.CurrencyCode) -
+                        (credits.GetValueOrDefault(x.CurrencyCode)?.Returned ?? 0m) + (credits.GetValueOrDefault(x.CurrencyCode)?.Refunded ?? 0m) }),
+                items = items.Take(size).Select(x => {
+                    var settlement = RetailInvoiceSettlement.FromLegacy(x.Debit, true, x.Paid, x.Returned);
+                    return new { x.Id, x.LocationId, x.LocationName, x.CurrencyCode,
+                        x.Debit, x.Paid, x.Returned, settlement.Outstanding, settlement.PaymentStatus,
+                        settlement.NetInvoiceAmount, settlement.NetSettledAmount, x.CreditDueDate, x.PostedAtUtc };
+                }),
                 hasMore = items.Count > size });
         });
 

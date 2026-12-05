@@ -44,6 +44,11 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<bool>("EmailConfirmed")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("LockoutEnabled")
                         .HasColumnType("bit");
 
@@ -140,27 +145,6 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.ToTable("PlatformAnnouncements");
                 });
 
-            modelBuilder.Entity("BusinessSaas.Api.Data.PlatformOwnerInvitation", b =>
-                {
-                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
-                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
-                    b.Property<string>("Email").IsRequired().HasMaxLength(254).HasColumnType("nvarchar(254)");
-                    b.Property<string>("NormalizedEmail").IsRequired().HasMaxLength(254).HasColumnType("nvarchar(254)");
-                    b.Property<string>("TokenHash").IsRequired().HasMaxLength(64).HasColumnType("nvarchar(64)");
-                    b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
-                    b.Property<long>("CreatedByUserId").HasColumnType("bigint");
-                    b.Property<long?>("AcceptedUserId").HasColumnType("bigint");
-                    b.Property<DateTime>("CreatedAtUtc").HasColumnType("datetime2");
-                    b.Property<DateTime>("ExpiresAtUtc").HasColumnType("datetime2");
-                    b.Property<DateTime?>("AcceptedAtUtc").HasColumnType("datetime2");
-                    b.Property<DateTime?>("RevokedAtUtc").HasColumnType("datetime2");
-                    b.HasKey("Id");
-                    b.HasIndex("TokenHash").IsUnique();
-                    b.HasIndex("NormalizedEmail", "CreatedAtUtc");
-                    b.HasIndex("CreatedByUserId");
-                    b.ToTable("PlatformOwnerInvitations");
-                });
-
             modelBuilder.Entity("BusinessSaas.Api.Data.PlatformAuditEvent", b =>
                 {
                     b.Property<long>("Id")
@@ -207,6 +191,13 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.Business", b =>
                 {
+                    b.Property<string>("DefaultInventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<bool>("AllowProductPriceEditing")
                         .HasColumnType("bit");
 
@@ -232,6 +223,9 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasColumnType("bigint");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("BusinessSubtypeId")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("BusinessTypeId")
                         .HasColumnType("bigint");
@@ -270,8 +264,17 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<bool>("CashSalesEnabled")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("CashRegisterEnabled")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("CreditSalesEnabled")
                         .HasColumnType("bit");
+
+                    b.Property<bool>("ReturnsEnabled").HasColumnType("bit");
+                    b.Property<bool>("CashRefundEnabled").HasColumnType("bit");
+                    b.Property<bool>("UpiRefundEnabled").HasColumnType("bit");
+                    b.Property<bool>("UpiPaymentsEnabled").HasColumnType("bit");
+                    b.Property<bool>("PartialPaymentsEnabled").HasColumnType("bit");
 
                     b.Property<int>("BillingSettingsRevision")
                         .HasColumnType("int");
@@ -314,12 +317,18 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BusinessSubtypeId", "BusinessTypeId");
+
                     b.HasIndex("BusinessTypeId");
 
                     b.HasIndex("CreatedByUserId", "CreationKey")
                         .IsUnique();
 
-                    b.ToTable("Businesses");
+                    b.ToTable("Businesses", t =>
+                        {
+                            t.HasCheckConstraint("CK_Businesses_DefaultInventoryMode",
+                                "[DefaultInventoryMode] IN ('StockManaged', 'Untracked')");
+                        });
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.BusinessLocation", b =>
@@ -531,15 +540,18 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
                     b.Property<long>("PaymentRequestId").HasColumnType("bigint");
-                    b.Property<string>("ProviderPaymentId").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
-                    b.Property<string>("ProviderOrderId").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("ProviderPaymentId").HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("ProviderOrderId").HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("PaymentMethod").IsRequired().HasMaxLength(16).HasColumnType("nvarchar(16)");
+                    b.Property<string>("CashReceiptReference").HasMaxLength(80).HasColumnType("nvarchar(80)");
                     b.Property<string>("CurrencyCode").IsRequired().HasMaxLength(3).HasColumnType("nvarchar(3)");
                     b.Property<decimal>("Amount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<string>("ActivationStatus").IsRequired().HasMaxLength(24).HasColumnType("nvarchar(24)");
                     b.Property<DateTime>("CapturedAtUtc").HasColumnType("datetime2");
                     b.HasKey("Id");
                     b.HasIndex("PaymentRequestId").IsUnique();
-                    b.HasIndex("ProviderPaymentId").IsUnique();
+                    b.HasIndex("ProviderPaymentId").IsUnique().HasFilter("[ProviderPaymentId] IS NOT NULL");
+                    b.HasIndex("CashReceiptReference").IsUnique().HasFilter("[CashReceiptReference] IS NOT NULL");
                     b.ToTable("SubscriptionPayments");
                 });
 
@@ -609,6 +621,95 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.ToTable("SubscriptionPlanDrafts");
                 });
 
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessSubtype", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<long>("BusinessTypeId").HasColumnType("bigint");
+                    b.Property<string>("Code").IsRequired().HasMaxLength(40).HasColumnType("nvarchar(40)");
+                    b.Property<bool>("IsActive").HasColumnType("bit");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(100).HasColumnType("nvarchar(100)");
+
+                    b.HasKey("Id");
+                    b.HasAlternateKey("Id", "BusinessTypeId");
+                    b.HasIndex("BusinessTypeId", "Code").IsUnique();
+                    b.ToTable("BusinessSubtypes");
+                    b.HasData(
+                        new { Id = 1L, BusinessTypeId = 1L, Code = "RET-01", Name = "Kirana / Grocery Store", IsActive = true },
+                        new { Id = 2L, BusinessTypeId = 1L, Code = "RET-02", Name = "Supermarket", IsActive = true },
+                        new { Id = 3L, BusinessTypeId = 1L, Code = "RET-03", Name = "Departmental Store", IsActive = true },
+                        new { Id = 4L, BusinessTypeId = 1L, Code = "RET-04", Name = "Garments & Clothing", IsActive = true },
+                        new { Id = 5L, BusinessTypeId = 1L, Code = "RET-05", Name = "Footwear Shop", IsActive = true },
+                        new { Id = 6L, BusinessTypeId = 1L, Code = "RET-06", Name = "Electronics Shop", IsActive = true },
+                        new { Id = 7L, BusinessTypeId = 1L, Code = "RET-07", Name = "Mobile & Accessories", IsActive = true },
+                        new { Id = 8L, BusinessTypeId = 1L, Code = "RET-08", Name = "Hardware Shop", IsActive = true },
+                        new { Id = 9L, BusinessTypeId = 1L, Code = "RET-09", Name = "Electrical Shop", IsActive = true },
+                        new { Id = 10L, BusinessTypeId = 1L, Code = "RET-10", Name = "Cosmetics Shop", IsActive = true },
+                        new { Id = 11L, BusinessTypeId = 1L, Code = "RET-11", Name = "Stationery & Book Shop", IsActive = true },
+                        new { Id = 12L, BusinessTypeId = 1L, Code = "RET-12", Name = "Automobile Spare Parts", IsActive = true },
+                        new { Id = 13L, BusinessTypeId = 1L, Code = "RET-13", Name = "Furniture Shop", IsActive = true },
+                        new { Id = 14L, BusinessTypeId = 1L, Code = "RET-14", Name = "Jewellery Shop", IsActive = true },
+                        new { Id = 15L, BusinessTypeId = 1L, Code = "RET-15", Name = "Sports & Toys Shop", IsActive = true },
+                        new { Id = 16L, BusinessTypeId = 1L, Code = "RET-16", Name = "Gift Shop", IsActive = true },
+                        new { Id = 17L, BusinessTypeId = 1L, Code = "RET-17", Name = "Fruits & Vegetables", IsActive = true },
+                        new { Id = 18L, BusinessTypeId = 1L, Code = "RET-18", Name = "Dairy Shop", IsActive = true },
+                        new { Id = 19L, BusinessTypeId = 1L, Code = "RET-19", Name = "General Store", IsActive = true },
+                        new { Id = 20L, BusinessTypeId = 1L, Code = "RET-20", Name = "Other Retail Shop", IsActive = true },
+                        new { Id = 101L, BusinessTypeId = 2L, Code = "FOOD-01", Name = "Food & Snacks Shop", IsActive = true },
+                        new { Id = 102L, BusinessTypeId = 2L, Code = "FOOD-02", Name = "Sweet & Namkeen Shop", IsActive = true },
+                        new { Id = 103L, BusinessTypeId = 2L, Code = "FOOD-03", Name = "Bakery", IsActive = true },
+                        new { Id = 104L, BusinessTypeId = 2L, Code = "FOOD-04", Name = "Cafe", IsActive = true },
+                        new { Id = 105L, BusinessTypeId = 2L, Code = "FOOD-05", Name = "Restaurant", IsActive = true },
+                        new { Id = 106L, BusinessTypeId = 2L, Code = "FOOD-06", Name = "Food Stall", IsActive = true },
+                        new { Id = 201L, BusinessTypeId = 3L, Code = "SAL-01", Name = "Men's Salon", IsActive = true },
+                        new { Id = 202L, BusinessTypeId = 3L, Code = "SAL-02", Name = "Beauty Parlour", IsActive = true },
+                        new { Id = 203L, BusinessTypeId = 3L, Code = "SAL-03", Name = "Unisex Salon", IsActive = true },
+                        new { Id = 204L, BusinessTypeId = 3L, Code = "SAL-04", Name = "Spa", IsActive = true },
+                        new { Id = 301L, BusinessTypeId = 4L, Code = "WHL-01", Name = "FMCG Distributor", IsActive = true },
+                        new { Id = 302L, BusinessTypeId = 4L, Code = "WHL-02", Name = "Garments Wholesale", IsActive = true },
+                        new { Id = 303L, BusinessTypeId = 4L, Code = "WHL-03", Name = "Electronics Wholesale", IsActive = true },
+                        new { Id = 304L, BusinessTypeId = 4L, Code = "WHL-04", Name = "Hardware Distributor", IsActive = true },
+                        new { Id = 401L, BusinessTypeId = 5L, Code = "MFG-01", Name = "Food Manufacturing", IsActive = true },
+                        new { Id = 402L, BusinessTypeId = 5L, Code = "MFG-02", Name = "Garments Manufacturing", IsActive = true },
+                        new { Id = 403L, BusinessTypeId = 5L, Code = "MFG-03", Name = "Furniture Manufacturing", IsActive = true },
+                        new { Id = 404L, BusinessTypeId = 5L, Code = "MFG-04", Name = "Industrial Manufacturing", IsActive = true },
+                        new { Id = 501L, BusinessTypeId = 6L, Code = "REP-01", Name = "Mobile Repair", IsActive = true },
+                        new { Id = 502L, BusinessTypeId = 6L, Code = "REP-02", Name = "Computer Repair", IsActive = true },
+                        new { Id = 503L, BusinessTypeId = 6L, Code = "REP-03", Name = "Automobile Garage", IsActive = true },
+                        new { Id = 601L, BusinessTypeId = 7L, Code = "HLT-01", Name = "Clinic", IsActive = true },
+                        new { Id = 602L, BusinessTypeId = 7L, Code = "HLT-02", Name = "Pharmacy", IsActive = true },
+                        new { Id = 603L, BusinessTypeId = 7L, Code = "HLT-03", Name = "Diagnostic Centre", IsActive = true },
+                        new { Id = 701L, BusinessTypeId = 8L, Code = "CON-01", Name = "Civil Contractor", IsActive = true },
+                        new { Id = 702L, BusinessTypeId = 8L, Code = "CON-02", Name = "Builder", IsActive = true },
+                        new { Id = 703L, BusinessTypeId = 8L, Code = "CON-03", Name = "Interior Contractor", IsActive = true },
+                        new { Id = 801L, BusinessTypeId = 9L, Code = "HOS-01", Name = "Hotel", IsActive = true },
+                        new { Id = 802L, BusinessTypeId = 9L, Code = "HOS-02", Name = "Guest House", IsActive = true },
+                        new { Id = 803L, BusinessTypeId = 9L, Code = "HOS-03", Name = "Resort", IsActive = true },
+                        new { Id = 804L, BusinessTypeId = 9L, Code = "HOS-04", Name = "Hostel", IsActive = true },
+                        new { Id = 901L, BusinessTypeId = 10L, Code = "EDU-01", Name = "School", IsActive = true },
+                        new { Id = 902L, BusinessTypeId = 10L, Code = "EDU-02", Name = "Coaching Centre", IsActive = true },
+                        new { Id = 903L, BusinessTypeId = 10L, Code = "EDU-03", Name = "Training Institute", IsActive = true },
+                        new { Id = 1001L, BusinessTypeId = 11L, Code = "RNT-01", Name = "Vehicle Rental", IsActive = true },
+                        new { Id = 1002L, BusinessTypeId = 11L, Code = "RNT-02", Name = "Equipment Rental", IsActive = true },
+                        new { Id = 1003L, BusinessTypeId = 11L, Code = "RNT-03", Name = "Furniture Rental", IsActive = true },
+                        new { Id = 1101L, BusinessTypeId = 12L, Code = "FIT-01", Name = "Gym", IsActive = true },
+                        new { Id = 1102L, BusinessTypeId = 12L, Code = "FIT-02", Name = "Yoga Centre", IsActive = true },
+                        new { Id = 1103L, BusinessTypeId = 12L, Code = "FIT-03", Name = "Fitness Studio", IsActive = true },
+                        new { Id = 1201L, BusinessTypeId = 13L, Code = "PRO-01", Name = "IT Company", IsActive = true },
+                        new { Id = 1202L, BusinessTypeId = 13L, Code = "PRO-02", Name = "Consultancy", IsActive = true },
+                        new { Id = 1203L, BusinessTypeId = 13L, Code = "PRO-03", Name = "Accounting Firm", IsActive = true },
+                        new { Id = 1301L, BusinessTypeId = 14L, Code = "LND-01", Name = "Laundry Shop", IsActive = true },
+                        new { Id = 1302L, BusinessTypeId = 14L, Code = "LND-02", Name = "Dry Cleaning", IsActive = true },
+                        new { Id = 1303L, BusinessTypeId = 14L, Code = "LND-03", Name = "Commercial Laundry", IsActive = true },
+                        new { Id = 1401L, BusinessTypeId = 15L, Code = "TLR-01", Name = "Men's Tailor", IsActive = true },
+                        new { Id = 1402L, BusinessTypeId = 15L, Code = "TLR-02", Name = "Ladies Tailor", IsActive = true },
+                        new { Id = 1403L, BusinessTypeId = 15L, Code = "TLR-03", Name = "Boutique", IsActive = true });
+                });
+
             modelBuilder.Entity("BusinessSaas.Api.Data.BusinessType", b =>
                 {
                     b.Property<long>("Id")
@@ -653,6 +754,132 @@ namespace BusinessSaas.Api.Data.Migrations
                             IsSupported = true,
                             Name = "General Retail Shop",
                             ReleaseState = "Available",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 2L,
+                            Code = "RESTAURANT",
+                            IsSupported = false,
+                            Name = "Food & Restaurant",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 3L,
+                            Code = "SALON",
+                            IsSupported = false,
+                            Name = "Salon & Spa",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 4L,
+                            Code = "WHOLESALE",
+                            IsSupported = false,
+                            Name = "Wholesale & Distribution",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 5L,
+                            Code = "MANUFACTURING",
+                            IsSupported = false,
+                            Name = "Manufacturing",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 6L,
+                            Code = "REPAIR",
+                            IsSupported = false,
+                            Name = "Service & Repair",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 7L,
+                            Code = "HEALTHCARE",
+                            IsSupported = false,
+                            Name = "Healthcare",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 8L,
+                            Code = "CONSTRUCTION",
+                            IsSupported = false,
+                            Name = "Construction",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 9L,
+                            Code = "HOSPITALITY",
+                            IsSupported = false,
+                            Name = "Hotel & Hospitality",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 10L,
+                            Code = "EDUCATION",
+                            IsSupported = false,
+                            Name = "Education",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 11L,
+                            Code = "RENTAL",
+                            IsSupported = false,
+                            Name = "Rental Business",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 12L,
+                            Code = "FITNESS",
+                            IsSupported = false,
+                            Name = "Fitness & Wellness",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 13L,
+                            Code = "PROFESSIONAL_SERVICES",
+                            IsSupported = false,
+                            Name = "Professional Services",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 14L,
+                            Code = "LAUNDRY",
+                            IsSupported = false,
+                            Name = "Laundry & Dry Cleaning",
+                            ReleaseState = "Coming Soon",
+                            ReleaseRevision = 0
+                        },
+                        new
+                        {
+                            Id = 15L,
+                            Code = "TAILORING",
+                            IsSupported = false,
+                            Name = "Tailoring & Boutique",
+                            ReleaseState = "Coming Soon",
                             ReleaseRevision = 0
                         });
                 });
@@ -974,6 +1201,17 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailProduct", b =>
                 {
+                    b.Property<decimal?>("UntrackedUnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("InventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1053,6 +1291,10 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.ToTable("RetailProducts", t =>
                         {
+                            t.HasCheckConstraint("CK_RetailProducts_InventoryMode",
+                                "[InventoryMode] IN ('StockManaged', 'Untracked')");
+                            t.HasCheckConstraint("CK_RetailProducts_UntrackedUnitCost",
+                                "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)");
                             t.HasCheckConstraint("CK_RetailProducts_ReorderLevel",
                                 "[ReorderLevel] IS NULL OR [ReorderLevel] >= 0");
                         });
@@ -1367,6 +1609,8 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailPurchaseOrderLine", b =>
                 {
+                    b.Property<decimal?>("ExpectedSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("ProposedSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1396,7 +1640,12 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("PurchaseOrderId", "ProductId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("[SelectedUnitId] IS NULL");
+
+                    b.HasIndex("PurchaseOrderId", "ProductId", "SelectedUnitId")
+                        .IsUnique()
+                        .HasFilter("[SelectedUnitId] IS NOT NULL");
 
                     b.ToTable("RetailPurchaseOrderLines");
                 });
@@ -1455,6 +1704,9 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailReceivingLine", b =>
                 {
+                    b.Property<decimal?>("PreviousSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("ResultingSalePrice").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<string>("SalePriceOutcome").HasMaxLength(24).HasColumnType("nvarchar(24)");
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1545,15 +1797,6 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.ToTable("AspNetUserTokens", (string)null);
                 });
 
-            modelBuilder.Entity("BusinessSaas.Api.Data.PlatformOwnerInvitation", b =>
-                {
-                    b.HasOne("BusinessSaas.Api.Data.AppUser", null)
-                        .WithMany()
-                        .HasForeignKey("CreatedByUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-                });
-
             modelBuilder.Entity("BusinessSaas.Api.Data.PlatformAuditEvent", b =>
                 {
                     b.HasOne("BusinessSaas.Api.Data.AppUser", null)
@@ -1565,6 +1808,12 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.Business", b =>
                 {
+                    b.HasOne("BusinessSaas.Api.Data.BusinessSubtype", null)
+                        .WithMany()
+                        .HasForeignKey("BusinessSubtypeId", "BusinessTypeId")
+                        .HasPrincipalKey("Id", "BusinessTypeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("BusinessSaas.Api.Data.BusinessType", null)
                         .WithMany()
                         .HasForeignKey("BusinessTypeId")
@@ -1574,6 +1823,15 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasOne("BusinessSaas.Api.Data.AppUser", null)
                         .WithMany()
                         .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BusinessSaas.Api.Data.BusinessSubtype", b =>
+                {
+                    b.HasOne("BusinessSaas.Api.Data.BusinessType", null)
+                        .WithMany()
+                        .HasForeignKey("BusinessTypeId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
@@ -2079,6 +2337,9 @@ namespace BusinessSaas.Api.Data.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal?>("InitialCashAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("InitialUpiAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+
                     b.Property<decimal>("Total")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
@@ -2103,6 +2364,17 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashSaleLine", b =>
                 {
+                    b.Property<decimal?>("UntrackedUnitCost")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("InventoryMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)")
+                        .HasDefaultValue("StockManaged");
+
                     b.Property<decimal?>("AllocatedDiscount")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
@@ -2160,6 +2432,10 @@ namespace BusinessSaas.Api.Data.Migrations
 
                     b.ToTable("RetailCashSaleLine", t =>
                         {
+                            t.HasCheckConstraint("CK_RetailCashSaleLine_InventoryMode",
+                                "[InventoryMode] IN ('StockManaged', 'Untracked')");
+                            t.HasCheckConstraint("CK_RetailCashSaleLine_UntrackedUnitCost",
+                                "[UntrackedUnitCost] IS NULL OR ([InventoryMode] = 'Untracked' AND [UntrackedUnitCost] >= 0 AND [UntrackedUnitCost] <= 9999999999.99)");
                             t.HasCheckConstraint("CK_RetailCashSaleLine_Quantity",
                                 "[Quantity] >= 0.001 AND [Quantity] <= 1000000");
                         });
@@ -2214,6 +2490,11 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long>("ActorUserId").HasColumnType("bigint");
                     b.Property<long>("BusinessId").HasColumnType("bigint");
                     b.Property<decimal?>("NetCashSettlement").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("NetUpiSettlement").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("ExchangeAppliedAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("CashRefundAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("UpiRefundAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
+                    b.Property<decimal?>("CreditAdjustmentAmount").HasPrecision(18, 2).HasColumnType("decimal(18,2)");
                     b.Property<DateTime>("PostedAtUtc").HasColumnType("datetime2");
                     b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
                     b.Property<long?>("ReplacementSaleId").HasColumnType("bigint");
@@ -2229,6 +2510,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("BusinessId", "PostedAtUtc", "Id");
 
                     b.HasIndex("BusinessId", "RequestKey").IsUnique();
+                    b.ToTable("RetailCashReturns", t => t.HasCheckConstraint("CK_RetailCashReturns_Allocation",
+                        "([NetUpiSettlement] IS NULL AND [ExchangeAppliedAmount] IS NULL AND (([CashRefundAmount] IS NULL AND [UpiRefundAmount] IS NULL AND [CreditAdjustmentAmount] IS NULL) OR ([CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ReplacementSaleId] IS NULL AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] + [UpiRefundAmount] + [CreditAdjustmentAmount] = [Total] AND ([CashRefundAmount] > 0 OR [RegisterSessionId] IS NULL)))) OR ([NetUpiSettlement] IS NOT NULL AND [ExchangeAppliedAmount] IS NOT NULL AND [ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [CashRefundAmount] IS NOT NULL AND [UpiRefundAmount] IS NOT NULL AND [CreditAdjustmentAmount] IS NOT NULL AND [ExchangeAppliedAmount] >= 0 AND [CreditAdjustmentAmount] >= 0 AND [CashRefundAmount] >= 0 AND [UpiRefundAmount] >= 0 AND [CashRefundAmount] = CASE WHEN [NetCashSettlement] < 0 THEN -[NetCashSettlement] ELSE 0 END AND [UpiRefundAmount] = CASE WHEN [NetUpiSettlement] < 0 THEN -[NetUpiSettlement] ELSE 0 END AND (([NetCashSettlement] >= 0 AND [NetUpiSettlement] >= 0) OR ([NetCashSettlement] <= 0 AND [NetUpiSettlement] <= 0)) AND [ExchangeAppliedAmount] + [CreditAdjustmentAmount] + [CashRefundAmount] + [UpiRefundAmount] = [Total] AND ([NetCashSettlement] <> 0 OR [RegisterSessionId] IS NULL))"));
                     b.ToTable("RetailCashReturns", t => t.HasCheckConstraint("CK_RetailCashReturns_ExchangeLink",
                         "([ReplacementSaleId] IS NULL AND [NetCashSettlement] IS NULL) OR ([ReplacementSaleId] IS NOT NULL AND [NetCashSettlement] IS NOT NULL AND [ReplacementSaleId] <> [SaleId])"));
                 });
@@ -2342,6 +2625,7 @@ namespace BusinessSaas.Api.Data.Migrations
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCreditPayment", b =>
                 {
+                    b.Property<string>("Method").IsRequired().ValueGeneratedOnAdd().HasMaxLength(8).HasColumnType("nvarchar(8)").HasDefaultValue("Cash");
                     b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
                     b.Property<long>("BusinessId").HasColumnType("bigint");
@@ -2356,7 +2640,8 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.HasIndex("ActorUserId");
                     b.HasIndex("SaleId");
                     b.HasIndex("BusinessId", "RequestKey").IsUnique();
-                    b.ToTable("RetailCreditPayments");
+                    b.ToTable("RetailCreditPayments", t => t.HasCheckConstraint("CK_RetailCreditPayment_Method",
+                        "[Method] IN ('Cash', 'UPI') AND ([Method] = 'Cash' OR [RegisterSessionId] IS NULL)"));
                 });
 
             modelBuilder.Entity("BusinessSaas.Api.Data.RetailCashRegisterMovement", b =>
@@ -2502,6 +2787,7 @@ namespace BusinessSaas.Api.Data.Migrations
                     b.Property<long?>("ApprovedByUserId").HasColumnType("bigint");
                     b.Property<long?>("DispatchedByUserId").HasColumnType("bigint");
                     b.Property<string>("RequestKey").IsRequired().HasMaxLength(80).HasColumnType("nvarchar(80)");
+                    b.Property<string>("CreationIntent").HasMaxLength(8).HasColumnType("nvarchar(8)");
                     b.Property<string>("Status").IsRequired().HasMaxLength(20).HasColumnType("nvarchar(20)");
                     b.Property<string>("Reason").IsRequired().HasMaxLength(200).HasColumnType("nvarchar(200)");
                     b.Property<DateTime>("RequestedAtUtc").HasColumnType("datetime2");

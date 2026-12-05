@@ -85,14 +85,19 @@ public static class GlobalProductEndpoints
     private sealed record BulkResult(long GlobalProductId, long Id, decimal SalePrice, bool Created);
 
     private static async Task<IResult> Adopt(long businessId, long globalId, AdoptionRequest request,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
             var denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct);
             if (denied is not null) return denied;
-            var result = await AdoptCore(businessId, globalId, request, db, ct);
+            var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
+            var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
+            var canOverrideDefault = !request.RequireStockManaged || defaultMode == "StockManaged" ||
+                await RetailMasterEndpoints.ReadRole(db, user, businessId, ct) == "Owner";
+            var result = await AdoptCore(businessId, globalId, request, db, remaining, defaultMode,
+                InventoryPolicy.UntrackedEnabled(config), ct, canOverrideDefault);
             if ((result as IValueHttpResult)?.Value is AdoptedRow)
                 await transaction.CommitAsync(ct);
             return result;
@@ -106,7 +111,7 @@ public static class GlobalProductEndpoints
 
     // One bounded transaction, shared adoption rules, no inventory writes.
     private static async Task<IResult> BulkAdopt(long businessId, BulkRequest request,
-        ClaimsPrincipal user, AppDbContext db, CancellationToken ct)
+        ClaimsPrincipal user, AppDbContext db, IConfiguration config, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -115,25 +120,27 @@ public static class GlobalProductEndpoints
             if (denied is not null) return denied;
             var rows = request.Items;
             if (rows is null || rows.Length is < 1 or > MaxBulkRows ||
-                rows.Any(x => x is null || x.GlobalProductId <= 0 || x.ExpectedRevision < 0 || x.SalePrice is null or <= 0 or > 9999999999.99m ||
-                    decimal.Round(x.SalePrice.Value, 2) != x.SalePrice.Value) ||
+                rows.Any(x => x is null || x.GlobalProductId <= 0 || x.ExpectedRevision < 0 || !ValidOptionalPrice(x.SalePrice)) ||
                 rows.Select(x => x!.GlobalProductId).Distinct().Count() != rows.Length)
-                return Results.BadRequest(new { message = "Select 1–50 distinct products with valid positive selling prices." });
+                return Results.BadRequest(new { message = "Select 1–50 distinct products with valid optional selling prices." });
 
+            var remaining = await RetailProductEndpoints.RemainingProductSlots(db, businessId, ct);
+            var defaultMode = await InventoryPolicy.ReadDefault(db, businessId, ct);
             var items = new List<BulkResult>(rows.Length);
             // Deterministic order reduces lock inversion when different batches overlap.
             foreach (var row in rows.Select(x => x!).OrderBy(x => x.GlobalProductId))
             {
                 var result = await AdoptCore(businessId, row.GlobalProductId,
-                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, ct);
+                    new AdoptionRequest(row.SalePrice, row.ExpectedRevision, row.LinkExisting), db, remaining, defaultMode, InventoryPolicy.UntrackedEnabled(config), ct);
                 if ((result as IValueHttpResult)?.Value is not AdoptedRow saved || !saved.IsActive)
                 {
                     var message = ((result as IValueHttpResult)?.Value as AdoptionError)?.Message
                         ?? "Product is unavailable or inactive.";
                     return Results.Conflict(new { productId = row.GlobalProductId, message = message + " No products in this batch were added." });
                 }
-                items.Add(new BulkResult(row.GlobalProductId, saved.Id, saved.SalePrice,
-                    (result as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status201Created));
+                var created = (result as IStatusCodeHttpResult)?.StatusCode == StatusCodes.Status201Created;
+                if (created && remaining.HasValue) remaining--;
+                items.Add(new BulkResult(row.GlobalProductId, saved.Id, saved.SalePrice, created));
             }
             await transaction.CommitAsync(ct);
             return Results.Ok(new { items, created = items.Count(x => x.Created), retained = items.Count(x => !x.Created) });
@@ -146,15 +153,19 @@ public static class GlobalProductEndpoints
     }
 
     private static async Task<IResult> AdoptCore(long businessId, long globalId, AdoptionRequest request,
-        AppDbContext db, CancellationToken ct)
+        AppDbContext db, int? remaining, string defaultMode, bool untrackedEnabled, CancellationToken ct,
+        bool canOverrideDefault = false)
     {
         var existing = await db.RetailProducts.AsNoTracking().SingleOrDefaultAsync(x =>
             x.BusinessId == businessId && x.GlobalProductId == globalId, ct);
         if (existing is not null)
+        {
+            if (request.RequireStockManaged && existing.InventoryMode != "StockManaged")
+                return Results.Conflict(new AdoptionError("This catalogue product is already linked as a non-stock product. It cannot be purchased."));
             return Results.Ok(new AdoptedRow(existing.Id, existing.IsActive, existing.SalePrice));
-        if (request.SalePrice is null or <= 0 or > 9999999999.99m ||
-            decimal.Round(request.SalePrice.Value, 2) != request.SalePrice.Value)
-            return Results.BadRequest(new AdoptionError("Enter a positive selling price with at most two decimals."));
+        }
+        if (!ValidOptionalPrice(request.SalePrice))
+            return Results.BadRequest(new AdoptionError("Enter a non-negative selling price with at most two decimals, or leave it unset."));
         var global = await db.GlobalProducts.AsNoTracking().SingleOrDefaultAsync(x => x.Id == globalId && x.IsActive, ct);
         if (global is null) return Results.NotFound();
         if (request.ExpectedRevision != global.Revision)
@@ -173,14 +184,26 @@ public static class GlobalProductEndpoints
                 !await db.RetailUnits.AnyAsync(x => x.Id == local.UnitId && x.BusinessId == businessId &&
                     x.IsActive && x.Code == global.Unit, ct))
                 return Results.Conflict(new AdoptionError("Local code already exists. Review barcode and unit before linking."));
+            if (request.RequireStockManaged && local.InventoryMode != "StockManaged")
+                return Results.Conflict(new AdoptionError("The matching local product is non-stock. It cannot be purchased."));
             local.GlobalProductId = globalId;
             local.ImageUrl ??= global.ImageUrl;
             await db.SaveChangesAsync(ct);
             return Results.Ok(new AdoptedRow(local.Id, local.IsActive, local.SalePrice));
         }
+        if (request.RequireStockManaged && defaultMode != "StockManaged")
+        {
+            if (!canOverrideDefault)
+                return Results.Conflict(new AdoptionError("Ask the Owner to create this stock-managed product before purchasing."));
+            defaultMode = "StockManaged";
+        }
+        if (InventoryPolicy.ValidateReleasedMode(defaultMode, untrackedEnabled) is not null)
+            return Results.Conflict(new AdoptionError("The business default inventory mode is not released."));
         if (global.Barcode is null && await db.RetailProducts.AnyAsync(x => x.BusinessId == businessId &&
             x.Name.ToUpper() == global.NameKey, ct))
             return Results.Conflict(new AdoptionError("A local product has the same name. Review the identity first."));
+        if (remaining is <= 0)
+            return Results.Conflict(new AdoptionError("The product limit of this business's paid plan has been reached."));
         var globalUnit = global.GlobalUnitId.HasValue
             ? await db.GlobalUnits.SingleOrDefaultAsync(x => x.Id == global.GlobalUnitId && x.IsActive, ct) : null;
         if (globalUnit is null) return Results.Conflict(new AdoptionError("Catalogue stock unit needs master review."));
@@ -260,7 +283,7 @@ public static class GlobalProductEndpoints
             BusinessId = businessId, GlobalProductId = globalId, Name = global.Name, Barcode = global.Barcode,
             ImageUrl = global.ImageUrl,
             Sku = "AUTO-" + Guid.NewGuid().ToString("N"), UnitId = unit.Id, CategoryId = category!.Id,
-            BrandId = brand?.Id, SalePrice = request.SalePrice.Value
+            BrandId = brand?.Id, SalePrice = request.SalePrice ?? 0m, InventoryMode = defaultMode
         };
         db.RetailProducts.Add(product);
         await db.SaveChangesAsync(ct);
@@ -278,7 +301,11 @@ public static class GlobalProductEndpoints
             .Select(length => canonical[(14 - length)..]).ToArray();
     }
 
-    private sealed record AdoptionRequest(decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false);
+    private static bool ValidOptionalPrice(decimal? price) =>
+        price is null || (price.Value >= 0m && price.Value <= 9999999999.99m &&
+            decimal.Round(price.Value, 2) == price.Value);
+
+    private sealed record AdoptionRequest(decimal? SalePrice, int ExpectedRevision, bool LinkExisting = false, bool RequireStockManaged = false);
 
     private static async Task<IResult> Save(AppDbContext db, long? id, ProductRequest request, long actorId, CancellationToken ct)
     {

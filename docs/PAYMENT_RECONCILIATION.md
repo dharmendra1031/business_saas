@@ -26,7 +26,7 @@ When Razorpay creates an order but the application does not receive or persist t
 2. Opens **Verify Order** in Payment Reconciliation and enters that existing `order_...` reference and a reason.
 3. The server calls the Razorpay Fetch Order API and independently matches its ID, receipt, exact INR amount, currency and eligible order state.
 4. If all fields match, the existing payment request is bound to the verified order in a transaction, and `Billing.OrderReconciled` is audited.
-5. Normal `payment.captured` webhooks can then safely resolve the existing order. No new order, payment or subscription activation is performed by reconciliation itself.
+5. Normal `payment.captured` webhooks can then safely resolve the existing order. No new order, payment or subscription activation is performed by reconciliation itself. A repeated request using the same verified order ID remains idempotent after capture (including captures requiring review); it returns the current request status without calling the gateway again. A different order ID cannot replace an established mapping.
 
 API: `POST /api/platform/billing/payment-requests/{numericId}/reconcile-order`.
 
@@ -60,3 +60,7 @@ Official references:
 - [Razorpay refund API list](https://github.com/razorpay/markdown-docs/blob/master/api/refunds.md)
 - [Refund webhook event types](https://github.com/razorpay/markdown-docs/blob/master/payments/refunds/subscribe-to-webhooks.md)
 - [Fetch Order](https://razorpay.com/docs/api/orders/fetch-with-id/)
+
+## Manual cash receipts
+
+A verified Platform Owner can prepare a normal subscription payment request, then select **Record Cash** while it is still AwaitingGateway. Confirm the entire snapshot amount, unique cash receipt reference and collection reason. No partial collection, online order, fake provider ID or gateway call is created. A previously started or uncertain gateway order blocks cash recording. Cash and online collection use the same unique payment/request relationship, transaction protection and immutable subscription period activation rules. A matching repeat returns the original receipt; a different reference or amount conflicts. Cash receipts are distinguishable in the reconciliation register. Cash refunds and statutory invoice issuance are outside this batch; existing gateway invoice-draft rules remain unchanged. SQL Server migration must be applied after backup and verified before deployment.

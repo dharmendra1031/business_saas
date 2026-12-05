@@ -8,7 +8,8 @@ interface Totals { currencyCode: string; billed: number; credited: number; paid:
 interface Row { id: number; receivingId: number; kind: Kind; amount: number; currencyCode: string; reference: string; requestKey: string; purchaseReturnId: number | null; postedAtUtc: string }
 interface Account extends Totals {
   name?: string; totals?: Totals[]; invoiceId?: number | null; canPost?: boolean
-  returns?: { id: number; quantity: number; reason: string }[]; items: Row[]; hasMore: boolean
+  receivedValue?: number
+  returns?: { id: number; quantity: number; reason: string; name?: string; unitCode?: string; expectedCredit?: number }[]; items: Row[]; hasMore: boolean
 }
 interface Request { kind: Kind; amount: number; reference: string; requestKey: string; purchaseReturnId: number | null; expectedOutstanding: number; confirmed: true }
 function readPending(key: string): { request: Request | null; error: string } {
@@ -49,10 +50,16 @@ export default function SupplierAccount({ path, receiptId, userId, onClose }: {
     const controller = new AbortController()
     setData(null); setError('')
     api<Account>(path + '?page=' + page, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) { setData(value); setKind(value.invoiceId ? 'Payment' : 'Invoice') } })
+      .then(value => {
+        if (controller.signal.aborted) return
+        setData(value); setKind(value.invoiceId ? 'Payment' : 'Invoice')
+        setReturnId(0); setConfirmed(false)
+        setAmount(receiptId && !value.invoiceId && value.receivedValue != null && value.receivedValue > 0
+          ? value.receivedValue.toFixed(2) : '')
+      })
       .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : 'Unable to load account.') })
     return () => controller.abort()
-  }, [path, page, reload])
+  }, [path, page, reload, receiptId])
   const cents = moneyCents(amount)
   const valid = !!data && data.canPost === true && !recovery.error && cents > 0 && cents <= 99999999999999 &&
     reference.trim().length > 0 && confirmed &&
@@ -119,24 +126,46 @@ export default function SupplierAccount({ path, receiptId, userId, onClose }: {
       {receiptId && data.canPost && !pending && !recovery.error && <form onSubmit={event => void submit(event)} className="mb-3">
         <fieldset disabled={busy}>
           <label className="form-label" htmlFor="supplier-document-kind">Document</label>
-          <select id="supplier-document-kind" className="form-select mb-2" value={kind} onChange={event => { setKind(event.target.value as Kind); setConfirmed(false) }}>
+          <select id="supplier-document-kind" className="form-select mb-2" value={kind} onChange={event => {
+            const next = event.target.value as Kind
+            setKind(next); setConfirmed(false); setReturnId(0); setReference('')
+            setAmount(next === 'Invoice' && data.receivedValue != null && data.receivedValue > 0 ? data.receivedValue.toFixed(2) : '')
+          }}>
             {!data.invoiceId ? <option value="Invoice">Supplier invoice</option> : <>
               <option value="Payment">Record external supplier payment</option><option value="CreditNote">Supplier credit note</option>
             </>}
           </select>
           {kind === 'CreditNote' && <>
             <label className="form-label" htmlFor="supplier-return-id">Posted purchase return</label>
-            <select id="supplier-return-id" className="form-select mb-2" value={returnId} onChange={event => setReturnId(Number(event.target.value))}>
+            <select id="supplier-return-id" className="form-select mb-2" value={returnId} onChange={event => {
+              const id = Number(event.target.value)
+              const expected = data.returns?.find(r => r.id === id)?.expectedCredit
+              setReturnId(id); setConfirmed(false)
+              setAmount(expected != null && expected > 0 ? expected.toFixed(2) : '')
+            }}>
               <option value={0}>Select return</option>
-              {data.returns?.map(r => <option key={r.id} value={r.id}>#{r.id} · {r.quantity} · {r.reason}</option>)}
+              {data.returns?.map(r => <option key={r.id} value={r.id}>#{r.id} · {r.name ?? ''} · {r.quantity} {r.unitCode ?? ''} · {r.reason}</option>)}
             </select>
           </>}
           <label className="form-label" htmlFor="supplier-document-ref">Actual document / settlement reference</label>
           <input id="supplier-document-ref" required maxLength={120} className="form-control mb-2" value={reference}
-            onChange={event => setReference(event.target.value)} />
+            onChange={event => { setReference(event.target.value); setConfirmed(false) }} />
           <label className="form-label" htmlFor="supplier-document-amount">Amount ({data.currencyCode})</label>
           <input id="supplier-document-amount" required type="number" min="0.01" step="0.01" max="999999999999.99"
-            className="form-control mb-2" value={amount} onChange={event => setAmount(event.target.value)} />
+            className="form-control mb-2" value={amount} onChange={event => { setAmount(event.target.value); setConfirmed(false) }} />
+          {kind === 'Invoice' && data.receivedValue != null && <p className="small">
+            Received goods value: {data.currencyCode} {data.receivedValue.toFixed(2)}.
+            {Number.isFinite(cents) && cents !== moneyCents(data.receivedValue) && ' Invoice differs from received value. Verify the supplier document; stock valuation will not change.'}
+          </p>}
+          {kind === 'CreditNote' && returnId > 0 && (() => {
+            const expected = data.returns?.find(r => r.id === returnId)?.expectedCredit
+            return expected == null ? null : <p className="small">
+              Original purchase return value: {data.currencyCode} {expected.toFixed(2)}.
+              {Number.isFinite(cents) && cents !== moneyCents(expected) && ' Credit note differs from original purchase value. Verify the actual document.'}
+            </p>
+          })()}
+          {kind === 'Payment' && Number.isFinite(cents) && cents > 0 && cents <= moneyCents(data.outstanding) &&
+            <p className="small">Outstanding after payment: {data.currencyCode} {((moneyCents(data.outstanding) - cents) / 100).toFixed(2)}</p>}
           <label className="d-flex gap-2 small mb-2"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
             {kind === 'Payment' ? 'Payment already settled outside this software. No cash drawer or bank transfer will occur.' : 'I verified the actual supplier document and amount.'}</label>
         </fieldset>

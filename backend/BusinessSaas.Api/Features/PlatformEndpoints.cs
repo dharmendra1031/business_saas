@@ -50,7 +50,8 @@ public static class PlatformEndpoints
                 .Select(x => new
                 {
                     x.Id, x.ActorUserId, x.Action, x.TargetType,
-                    x.TargetId, x.Reason, x.PreviousValue, x.NewValue, x.CreatedAtUtc
+                    x.TargetId, x.Reason, x.PreviousValue, x.NewValue,
+                    CreatedAtUtc = DateTime.SpecifyKind(x.CreatedAtUtc, DateTimeKind.Utc)
                 }).ToListAsync();
 
             return Results.Ok(new { items, total, page, pageSize });
@@ -75,7 +76,7 @@ public static class PlatformEndpoints
                 .AddMonths(1 - months);
             var periodEnd = periodStart.AddMonths(months);
 
-            var totalCustomers = await db.Users.CountAsync(x => x.Id != ownerId);
+            var totalCustomers = await AccountCredentials.OwnerAccounts(db).CountAsync(x => x.Id != ownerId);
             var totalBusinesses = await db.Businesses.CountAsync();
             var activeSubscriptions = await db.BusinessSubscriptions.CountAsync(x =>
                 x.Status == "Active" && x.PaidStartsAtUtc <= now &&
@@ -132,7 +133,7 @@ public static class PlatformEndpoints
                                            businessName = business.Name,
                                            ownerEmail = owner.Email,
                                            businessType = type.Name,
-                                           trialEndsAtUtc = trial.TrialEndsAtUtc
+                                           trialEndsAtUtc = DateTime.SpecifyKind(trial.TrialEndsAtUtc, DateTimeKind.Utc)
                                        }).Take(8).ToListAsync();
 
             // Paid expiry is derived from the recorded period, not a background status update.
@@ -162,7 +163,7 @@ public static class PlatformEndpoints
                 .Select(x => new
                 {
                     x.Id, x.ActorUserId, x.Action, x.TargetType,
-                    x.TargetId, x.CreatedAtUtc
+                    x.TargetId, CreatedAtUtc = DateTime.SpecifyKind(x.CreatedAtUtc, DateTimeKind.Utc)
                 }).ToListAsync();
 
             return Results.Ok(new
@@ -558,7 +559,7 @@ public static class PlatformEndpoints
                 return Results.BadRequest(new { message = "Search must be 100 characters or less." });
 
             var ownerId = long.Parse(configuration["Platform:OwnerUserId"]!);
-            var query = db.Users.AsNoTracking().Where(x => x.Id != ownerId);
+            var query = AccountCredentials.OwnerAccounts(db).AsNoTracking().Where(x => x.Id != ownerId);
             if (emailConfirmed.HasValue)
                 query = query.Where(x => x.EmailConfirmed == emailConfirmed.Value);
             if (term.Length > 0)
@@ -586,7 +587,7 @@ public static class PlatformEndpoints
                 return Results.Forbid();
 
             var ownerId = long.Parse(configuration["Platform:OwnerUserId"]!);
-            var customer = await db.Users.AsNoTracking()
+            var customer = await AccountCredentials.OwnerAccounts(db).AsNoTracking()
                 .Where(x => x.Id == customerId && x.Id != ownerId)
                 .Select(x => new { x.Id, x.Email, x.EmailConfirmed })
                 .SingleOrDefaultAsync();
@@ -617,6 +618,7 @@ public static class PlatformEndpoints
             return Results.Ok(new
             {
                 customer.Id, customer.Email, customer.EmailConfirmed,
+                canResetPassword = await AccountCredentials.IsOwnerAccount(db, customer.Id),
                 businesses = businesses.Select(x => new
                 {
                     x.Id, x.Name, x.TypeName, x.PlanCode, x.SubscriptionStatus,

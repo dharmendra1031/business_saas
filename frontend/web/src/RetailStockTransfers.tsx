@@ -17,8 +17,8 @@ interface Pending { path: string; body: object; transferId: number | null; actio
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : 'Request failed. Retry.' }
 
-export default function RetailStockTransfers({ businessId, userId, canOperate, initialSource }: {
-  businessId: number; userId: number; canOperate: boolean; initialSource?: number
+export default function RetailStockTransfers({ businessId, userId, canOperate, initialSource, suggestedSource }: {
+  businessId: number; userId: number; canOperate: boolean; initialSource?: number; suggestedSource?: number
 }) {
   const base = '/businesses/' + businessId + '/stock/transfers'
   const storageKey = 'stock-transfer:' + businessId + ':' + userId
@@ -159,7 +159,12 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
       body: { lineId, quantity: Number(qty), kind, reason: receiveReason.trim(), expectedRemaining: line.remaining, requestKey: operationKey() } })
   }
   const canEdit = allowed && !busy && !pending
-  return <div>
+  const defaultSource = options?.isOwner && options.locations.some(x => x.id === suggestedSource && x.canAccess) ? suggestedSource ?? 0 : 0
+  const overAvailable = draft.some(l => l.availableStock == null || Number(l.quantity) > l.availableStock)
+  function openTransfer(id: number) {
+    setSelected(id); setLineId(0); setQty(''); setKind('Received'); setReceiveReason(''); setNotice(''); setError('')
+  }
+  return <div className="stock-transfer-workspace">
     {notice && <p role="status" className="text-success">{notice}</p>}
     {error && <p role="alert" className="text-danger">{error}</p>}
     {recovery.error && <p role="alert" className="text-danger">{recovery.error}</p>}
@@ -175,7 +180,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
     {!options && !error && <p role="status">Loading locations…</p>}
     {options && !allowed && <p className="small">Transfer posting is unavailable. History is read-only.</p>}
     {options && options.locations.length < 2 && <p>Add a second business location to use stock transfers.</p>}
-    {creating && options && <form onSubmit={event => submitTransfer(event, false)}>
+    {creating && options && <form className="stock-transfer-entry" onSubmit={event => submitTransfer(event, false)}>
       <div className="d-flex justify-content-between align-items-center mb-2"><h3 className="h5">New stock transfer</h3>
         <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => { setCreating(false); clearDraft(); refresh() }}>Back</button></div>
       <fieldset disabled={!canEdit}>
@@ -212,9 +217,14 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
             <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setDraft(rows => rows.filter(x => x.id !== l.id))}>Remove</button></td></tr>)}</tbody></table></div>
         <label htmlFor="transfer-reason" className="form-label">Transfer reason</label><input id="transfer-reason" required minLength={3} maxLength={200}
           className="form-control mb-2" value={reason} onChange={event => setReason(event.target.value)} />
-        <div className="d-flex gap-2 flex-wrap"><button type="button" className="btn btn-outline-secondary" disabled={!validDraft} onClick={event => submitTransfer(event, false, true)}>Save draft</button><button type="submit" className="btn btn-outline-primary" disabled={!validDraft}>Submit request</button>
-          {options.isOwner && <button type="button" className="btn btn-primary" disabled={!validDraft || draft.some(l => l.availableStock == null || Number(l.quantity) > l.availableStock)}
-            onClick={event => submitTransfer(event, true)}>Approve &amp; dispatch</button>}</div>
+        {options.isOwner && draft.length > 0 && overAvailable && <p className="small text-danger" role="status">Check available stock before dispatching.</p>}
+        <div className="d-flex gap-2 flex-wrap">
+          {options.isOwner && <button type="button" className="btn btn-primary" disabled={!validDraft || overAvailable}
+            onClick={event => submitTransfer(event, true)}>Approve &amp; dispatch</button>}
+          <button type="submit" className="btn btn-outline-primary" disabled={!validDraft}>Submit request</button>
+          <button type="button" className="btn btn-outline-secondary" disabled={!validDraft} onClick={event => submitTransfer(event, false, true)}>Save draft</button>
+        </div>
+        {options.isOwner && <p className="small mt-2 mb-0">Dispatch only when goods leave the source. Destination stock updates after receiving.</p>}
       </fieldset>
     </form>}
     {!creating && selected !== null && <>
@@ -237,6 +247,10 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
             onChange={event => { setLineId(Number(event.target.value)); setQty('') }}><option value={0}>Select product</option>{detail.lines.filter(x => x.remaining > 0).map(l => <option key={l.id} value={l.id}>{l.name} ({l.remaining} {l.unitCode})</option>)}</select>
           <label className="form-label" htmlFor="transfer-receive-qty">Quantity</label><input id="transfer-receive-qty" required type="number" min="0.001" max={line?.remaining ?? 0}
             step="0.001" className="form-control mb-2" value={qty} onChange={event => setQty(event.target.value)} />
+          {options?.isOwner && line && <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+            <small>{line.remaining} {line.unitCode} remaining</small>
+            <button type="button" className="btn btn-sm btn-outline-primary" disabled={!canEdit} onClick={() => setQty(String(line.remaining))}>Receive remaining quantity</button>
+          </div>}
           <label className="form-label" htmlFor="transfer-kind">Disposition</label><select id="transfer-kind" className="form-select mb-2" value={kind} onChange={event => setKind(event.target.value)}>
             <option value="Received">Received — sellable</option>{options?.isOwner && <><option value="Damaged">Damaged — exclude from sellable stock</option><option value="Missing">Missing — confirmed loss</option><option value="Returned">Returned — received back at source</option></>}</select>
           <label className="form-label" htmlFor="transfer-receive-reason">Reason (required for exceptions)</label><input id="transfer-receive-reason" maxLength={200} className="form-control mb-2" value={receiveReason} onChange={event => setReceiveReason(event.target.value)} />
@@ -253,7 +267,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
         <label className="form-label mb-0">Show transfers<select className="form-select" value={view} onChange={event => { setView(event.target.value as typeof view); setPage(1); setError('') }}>
           <option value="pending">Pending transfers</option><option value="transit">In-transit stock</option><option value="all">All history</option></select></label>
         <button type="button" className="btn btn-outline-secondary" onClick={refresh}>Refresh</button>
-        {options && options.locations.length > 1 && <button type="button" className="btn btn-primary" disabled={!canEdit} onClick={() => { setFrom(0); setTo(0); clearDraft(); setCreating(true) }}>New transfer</button>}
+        {options && options.locations.length > 1 && <button type="button" className="btn btn-primary" disabled={!canEdit} onClick={() => { setFrom(defaultSource); setTo(0); clearDraft(); setCreating(true) }}>New transfer</button>}
       </div>
       {view === 'transit' && <>
         <p className="small">Stock dispatched but not yet received or reconciled. These quantities are not available for sale at either location.</p>
@@ -263,7 +277,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
             <thead><tr><th>Transfer</th><th>Product</th><th>From</th><th>To</th><th>Dispatched</th><th>Remaining</th><th>In-transit value</th></tr></thead>
             <tbody>{transit.items.map(item => <tr key={item.id}>
               <td><button type="button" className="btn btn-sm btn-outline-secondary"
-                onClick={() => { setSelected(item.transferId); setKind('Received'); setNotice(''); setError('') }}>#{item.transferId}</button></td>
+                onClick={() => openTransfer(item.transferId)}>#{item.transferId}</button></td>
               <td>{item.name} · {item.unitCode}</td><td>{name(item.fromLocationId)}</td><td>{name(item.toLocationId)}</td>
               <td>{item.dispatched}</td><td>{item.remaining}</td><td>{item.remainingValue == null ? 'Unknown' : item.remainingValue.toFixed(2)}</td></tr>)}</tbody>
           </table></div>
@@ -275,7 +289,7 @@ export default function RetailStockTransfers({ businessId, userId, canOperate, i
       {view !== 'transit' && !data && !error && <p role="status">Loading transfers…</p>}
       {view !== 'transit' && data && <><div className="table-responsive"><table className="table table-sm"><thead><tr><th>Reference</th><th>From</th><th>To</th><th>Status</th><th>Action</th></tr></thead>
         <tbody>{data.items.map(item => <tr key={item.id}><td>#{item.id}</td><td>{name(item.fromLocationId)}</td><td>{name(item.toLocationId)}</td><td>{item.status}</td>
-          <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => { setSelected(item.id); setNotice(''); setError(''); setKind('Received') }}>View</button></td></tr>)}</tbody></table></div>
+          <td><button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => openTransfer(item.id)}>{options?.isOwner && item.status === 'InTransit' && access(item.toLocationId) && canEdit ? 'Receive stock' : 'View'}</button></td></tr>)}</tbody></table></div>
         {data.items.length === 0 && <p>No matching transfers.</p>}
         <div className="d-flex gap-2"><button type="button" className="btn btn-sm btn-outline-secondary" disabled={page <= 1} onClick={() => setPage(n => n - 1)}>Previous</button>
           <button type="button" className="btn btn-sm btn-outline-secondary" disabled={!data.hasMore} onClick={() => setPage(n => n + 1)}>Next</button></div></>}

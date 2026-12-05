@@ -8,9 +8,48 @@ namespace BusinessSaas.Api.Features;
 // own module without changing Retail endpoints or Retail tables.
 public static class RetailModule
 {
-    // Explicit, isolated acceptance host; do not relax identity, database or HTTPS rules.
-    internal static bool PilotEnabled(IWebHostEnvironment environment) =>
-        environment.IsDevelopment() || environment.IsEnvironment("RetailAcceptance");
+    // FOOD-01 has a permanent seeded identity and an immutable parent/code.
+    internal const long FoodSnacksSubtypeId = 101;
+    internal const string FoodTypeCode = "RESTAURANT";
+
+    // Existing tenants retain workspace access when new provisioning is paused.
+    internal static IQueryable<Business> Workspaces(AppDbContext db) =>
+        from business in db.Businesses.AsNoTracking()
+        join type in db.BusinessTypes.AsNoTracking() on business.BusinessTypeId equals type.Id
+        where type.Code == "RETAIL" ||
+            (type.Code == FoodTypeCode && business.BusinessSubtypeId == FoodSnacksSubtypeId)
+        select business;
+
+    internal static bool FoodSnacksProvisioningEnabled(IWebHostEnvironment environment, IConfiguration config) =>
+        ReleaseEnabled(environment, config) && InventoryPolicy.UntrackedEnabled(config);
+
+    // Explicit host release; the isolated acceptance environment retains its separate startup guard.
+    // Set RetailRelease:Enabled before startup and restart the host when changing it.
+    internal static bool ReleaseEnabled(IWebHostEnvironment environment, IConfiguration config) =>
+        environment.IsDevelopment() || environment.IsEnvironment("RetailAcceptance") ||
+        ((environment.IsProduction() || environment.IsStaging()) && config.GetValue<bool>("RetailRelease:Enabled"));
+
+    internal static void ValidateReleaseConfiguration(IWebHostEnvironment environment, IConfiguration config)
+    {
+        if ((!environment.IsProduction() && !environment.IsStaging()) || !ReleaseEnabled(environment, config))
+            return;
+
+        // A released retail host must support the full cash lifecycle; never silently
+        // post unlinked cash or create sessions that cannot be closed.
+        if (!config.GetValue<bool>("RetailCashRegister:OpeningEnabled") ||
+            !config.GetValue<bool>("RetailCashRegister:LinkingEnabled") ||
+            !config.GetValue<bool>("RetailCashRegister:ClosingEnabled"))
+            throw new InvalidOperationException("Retail release requires OpeningEnabled, LinkingEnabled and ClosingEnabled cash register settings.");
+
+        if (config.GetValue<bool>("RetailCredit:PostingEnabled") &&
+            !config.GetValue<bool>("RetailCredit:CollectionsEnabled"))
+            throw new InvalidOperationException("RetailCredit:PostingEnabled requires RetailCredit:CollectionsEnabled.");
+
+        if ((config.GetValue<bool>("RetailExchanges:PostingEnabled") ||
+             config.GetValue<bool>("RetailCredit:ReturnsEnabled")) &&
+            !config.GetValue<bool>("RetailReturns:PostingEnabled"))
+            throw new InvalidOperationException("Exchange and credit return release requires RetailReturns:PostingEnabled.");
+    }
 
     public static void MapRetailModule(this WebApplication app)
     {
@@ -21,7 +60,7 @@ public static class RetailModule
         app.MapRetailStockEndpoints();
         app.MapRetailAdjustmentEndpoints();
         app.MapRetailPurchaseEndpoints();
-        if (PilotEnabled(app.Environment))
+        if (ReleaseEnabled(app.Environment, app.Configuration))
         {
             app.MapRetailCashSales();
             app.MapRetailHeldBills();

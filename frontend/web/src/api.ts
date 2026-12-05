@@ -35,6 +35,7 @@ export interface StaffMember {
   email: string
   roleCode: 'Owner' | 'Manager' | 'Cashier'
   locationIds: number[]
+  isActive?: boolean
 }
 
 export interface RetailDashboard {
@@ -44,6 +45,8 @@ export interface RetailDashboard {
     name: string
     typeCode: string
     typeName: string
+    retailWorkspace?: boolean
+    businessSubtypeId?: number | null
     currencyCode: string
     countryCode: string
     timeZoneId: string

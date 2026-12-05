@@ -109,10 +109,14 @@ public sealed class RetailPurchaseTests
                 lines = new[] { new { productId, quantity = -1m, unitCost = 80m } }
             })).StatusCode);
 
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Send(owner, orders, new { locationId, supplierId,
+                requestKey = "purchase-null-line-regression", lines = new object?[] { null } })).StatusCode);
+
         var keyedOrder = new
         {
             locationId, supplierId, requestKey = "purchase-order-retry-20261116",
-            lines = new[] { new { productId, quantity = 100m, unitCost = 80m } }
+            lines = new[] { new { productId, quantity = 100m, unitCost = 80m, expectedSalePrice = 150m, proposedSalePrice = 170m } }
         };
         var orderId = await CreateId(manager, orders, keyedOrder);
         var retryOrder = await Send(manager, orders, keyedOrder);
@@ -143,6 +147,8 @@ public sealed class RetailPurchaseTests
         var orderLineId = before.GetProperty("lines")[0].GetProperty("id").GetInt64();
         Assert.Equal("Draft", before.GetProperty("status").GetString());
         Assert.Equal("PCS", before.GetProperty("lines")[0].GetProperty("unitCode").GetString());
+        Assert.Equal(150m, before.GetProperty("lines")[0].GetProperty("salePrice").GetDecimal());
+        Assert.Equal(170m, before.GetProperty("lines")[0].GetProperty("proposedSalePrice").GetDecimal());
 
         Assert.Equal(HttpStatusCode.OK,
             (await Send(owner, orderPath + "/approve", new { })).StatusCode);
@@ -154,6 +160,10 @@ public sealed class RetailPurchaseTests
             (await Send(manager, receipts, new
             {
                 lines = new[] { new { purchaseOrderLineId = orderLineId, quantity = 40m } }
+            })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await Send(manager, receipts, new {
+                requestKey = "receiving-null-line-regression", lines = new object?[] { null }
             })).StatusCode);
         var keyedReceipt40 = new
         {
@@ -186,6 +196,7 @@ public sealed class RetailPurchaseTests
         Assert.Equal(40m, draftLine.GetProperty("quantity").GetDecimal());
         Assert.Equal(0m, beforePost.GetProperty("lines")[0]
             .GetProperty("receivedQuantity").GetDecimal());
+        Assert.Equal(150m, beforePost.GetProperty("lines")[0].GetProperty("salePrice").GetDecimal());
 
         Assert.Equal(HttpStatusCode.OK,
             (await Send(manager, receipts + "/" + receipt40 + "/post", new { })).StatusCode);
@@ -198,6 +209,19 @@ public sealed class RetailPurchaseTests
         Assert.Equal("Approved", partial.GetProperty("status").GetString());
         Assert.Equal(40m, partial.GetProperty("lines")[0].GetProperty("receivedQuantity").GetDecimal());
         Assert.Equal(60m, partial.GetProperty("lines")[0].GetProperty("remainingQuantity").GetDecimal());
+        Assert.Equal(170m, partial.GetProperty("lines")[0].GetProperty("salePrice").GetDecimal());
+        var priceAudit = partial.GetProperty("receivings")[0].GetProperty("lines")[0];
+        Assert.Equal("Applied", priceAudit.GetProperty("salePriceOutcome").GetString());
+        Assert.Equal(150m, priceAudit.GetProperty("previousSalePrice").GetDecimal());
+        Assert.Equal(170m, priceAudit.GetProperty("resultingSalePrice").GetDecimal());
+        // A newer master price must survive later partial receiving and a replay.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var product = await db.RetailProducts.SingleAsync(x => x.BusinessId == businessId && x.Id == productId);
+            product.SalePrice = 180m;
+            await db.SaveChangesAsync();
+        }
 
         Assert.Equal(HttpStatusCode.Conflict,
             (await Send(owner, receipts,
@@ -221,6 +245,7 @@ public sealed class RetailPurchaseTests
         var completed = await owner.GetFromJsonAsync<JsonElement>(orderPath);
         Assert.Equal("Closed", completed.GetProperty("status").GetString());
         Assert.Equal(100m, completed.GetProperty("lines")[0].GetProperty("receivedQuantity").GetDecimal());
+        Assert.Equal(180m, completed.GetProperty("lines")[0].GetProperty("salePrice").GetDecimal());
         Assert.Equal(0m, completed.GetProperty("lines")[0].GetProperty("remainingQuantity").GetDecimal());
 
         Assert.Equal(HttpStatusCode.Conflict,
@@ -284,15 +309,20 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(reconciliationUrl)).StatusCode);
 
         var sales = $"/api/businesses/{businessId}/cash-sales";
-        var cashSale = new { locationId, productId, quantity = 3, expectedUnitPrice = 150m,
-            tendered = 500m, requestKey = "cash-receipt-retry-001" };
+        var cashSale = new { locationId, productId, quantity = 3, expectedUnitPrice = 180m,
+            tendered = 600m, requestKey = "cash-receipt-retry-001" };
         Assert.Equal(HttpStatusCode.NotFound, (await Send(other, sales, cashSale)).StatusCode);
         var lookup = await cashier.GetFromJsonAsync<JsonElement>($"{sales}/products?locationId={locationId}&search=RICE");
         Assert.Equal(productId, lookup[0].GetProperty("id").GetInt64());
+        Assert.Equal(180m, lookup[0].GetProperty("salePrice").GetDecimal());
+        using var stalePrice = await Send(cashier, sales, cashSale with { expectedUnitPrice = 150m });
+        Assert.Equal(HttpStatusCode.BadRequest, stalePrice.StatusCode);
+        Assert.Equal("CASH_SALE_BASKET_CHANGED",
+            (await stalePrice.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var postedSale = await Send(cashier, sales, cashSale);
         Assert.Equal(HttpStatusCode.OK, postedSale.StatusCode);
         var receipt = await postedSale.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(450m, receipt.GetProperty("total").GetDecimal());
+        Assert.Equal(540m, receipt.GetProperty("total").GetDecimal());
         var receiptByIdPath = $"{sales}/receipts/{receipt.GetProperty("id").GetInt64()}?locationId={locationId}";
         var savedReceipt = await cashier.GetFromJsonAsync<JsonElement>(receiptByIdPath);
         Assert.Equal(receipt.GetProperty("id").GetInt64(), savedReceipt.GetProperty("id").GetInt64());
@@ -315,7 +345,7 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(businessHistoryPath)).StatusCode);
         var businessReceiptPath = $"{sales}/business-receipts/{receipt.GetProperty("id").GetInt64()}?locationId={locationId}";
         var businessReceipt = await owner.GetFromJsonAsync<JsonElement>(businessReceiptPath);
-        Assert.Equal(450m, businessReceipt.GetProperty("total").GetDecimal());
+        Assert.Equal(540m, businessReceipt.GetProperty("total").GetDecimal());
         Assert.Equal(DateTimeKind.Utc, businessReceipt.GetProperty("postedAtUtc").GetDateTime().Kind);
         var localSaleDate = businessReceipt.GetProperty("postedAtUtc").GetDateTime().AddMinutes(330).Date;
         var datedHistory = await owner.GetFromJsonAsync<JsonElement>(
@@ -327,7 +357,7 @@ public sealed class RetailPurchaseTests
         var reportPath = $"{sales}/daily-report?locationId={locationId}&date={localSaleDate:yyyy-MM-dd}";
         var report = await owner.GetFromJsonAsync<JsonElement>(reportPath);
         Assert.Equal(1, report.GetProperty("totals")[0].GetProperty("receiptCount").GetInt32());
-        Assert.Equal(450m, report.GetProperty("totals")[0].GetProperty("salesTotal").GetDecimal());
+        Assert.Equal(540m, report.GetProperty("totals")[0].GetProperty("salesTotal").GetDecimal());
         Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(reportPath)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(reportPath)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(businessReceiptPath)).StatusCode);
@@ -339,7 +369,7 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.Conflict, (await Send(cashier, sales,
             cashSale with { quantity = 2 })).StatusCode);
         var insufficientStock = await Send(cashier, sales,
-            cashSale with { requestKey = "cash-out-of-stock-001", quantity = 98, tendered = 15000m });
+            cashSale with { requestKey = "cash-out-of-stock-001", quantity = 98, tendered = 20000m });
         Assert.Equal(HttpStatusCode.BadRequest, insufficientStock.StatusCode);
         var stockReview = await insufficientStock.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("CASH_SALE_BASKET_CHANGED", stockReview.GetProperty("code").GetString());
@@ -368,7 +398,7 @@ public sealed class RetailPurchaseTests
             name = "Cooking oil", sku = "OIL-01", categoryId, unitId, salePrice = 40m, taxClassification = ""
         });
         var basket = new { locationId, requestKey = "cash-two-products-001", tendered = 400m,
-            lines = new[] { new { productId, quantity = 2, expectedUnitPrice = 150m },
+            lines = new[] { new { productId, quantity = 2, expectedUnitPrice = 180m },
                             new { productId = oilId, quantity = 1, expectedUnitPrice = 40m } } };
         Assert.Equal(HttpStatusCode.BadRequest, (await Send(cashier, sales, basket)).StatusCode);
         using (var scope = factory.Services.CreateScope())
@@ -384,7 +414,7 @@ public sealed class RetailPurchaseTests
         var basketResult = await Send(cashier, sales, basket);
         basketResult.EnsureSuccessStatusCode();
         var basketReceipt = await basketResult.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(340m, basketReceipt.GetProperty("total").GetDecimal());
+        Assert.Equal(400m, basketReceipt.GetProperty("total").GetDecimal());
         Assert.Equal(2, basketReceipt.GetProperty("lines").GetArrayLength());
         (await Send(cashier, sales, basket)).EnsureSuccessStatusCode();
         var last = await cashier.GetFromJsonAsync<JsonElement>($"{sales}/latest?locationId={locationId}");
@@ -401,11 +431,11 @@ public sealed class RetailPurchaseTests
 
         // Fractional base-unit POS sale uses the same 3-decimal stock ledger precision as receiving.
         var fractionSale = new { locationId, productId, quantity = 0.125m,
-            expectedUnitPrice = 150m, tendered = 20m, requestKey = "cash-fractional-20261123" };
+            expectedUnitPrice = 180m, tendered = 25m, requestKey = "cash-fractional-20261123" };
         var fractionResponse = await Send(cashier, sales, fractionSale);
         Assert.Equal(HttpStatusCode.OK, fractionResponse.StatusCode);
         var fractionReceipt = await fractionResponse.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(18.75m, fractionReceipt.GetProperty("total").GetDecimal());
+        Assert.Equal(22.50m, fractionReceipt.GetProperty("total").GetDecimal());
         Assert.Equal(0.125m, fractionReceipt.GetProperty("lines")[0].GetProperty("quantity").GetDecimal());
         var replayFraction = await Send(cashier, sales, fractionSale);
         Assert.Equal(HttpStatusCode.OK, replayFraction.StatusCode);
@@ -709,6 +739,12 @@ public sealed class RetailPurchaseTests
         Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, returnsPath,
             purchaseReturn with { quantity = 2m })).StatusCode);
         var accountPath = receipts + "/" + receipt40 + "/supplier-account";
+        var beforeInvoice = await owner.GetFromJsonAsync<JsonElement>(accountPath);
+        Assert.Equal(3200m, beforeInvoice.GetProperty("receivedValue").GetDecimal());
+        var pendingCredit = Assert.Single(beforeInvoice.GetProperty("returns").EnumerateArray());
+        Assert.Equal(returnedId, pendingCredit.GetProperty("id").GetInt64());
+        Assert.Equal("PCS", pendingCredit.GetProperty("unitCode").GetString());
+        Assert.Equal(80m, pendingCredit.GetProperty("expectedCredit").GetDecimal());
         var invoice = new { kind = "Invoice", amount = 3200m, reference = "SUP-INV-001",
             requestKey = "supplier-invoice-test-001", purchaseReturnId = (long?)null, expectedOutstanding = 0m, confirmed = true };
         Assert.Equal(HttpStatusCode.NotFound, (await Send(other, accountPath, invoice)).StatusCode);
@@ -728,6 +764,14 @@ public sealed class RetailPurchaseTests
             { requestKey = "supplier-payment-test-002", reference = "BANK-002", amount = 1121m, expectedOutstanding = 1120m })).StatusCode);
         var account = await owner.GetFromJsonAsync<JsonElement>(accountPath);
         Assert.Equal(1120m, account.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(3200m, account.GetProperty("receivedValue").GetDecimal());
+        Assert.Empty(account.GetProperty("returns").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, accountPath, credit with {
+            requestKey = "supplier-credit-duplicate-return", reference = "SUP-CN-002", expectedOutstanding = 1120m
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, accountPath, payment with {
+            requestKey = "supplier-payment-stale-balance", reference = "BANK-STALE", amount = 100m, expectedOutstanding = 3120m
+        })).StatusCode);
         var supplierLedger = $"/api/businesses/{businessId}/suppliers/{supplierId}/ledger";
         var ledger = await owner.GetFromJsonAsync<JsonElement>(supplierLedger);
         Assert.Equal(1120m, ledger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
@@ -747,6 +791,196 @@ public sealed class RetailPurchaseTests
             Assert.Equal(40m, await db.RetailReceivingLines.Where(x => x.Id == receivingLineId)
                 .Select(x => x.Quantity).SingleAsync());
         }
+
+        // The master price was updated after the original order. A new order must
+        // reject that stale proposal without consuming its request key.
+        var draftRequest = keyedOrder with { requestKey = "purchase-edit-draft-001" };
+        using (var staleDraft = await Send(owner, orders, draftRequest))
+        {
+            Assert.Equal(HttpStatusCode.Conflict, staleDraft.StatusCode);
+            Assert.Equal("PURCHASE_SALE_PRICE_CHANGED",
+                (await staleDraft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
+        var draftOrderId = await CreateId(owner, orders, draftRequest with {
+            lines = new[] { draftRequest.lines[0] with { expectedSalePrice = 180m, proposedSalePrice = 190m } }
+        });
+        var draftPath = orders + "/" + draftOrderId;
+        var draftDetail = await owner.GetFromJsonAsync<JsonElement>(draftPath);
+        var draftLineId = draftDetail.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var draftChange = new { lines = new[] { new { lineId = draftLineId, quantity = 12m, unitCost = 90m,
+            expectedQuantity = 100m, expectedUnitCost = 80m } } };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(other, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, draftPath + "/draft", new {
+            lines = new[] { draftChange.lines[0] with { quantity = 13m } }
+        })).StatusCode);
+        var edited = (await owner.GetFromJsonAsync<JsonElement>(draftPath)).GetProperty("lines")[0];
+        Assert.Equal(12m, edited.GetProperty("orderedQuantity").GetDecimal());
+        Assert.Equal(90m, edited.GetProperty("unitCost").GetDecimal());
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, draftPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, draftPath + "/draft", draftChange)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, draftPath + "/approve", new { })).StatusCode);
+        Assert.Equal("Cancelled", (await owner.GetFromJsonAsync<JsonElement>(draftPath)).GetProperty("status").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orderPath + "/cancel", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, orderPath + "/draft", draftChange)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailReceivings.AnyAsync(x => x.BusinessId == businessId && x.PurchaseOrderId == draftOrderId));
+        }
+
+        var directBox = await CreateId(owner, $"/api/businesses/{businessId}/units", new { code = "DBOX", name = "Direct purchase box" });
+        var directProduct = await CreateId(owner, $"/api/businesses/{businessId}/products", new {
+            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 150m, taxClassification = "",
+            conversions = new[] { new { unitId = directBox, factor = 10m } }
+        });
+        var direct = new { locationId, supplierId, requestKey = "direct-purchase-test-001",
+            lines = new[] {
+                new { productId = directProduct, quantity = 1m, unitCost = 800m, unitId = (long?)directBox, expectedFactor = (decimal?)10m, expectedSalePrice = 150m, proposedSalePrice = 175m },
+                new { productId = directProduct, quantity = 2m, unitCost = 90m, unitId = (long?)null, expectedFactor = (decimal?)null, expectedSalePrice = 150m, proposedSalePrice = 175m }
+            },
+            directInvoice = new { reference = "DIRECT-INV-001", paidAmount = 300m, paymentReference = "DIRECT-PAY-001", confirmed = true } };
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(manager, orders, direct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            directInvoice = direct.directInvoice with { paidAmount = 981m }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            lines = new[] { direct.lines[0], direct.lines[0] }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            lines = new[] { direct.lines[1], direct.lines[1] }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, orders, direct with {
+            lines = new[] { direct.lines[0], direct.lines[1] with { proposedSalePrice = 176m } }
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
+            lines = direct.lines.Select(x => x with { expectedSalePrice = 149m }).ToArray()
+        })).StatusCode);
+        var directId = await CreateId(owner, orders, direct);
+        var directReplay = await Send(owner, orders, direct with { lines = direct.lines.Reverse().ToArray() });
+        Assert.Equal(HttpStatusCode.OK, directReplay.StatusCode);
+        Assert.Equal(directId, (await directReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
+            requestKey = "direct-purchase-duplicate-invoice"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, orders, direct with {
+            directInvoice = direct.directInvoice with { paidAmount = 200m }
+        })).StatusCode);
+        var directDetail = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId);
+        Assert.Equal("Closed", directDetail.GetProperty("status").GetString());
+        var directReceipt = Assert.Single(directDetail.GetProperty("receivings").EnumerateArray());
+        Assert.Equal("Posted", directReceipt.GetProperty("status").GetString());
+        Assert.All(directDetail.GetProperty("lines").EnumerateArray(), x =>
+            Assert.Equal(175m, x.GetProperty("salePrice").GetDecimal()));
+        var directPriceAudit = Assert.Single(directReceipt.GetProperty("lines").EnumerateArray()
+            .Where(x => x.GetProperty("salePriceOutcome").ValueKind == JsonValueKind.String));
+        Assert.Equal("Applied", directPriceAudit.GetProperty("salePriceOutcome").GetString());
+        Assert.Equal(150m, directPriceAudit.GetProperty("previousSalePrice").GetDecimal());
+        Assert.Equal(175m, directPriceAudit.GetProperty("resultingSalePrice").GetDecimal());
+        var directAccount = await owner.GetFromJsonAsync<JsonElement>(orders + "/" + directId + "/receivings/" +
+            directReceipt.GetProperty("id").GetInt64() + "/supplier-account");
+        Assert.Equal(980m, directAccount.GetProperty("receivedValue").GetDecimal());
+        Assert.Equal(980m, directAccount.GetProperty("billed").GetDecimal());
+        Assert.Equal(300m, directAccount.GetProperty("paid").GetDecimal());
+        Assert.Equal(680m, directAccount.GetProperty("outstanding").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == directProduct);
+            Assert.Equal(12m, balance.Quantity);
+            Assert.Equal(980m, balance.InventoryValue);
+            var directMovements = await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.ProductId == directProduct).ToListAsync();
+            Assert.Equal(2, directMovements.Count);
+            Assert.Equal(12m, directMovements.Sum(x => x.QuantityChange));
+            Assert.Equal(980m, directMovements.Sum(x => x.MovementValue));
+        }
+
+        // Returning a carton uses the captured receiving factor and rate,
+        // even after the product conversion is changed.
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, $"/api/businesses/{businessId}/products/" + directProduct, new {
+            name = "Direct purchase rice", sku = "DIRECT-RICE", categoryId, unitId, salePrice = 160m,
+            taxClassification = "", isActive = true, conversions = new[] { new { unitId = directBox, factor = 8m } }
+        })).StatusCode);
+        var directReceiptPath = orders + "/" + directId + "/receivings/" + directReceipt.GetProperty("id").GetInt64();
+        var directReturnPath = directReceiptPath + "/returns";
+        var directReturnLines = (await owner.GetFromJsonAsync<JsonElement>(directReturnPath)).GetProperty("lines").EnumerateArray().ToArray();
+        var boxReturnLine = directReturnLines.Single(x => x.GetProperty("unitCode").GetString() == "DBOX");
+        Assert.Equal(10m, boxReturnLine.GetProperty("factor").GetDecimal());
+        Assert.Equal(800m, boxReturnLine.GetProperty("unitCost").GetDecimal());
+        Assert.Equal("PCS", boxReturnLine.GetProperty("baseUnitCode").GetString());
+        var directReturnRequest = new { receivingLineId = boxReturnLine.GetProperty("id").GetInt64(),
+            quantity = 1m, expectedReturned = 0m, requestKey = "direct-box-return-test-001", reason = "Return original carton" };
+        using var directBoxReturn = await Send(owner, directReturnPath, directReturnRequest);
+        Assert.Equal(HttpStatusCode.OK, directBoxReturn.StatusCode);
+        var directBoxReturnId = (await directBoxReturn.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var priceHistoryPath = $"/api/businesses/{businessId}/purchase-price-history?locationId={locationId}&supplierId={supplierId}&productIds={directProduct}";
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(priceHistoryPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(priceHistoryPath)).StatusCode);
+        var priceHistory = await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath);
+        var lastPrice = Assert.Single(priceHistory.GetProperty("items").EnumerateArray());
+        Assert.Equal(supplierId, lastPrice.GetProperty("supplierId").GetInt64());
+        Assert.Equal(2m, lastPrice.GetProperty("quantity").GetDecimal());
+        Assert.Equal(90m, lastPrice.GetProperty("baseRate").GetDecimal());
+        Assert.Equal(180m, lastPrice.GetProperty("amount").GetDecimal());
+        var priceHistoryProduct = Assert.Single(priceHistory.GetProperty("products").EnumerateArray());
+        Assert.Equal(2m, priceHistoryProduct.GetProperty("stock").GetDecimal());
+        Assert.Equal(160m, priceHistoryProduct.GetProperty("salePrice").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await manager.GetAsync(priceHistoryPath)).StatusCode);
+        var priceComparison = await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath + "&compare=true");
+        Assert.Single(priceComparison.GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReturnPath, directReturnRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(owner, directReturnPath, directReturnRequest with {
+            requestKey = "direct-box-return-excess-001", expectedReturned = 1m
+        })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.SingleAsync(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == directProduct);
+            Assert.Equal(2m, balance.Quantity);
+            Assert.Equal(163.33m, balance.InventoryValue);
+            var movement = await db.RetailStockMovements.SingleAsync(x => x.BusinessId == businessId &&
+                x.SourceType == "PurchaseReturn" && x.SourceId == directBoxReturnId);
+            Assert.Equal(-10m, movement.QuantityChange);
+            Assert.Equal(-816.67m, movement.MovementValue);
+        }
+        var afterBoxReturn = await owner.GetFromJsonAsync<JsonElement>(directReceiptPath + "/supplier-account");
+        Assert.Equal(680m, afterBoxReturn.GetProperty("outstanding").GetDecimal());
+        var boxCredit = Assert.Single(afterBoxReturn.GetProperty("returns").EnumerateArray());
+        Assert.Equal(800m, boxCredit.GetProperty("expectedCredit").GetDecimal());
+        var boxCreditRequest = new { kind = "CreditNote", amount = 800m, reference = "DIRECT-CN-001",
+            requestKey = "direct-box-credit-test-001", purchaseReturnId = directBoxReturnId, expectedOutstanding = 680m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReceiptPath + "/supplier-account", boxCreditRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(owner, directReceiptPath + "/supplier-account", boxCreditRequest)).StatusCode);
+        Assert.Equal(-120m, (await owner.GetFromJsonAsync<JsonElement>(directReceiptPath + "/supplier-account"))
+            .GetProperty("outstanding").GetDecimal());
+
+        var comparisonSupplierId = await CreateId(owner, $"/api/businesses/{businessId}/suppliers",
+            new { name = "Comparison supplier", phone = "9999999987", email = "" });
+        // A later draft is not a purchase price and must never replace the posted history.
+        var comparisonOrder = new {
+            locationId, supplierId = comparisonSupplierId, requestKey = "comparison-posted-order-001",
+            lines = new[] { new { productId = directProduct, quantity = 1m, unitCost = 640m,
+                unitId = (long?)directBox, expectedFactor = (decimal?)8m } },
+            directInvoice = new { reference = "COMPARE-INV-001", paidAmount = 0m, paymentReference = "", confirmed = true }
+        };
+        await CreateId(owner, orders, comparisonOrder);
+        await CreateId(owner, orders, new {
+            locationId, supplierId = comparisonSupplierId, requestKey = "comparison-unposted-draft-001",
+            lines = new[] { new { productId = directProduct, quantity = 1m, unitCost = 1m } }
+        });
+        var allPriceRows = (await owner.GetFromJsonAsync<JsonElement>(priceHistoryPath + "&compare=true"))
+            .GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, allPriceRows.Length);
+        var comparisonRow = allPriceRows.Single(x => x.GetProperty("supplierId").GetInt64() == comparisonSupplierId);
+        Assert.Equal(80m, comparisonRow.GetProperty("baseRate").GetDecimal());
+        Assert.Equal(640m, comparisonRow.GetProperty("amount").GetDecimal());
+        Assert.Equal(8m, comparisonRow.GetProperty("factor").GetDecimal());
 
         using (var scope = factory.Services.CreateScope())
         {

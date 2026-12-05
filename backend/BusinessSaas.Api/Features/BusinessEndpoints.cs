@@ -22,16 +22,19 @@ public static class BusinessEndpoints
     internal static bool ValidMarket(string country, string currency, string timeZone) =>
         Markets.Any(x => x.Code == country && x.Currencies.Contains(currency) && x.TimeZones.Contains(timeZone));
 
-    internal static IQueryable<BusinessType> ProvisionableTypes(AppDbContext db) =>
-        db.BusinessTypes.AsNoTracking()
-            .Where(x => x.IsSupported && x.ReleaseState == "Available" && x.Code == "RETAIL");
+    internal static IQueryable<BusinessType> ProvisionableTypes(AppDbContext db, bool foodSnacksEnabled = false) =>
+        db.BusinessTypes.AsNoTracking().Where(x => x.ReleaseState == "Available" &&
+            ((x.IsSupported && x.Code == "RETAIL") ||
+            (foodSnacksEnabled && x.Code == RetailModule.FoodTypeCode &&
+                db.BusinessSubtypes.Any(s => s.Id == RetailModule.FoodSnacksSubtypeId &&
+                    s.BusinessTypeId == x.Id && s.IsActive))));
 
     public static void MapBusinessEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api").RequireAuthorization();
 
-        group.MapGet("/business-types", async (AppDbContext db) =>
-            await ProvisionableTypes(db)
+        group.MapGet("/business-types", async (AppDbContext db, IWebHostEnvironment environment, IConfiguration config) =>
+            await ProvisionableTypes(db, RetailModule.FoodSnacksProvisioningEnabled(environment, config))
                 .OrderBy(x => x.Name)
                 .Select(x => new { x.Id, x.Code, x.Name })
                 .ToListAsync());
@@ -56,6 +59,7 @@ public static class BusinessEndpoints
                               business.CurrencyCode,
                               business.TimeZoneId,
                               business.BusinessTypeId,
+                              business.BusinessSubtypeId,
                               TypeName = type.Name,
                               TypeCode = type.Code,
                               member.RoleCode
@@ -75,6 +79,7 @@ public static class BusinessEndpoints
             if (roleCode is not ("Owner" or "Manager" or "Cashier"))
                 return Results.NotFound();
 
+            var retailWorkspaces = RetailModule.Workspaces(db);
             var details = await (from business in db.Businesses.AsNoTracking()
                                  join type in db.BusinessTypes.AsNoTracking()
                                      on business.BusinessTypeId equals type.Id
@@ -87,10 +92,13 @@ public static class BusinessEndpoints
                                      business.CountryCode,
                                      business.TimeZoneId,
                                      business.CashSalesEnabled,
+                                     business.CashRegisterEnabled,
                                      business.CreditSalesEnabled,
                                      business.ReceiptAutoOpen,
                                      TypeCode = type.Code,
-                                     TypeName = type.Name
+                                     TypeName = type.Name,
+                                     business.BusinessSubtypeId,
+                                     RetailWorkspace = retailWorkspaces.Any(x => x.Id == business.Id)
                                  }).SingleAsync();
 
             var locations = await StaffLocationAccess.Locations(db, businessId, userId)
@@ -115,9 +123,9 @@ public static class BusinessEndpoints
                 x.BusinessId == businessId && x.Status == "Draft") : 0;
 
             OwnerCashSalesToday? cashSalesToday = null;
-            // Cash posting is restricted to approved pilot hosts; never present these as
+            // Cash posting requires a released host; never present these as
             // all-channel production sales or disclose financial data to cashiers.
-            if (roleCode == "Owner" && RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL")
+            if (roleCode == "Owner" && RetailModule.ReleaseEnabled(environment, config) && details.RetailWorkspace)
             {
                 var nowUtc = DateTime.UtcNow;
                 var zone = TimeZoneInfo.FindSystemTimeZoneById(details.TimeZoneId);
@@ -140,7 +148,7 @@ public static class BusinessEndpoints
             }
 
             OwnerStockAlerts? stockAlerts = null;
-            if (roleCode == "Owner" && details.TypeCode == "RETAIL" &&
+            if (roleCode == "Owner" && details.RetailWorkspace &&
                 await db.RetailProducts.AsNoTracking().AnyAsync(x =>
                     x.BusinessId == businessId && x.IsActive && x.ReorderLevel.HasValue))
             {
@@ -183,15 +191,16 @@ public static class BusinessEndpoints
 
             return Results.Ok(new { hasProducts, hasInitializedStock, pendingApprovals, cashSalesToday, stockAlerts,
                 business = details, roleCode, locations, subscription, accessStatus,
-                canOperate, cashSaleEnabled = RetailModule.PilotEnabled(environment),
-                cashRegisterRequired = RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL" &&
-                    config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
-                cashRegisterOpeningEnabled = RetailModule.PilotEnabled(environment) && details.TypeCode == "RETAIL" &&
-                    (roleCode == "Owner" || roleCode == "Cashier") && config.GetValue<bool>("RetailCashRegister:OpeningEnabled"),
-                cashPaymentEnabled = details.CashSalesEnabled,
-                creditPaymentEnabled = roleCode == "Owner" && details.TypeCode == "RETAIL" &&
+                canOperate, cashSaleEnabled = details.RetailWorkspace && RetailModule.ReleaseEnabled(environment, config),
+                cashRegisterRequired = RetailModule.ReleaseEnabled(environment, config) && details.RetailWorkspace &&
+                    details.CashRegisterEnabled && config.GetValue<bool>("RetailCashRegister:LinkingEnabled"),
+                cashRegisterOpeningEnabled = RetailModule.ReleaseEnabled(environment, config) && details.RetailWorkspace &&
+                    details.CashRegisterEnabled && (roleCode == "Owner" || roleCode == "Cashier") && config.GetValue<bool>("RetailCashRegister:OpeningEnabled"),
+                cashPaymentEnabled = details.CashSalesEnabled && (roleCode != "Manager" ||
+                    details.CashRegisterEnabled || !config.GetValue<bool>("RetailCashRegister:LinkingEnabled")),
+                creditPaymentEnabled = roleCode == "Owner" && details.RetailWorkspace &&
                     details.CreditSalesEnabled && RetailBillingSettingsEndpoints.CreditAvailable(config, environment),
-                receiptAutoOpen = details.ReceiptAutoOpen && RetailModule.PilotEnabled(environment) && OperatingSystem.IsWindows() });
+                receiptAutoOpen = details.ReceiptAutoOpen && RetailModule.ReleaseEnabled(environment, config) && OperatingSystem.IsWindows() });
         });
     }
 

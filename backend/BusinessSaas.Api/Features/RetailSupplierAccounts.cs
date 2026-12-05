@@ -45,7 +45,7 @@ internal static class RetailSupplierAccounts
                 x.PurchaseReturnId, x.RequestKey, x.PostedAtUtc)).ToListAsync(ct);
 
     internal static async Task<IResult> ReadReceiving(long businessId, long orderId, long receivingId,
-        int? page, string? requestKey, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
+        int? page, string? requestKey, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         if (page is < 1 or > 100000 || requestKey?.Length > 80) return Results.BadRequest();
         var order = await Order(db, businessId, orderId, receivingId, ct);
@@ -58,15 +58,35 @@ internal static class RetailSupplierAccounts
         var paid = await Total(query, "Payment", ct);
         var credited = await Total(query, "CreditNote", ct);
         var currency = invoice?.CurrencyCode ?? await db.Businesses.Where(x => x.Id == businessId).Select(x => x.CurrencyCode).SingleAsync(ct);
-        var returns = await Returns(db, businessId, orderId, receivingId)
-            .Where(x => !query.Any(d => d.PurchaseReturnId == x.Id))
-            .OrderBy(x => x.Id).Take(100).Select(x => new { x.Id, x.Quantity, x.Reason }).ToListAsync(ct);
+        var receivedLines = await (from l in db.RetailReceivingLines.AsNoTracking()
+                                   join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
+                                   where l.ReceivingId == receivingId && o.PurchaseOrderId == orderId
+                                   select new { l.Quantity, o.UnitCost,
+                                       PostedValue = db.RetailStockMovements.Where(m =>
+                                           m.BusinessId == businessId && m.LocationId == order.LocationId &&
+                                           m.ProductId == o.ProductId && m.SourceType == "Receiving" && m.SourceId == l.Id)
+                                           .Select(m => m.MovementValue).FirstOrDefault()
+                                   }).ToListAsync(ct);
+        // Use the actual posted receipt cost, including cumulative rounding.
+        // Legacy movements without a recorded value retain the historical-rate suggestion.
+        var receivedValue = receivedLines.Sum(x => x.PostedValue ?? StockPosting.RoundValue(x.Quantity * x.UnitCost));
+        var returnRows = await (from r in Returns(db, businessId, orderId, receivingId)
+                                join l in db.RetailReceivingLines.AsNoTracking() on r.ReceivingLineId equals l.Id
+                                join o in db.RetailPurchaseOrderLines.AsNoTracking() on l.PurchaseOrderLineId equals o.Id
+                                join p in db.RetailProducts.AsNoTracking() on o.ProductId equals p.Id
+                                join u in db.RetailUnits.AsNoTracking() on p.UnitId equals u.Id
+                                where !query.Any(d => d.PurchaseReturnId == r.Id)
+                                orderby r.Id
+                                select new { r.Id, r.Quantity, r.Reason, p.Name, UnitCode = o.SelectedUnitCode ?? u.Code, o.UnitCost })
+                                .Take(100).ToListAsync(ct);
+        var returns = returnRows.Select(x => new { x.Id, x.Quantity, x.Reason, x.Name, x.UnitCode,
+            expectedCredit = StockPosting.RoundValue(x.Quantity * x.UnitCost) }).ToList();
         var items = await Page(requestKey is null ? query : query.Where(x => x.RequestKey == requestKey), page ?? 1, ct);
-        var canPost = RetailModule.PilotEnabled(environment) &&
+        var canPost = RetailModule.ReleaseEnabled(environment, config) &&
             await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct, order.LocationId, ownerOnly: true) is null;
         await transaction.CommitAsync(ct);
         return Results.Ok(new { invoiceId = invoice?.Id, currencyCode = currency, billed = invoice?.Amount ?? 0m,
-            paid, credited, outstanding = (invoice?.Amount ?? 0m) - paid - credited, returns, canPost,
+            paid, credited, outstanding = (invoice?.Amount ?? 0m) - paid - credited, receivedValue, returns, canPost,
             items = items.Take(20), hasMore = items.Count > 20 });
     }
 
@@ -95,7 +115,7 @@ internal static class RetailSupplierAccounts
     }
 
     internal static async Task<IResult> Post(long businessId, long orderId, long receivingId,
-        DocumentRequest request, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, CancellationToken ct)
+        DocumentRequest request, ClaimsPrincipal user, AppDbContext db, IWebHostEnvironment environment, IConfiguration config, CancellationToken ct)
     {
         var key = request.RequestKey?.Trim() ?? "";
         var reference = request.Reference?.Trim().ToUpperInvariant() ?? "";
@@ -117,7 +137,7 @@ internal static class RetailSupplierAccounts
                     existing.Reference == reference && existing.PurchaseReturnId == request.PurchaseReturnId
                     ? Results.Ok(Confirmation(existing))
                     : Results.Conflict(new { message = "Document request key is already in use." });
-            if (!RetailModule.PilotEnabled(environment)) return Results.Conflict(new { message = "Supplier financial posting is not released." });
+            if (!RetailModule.ReleaseEnabled(environment, config)) return Results.Conflict(new { message = "Supplier financial posting is not released." });
             denied = await RetailMasterEndpoints.CheckAccess(db, user, businessId, true, ct, order.LocationId, ownerOnly: true);
             if (denied is not null) return denied;
             var query = Documents(db, businessId).Where(x => x.ReceivingId == receivingId);

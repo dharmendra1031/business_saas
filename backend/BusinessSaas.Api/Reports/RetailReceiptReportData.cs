@@ -1,5 +1,6 @@
 using System.Globalization;
 using BusinessSaas.Api.Data;
+using BusinessSaas.Api.Features;
 
 namespace BusinessSaas.Api.Reports;
 
@@ -12,7 +13,7 @@ public sealed record RetailReceiptHeader(
     string CustomerName, string CustomerPhone, string CustomerAddress, string LocationName, byte[]? MerchantLogo,
     string CreditDueDateText = "", string OriginalSaleNumber = "", string ReturnNumber = "",
     decimal ReturnValue = 0m, decimal NetSettlement = 0m,
-    decimal SubtotalAmount = 0m, decimal DiscountAmount = 0m);
+    decimal SubtotalAmount = 0m, decimal DiscountAmount = 0m, string PaymentSummary = "");
 
 public sealed record RetailReceiptLine(
     int LineNumber, string ProductName, decimal Quantity,
@@ -49,15 +50,36 @@ public sealed record RetailReceiptReportData(
                 line.ProductSku ?? "", line.UnitCode ?? ""))
             .ToArray();
         var credit = sale.CreditDueDate.HasValue;
-        if (exchange is not null && (credit || exchange.BusinessId != sale.BusinessId ||
-            exchange.ReplacementSaleId != sale.Id || exchange.SaleId == sale.Id || exchange.Total < 0m ||
-            exchange.NetCashSettlement != sale.Total - exchange.Total ||
-            sale.Tendered != Math.Max(0m, exchange.NetCashSettlement.GetValueOrDefault())))
+        if (exchange is not null && !RetailExchangePostingAllocation.MatchesPosted(exchange, sale))
             throw new InvalidOperationException("Posted exchange amounts require reconciliation.");
+        var mixed = exchange is null && (sale.InitialUpiAmount > 0m || credit && sale.InitialCashAmount > 0m);
+        RetailInitialPayment? payment = null;
+        if (exchange is null && (sale.InitialCashAmount.HasValue || sale.InitialUpiAmount.HasValue))
+        {
+            if (!sale.InitialCashAmount.HasValue || !sale.InitialUpiAmount.HasValue ||
+                (payment = RetailInitialPayment.TryCreate(sale.Total, sale.InitialCashAmount.Value,
+                    sale.InitialUpiAmount.Value, sale.Tendered, credit)) is null)
+                throw new InvalidOperationException("Posted payment allocations require reconciliation.");
+        }
         if (lines.Sum(x => x.LineTotal) != sale.Total || sale.DiscountAmount < 0m ||
-            (credit ? sale.Tendered != 0m || !sale.CustomerId.HasValue || string.IsNullOrWhiteSpace(sale.CustomerName)
-                    : exchange is null && sale.Tendered < sale.Total))
+            (credit ? (!mixed && sale.Tendered != 0m) || !sale.CustomerId.HasValue || string.IsNullOrWhiteSpace(sale.CustomerName)
+                    : exchange is null && !mixed && sale.Tendered < sale.Total))
             throw new InvalidOperationException("Posted receipt amounts require reconciliation.");
+        var method = exchange is not null ? "Exchange" : mixed
+            ? credit || payment!.Cash > 0m ? "Mixed" : "UPI"
+            : credit ? "Credit" : "Cash";
+        string Amount(decimal amount) => sale.CurrencyCode + " " + amount.ToString("0.00", CultureInfo.InvariantCulture);
+        var paymentSummary = mixed
+            ? "Payment at issue" + "\nCash: " + Amount(payment!.Cash) + "\nUPI: " + Amount(payment.Upi) +
+                "\nPaid: " + Amount(payment.Cash + payment.Upi) + "\nOutstanding: " + Amount(payment.Outstanding) +
+                (credit ? "\nDue date: " + sale.CreditDueDate!.Value.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) : "") +
+                "\nStatus: " + (payment.Outstanding == 0m ? "Paid" : "Partial")
+            : exchange?.ExchangeAppliedAmount is not null
+                ? "Exchange payment at issue" + "\nCredit adjustment: " + Amount(exchange.CreditAdjustmentAmount!.Value) +
+                    "\nApplied to replacement: " + Amount(exchange.ExchangeAppliedAmount.Value) +
+                    "\nUPI collected: " + Amount(Math.Max(0m, exchange.NetUpiSettlement!.Value)) +
+                    "\nUPI refunded: " + Amount(Math.Max(0m, -exchange.NetUpiSettlement.Value))
+                : "";
 
         var receiptZone = sale.TimeZoneId is null
             ? timeZone : TimeZoneInfo.FindSystemTimeZoneById(sale.TimeZoneId);
@@ -67,20 +89,20 @@ public sealed record RetailReceiptReportData(
             sale.BusinessName ?? business.Name, sale.Id.ToString(CultureInfo.InvariantCulture),
             local.ToString("dd MMM yyyy", CultureInfo.InvariantCulture),
             local.ToString("hh:mm tt", CultureInfo.InvariantCulture),
-            sale.CurrencyCode, credit ? "Credit" : exchange is not null ? "Exchange" : "Cash", sale.Total, sale.Tendered,
-            credit || exchange is not null ? 0m : sale.Tendered - sale.Total, business.ReceiptFooterText,
+            sale.CurrencyCode, method, sale.Total, sale.Tendered,
+            mixed ? payment!.Change : credit || exchange is not null ? 0m : sale.Tendered - sale.Total, business.ReceiptFooterText,
             sale.MerchantLegalName ?? "", sale.MerchantAddress ?? "", sale.MerchantPhone ?? "", sale.MerchantEmail ?? "",
             sale.CustomerName ?? "", sale.CustomerPhone ?? "", sale.CustomerAddress ?? "", sale.LocationName ?? "", sale.MerchantLogo,
             sale.CreditDueDate?.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) ?? "",
             exchange?.SaleId.ToString(CultureInfo.InvariantCulture) ?? "",
             exchange?.Id.ToString(CultureInfo.InvariantCulture) ?? "",
             exchange?.Total ?? 0m, exchange?.NetCashSettlement ?? 0m,
-            sale.Total + sale.DiscountAmount, sale.DiscountAmount);
+            sale.Total + sale.DiscountAmount, sale.DiscountAmount, paymentSummary);
         return new RetailReceiptReportData(header, lines,
             new RetailReceiptParameters(
                 business.ReceiptShowTime, business.ReceiptShowUnitPrice,
-                !credit && exchange is null && business.ReceiptShowCashReceived,
-                !credit && exchange is null && business.ReceiptShowChange,
+                exchange is null && (mixed ? payment!.Cash > 0m : !credit) && business.ReceiptShowCashReceived,
+                exchange is null && (mixed ? payment!.Cash > 0m : !credit) && business.ReceiptShowChange,
                 business.ReceiptShowFooter, business.ReceiptShowBranch,
                 business.ReceiptShowSku, business.ReceiptShowUnit,
                 business.ReceiptShowLegalName, business.ReceiptShowAddress, business.ReceiptShowPhone, business.ReceiptShowEmail,

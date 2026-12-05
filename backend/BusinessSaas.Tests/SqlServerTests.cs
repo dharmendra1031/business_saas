@@ -127,7 +127,59 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 "'IX_RetailCashReturns_BusinessId_PostedAtUtc_Id')").ToListAsync();
             Assert.Equal(3, indexes.Count);
             Assert.True(await db.Database.CanConnectAsync());
-            Assert.True(await db.BusinessTypes.AnyAsync(x => x.Code == "RETAIL" && x.IsSupported));
+            Assert.True(await db.BusinessTypes.AnyAsync(x => x.Id == 1 && x.Code == "RETAIL" && x.IsSupported));
+            Assert.Equal(15, await db.BusinessTypes.CountAsync());
+            Assert.Equal(14, await db.BusinessTypes.CountAsync(x => !x.IsSupported && x.ReleaseState == "Coming Soon"));
+            Assert.Contains("20261202080000_BusinessSubtypeFoundation", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(20, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 1 && x.IsActive));
+            Assert.Equal(6, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 2 && x.IsActive));
+            Assert.Contains("20261202090000_CompleteBusinessSubtypeCatalogue", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Contains("20261202110000_InventoryModeFoundation", await db.Database.GetAppliedMigrationsAsync());
+            Assert.Equal(3, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS [Value] FROM sys.check_constraints WHERE name IN " +
+                "('CK_Businesses_DefaultInventoryMode','CK_RetailProducts_InventoryMode','CK_RetailCashSaleLine_InventoryMode') " +
+                "AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
+            Assert.Equal(69, await db.BusinessSubtypes.CountAsync());
+            Assert.Equal(15, await db.BusinessSubtypes.Select(x => x.BusinessTypeId).Distinct().CountAsync());
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 3 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 4 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 5 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 6 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 7 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 8 && x.IsActive));
+            Assert.Equal(4, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 9 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 10 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 11 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 12 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 13 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 14 && x.IsActive));
+            Assert.Equal(3, await db.BusinessSubtypes.CountAsync(x => x.BusinessTypeId == 15 && x.IsActive));
+            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 1 && x.Code == "RET-01"));
+            Assert.True(await db.BusinessSubtypes.AnyAsync(x => x.Id == 101 && x.BusinessTypeId == 2 && x.Code == "FOOD-01" && x.Name == "Food & Snacks Shop"));
+            Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS [Value] FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('Businesses') " +
+                "AND name = 'FK_Businesses_BusinessSubtypes_BusinessSubtypeId_BusinessTypeId' AND is_disabled = 0 AND is_not_trusted = 0").SingleAsync());
+        }
+
+        // Simulate a newer schema history in the disposable CI database only.
+        // Never change a real applied migration or leave the synthetic entry behind.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            const string unknownMigration = "99991231000000_ReadinessSyntheticFutureMigration";
+            try
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"INSERT INTO [__EFMigrationsHistory] ([MigrationId], [ProductVersion]) VALUES ({unknownMigration}, {"10.0.14"})");
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, (await owner.GetAsync("/api/ready")).StatusCode);
+                Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/health")).StatusCode);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM [__EFMigrationsHistory] WHERE [MigrationId] = {unknownMigration}");
+            }
+            Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync("/api/ready")).StatusCode);
         }
 
         // Independent SQL Server contexts race on the same barcode-less identity.
@@ -162,6 +214,36 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using var admin = factory.CreateClient();
         await BusinessFlowTests.SignInProvisioningAdmin(factory.Services, admin,
             "sql-platform-admin@example.test", "sql-owner@example.test");
+
+        const string subtypePath = "/api/platform/business-subtypes";
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(subtypePath + "?businessTypeId=1")).StatusCode);
+        var retailSubtypes = await admin.GetFromJsonAsync<JsonElement>(subtypePath + "?businessTypeId=1");
+        Assert.Equal(20, retailSubtypes.GetArrayLength());
+        var subtypeCode = "QA-" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+        object SubtypePayload(long parent, string name, bool active, string? expectedName = null, bool? expectedActive = null) =>
+            new { businessTypeId = parent, code = subtypeCode, name, isActive = active,
+                reason = "SQL regression classification test", expectedName, expectedIsActive = expectedActive };
+        var subtypeName = "QA subtype " + subtypeCode;
+        var subtypeRequest = SubtypePayload(2, subtypeName, true);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, subtypePath, subtypeRequest)).StatusCode);
+        var subtypeCreated = await Post(admin, subtypePath, subtypeRequest);
+        Assert.Equal(HttpStatusCode.Created, subtypeCreated.StatusCode);
+        var subtypeId = (await subtypeCreated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, subtypePath, subtypeRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(1, subtypeName, false, subtypeName, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(2, subtypeName, false, subtypeName, true))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(admin, subtypePath + "/" + subtypeId,
+            SubtypePayload(2, subtypeName, true, subtypeName, true))).StatusCode);
+        using (var subtypeScope = factory.Services.CreateScope())
+        {
+            var subtypeDb = subtypeScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False((await subtypeDb.BusinessSubtypes.SingleAsync(x => x.Id == subtypeId)).IsActive);
+            Assert.False((await subtypeDb.BusinessTypes.SingleAsync(x => x.Id == 2)).IsSupported);
+            Assert.Equal(2, await subtypeDb.PlatformAuditEvents.CountAsync(x =>
+                x.TargetType == "BusinessSubtype" && x.TargetId == subtypeId));
+        }
 
         const string catalogue = "/api/platform/global-products";
         object CatalogueItem(string barcode, string name = "QA Catalogue item", string pack = "70g",
@@ -218,10 +300,39 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.True(audit[1].ActorUserId > 0);
         }
 
+        var eligibility = await admin.GetFromJsonAsync<JsonElement>("/api/platform/provisioning-eligibility");
+        var eligibleSubtypes = eligibility.GetProperty("subtypes").EnumerateArray().ToArray();
+        Assert.Equal(20, eligibleSubtypes.Length);
+        Assert.All(eligibleSubtypes, x => Assert.Equal(1L, x.GetProperty("businessTypeId").GetInt64()));
+        var inactiveRetail = await Post(admin, subtypePath, new
+        {
+            businessTypeId = 1, code = "QA-INACTIVE-" + Guid.NewGuid().ToString("N")[..12],
+            name = "QA inactive Retail " + Guid.NewGuid().ToString("N"), isActive = false,
+            reason = "SQL provisioning validation test"
+        });
+        Assert.Equal(HttpStatusCode.Created, inactiveRetail.StatusCode);
+        var inactiveRetailId = (await inactiveRetail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        object ProvisionWithSubtype(long? selectedSubtype, string key) => new
+        {
+            name = "SQL Retail Shop", businessTypeId = 1, businessSubtypeId = selectedSubtype,
+            countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
+            ownerEmail = "sql-owner@example.test", locationName = "Main Shop",
+            planCode = "STARTER", requestKey = key
+        };
+        foreach (var unavailable in new[] { 101L, long.MaxValue, inactiveRetailId })
+        {
+            var subtypeRejected = await Post(admin, "/api/platform/businesses",
+                ProvisionWithSubtype(unavailable, "subtype-rejection-20261202"));
+            Assert.Equal(HttpStatusCode.Conflict, subtypeRejected.StatusCode);
+            Assert.Equal("BUSINESS_SUBTYPE_NOT_AVAILABLE",
+                (await subtypeRejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        }
+
         var creation = new
         {
             name = "SQL Retail Shop",
             businessTypeId = 1,
+            businessSubtypeId = 1L,
             countryCode = "IN",
             currencyCode = "INR",
             timeZoneId = "Asia/Kolkata",
@@ -245,6 +356,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
 
         Assert.True(ids[0] > 0);
         Assert.Equal(ids[0], ids[1]);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, "/api/platform/businesses",
+            ProvisionWithSubtype(2, creation.requestKey))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(admin, "/api/platform/businesses",
+            ProvisionWithSubtype(null, creation.requestKey))).StatusCode);
         var directory = await admin.GetFromJsonAsync<JsonElement>(
             "/api/platform/businesses?search=SQL&ownerEmail=SQL-OWNER&businessTypeId=1&planCode=STARTER&status=Trial&pageSize=1");
         Assert.Equal(1, directory.GetProperty("total").GetInt32());
@@ -254,6 +369,22 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             Assert.Equal(1, await db.Businesses.CountAsync(x => x.Id == ids[0]));
+            Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+            // Test assignment and rejection in a disposable transaction, leaving the existing workflow untouched.
+            await using (var subtypeTransaction = await db.Database.BeginTransactionAsync())
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                     $"UPDATE [Businesses] SET [BusinessSubtypeId] = {2L} WHERE [Id] = {ids[0]}");
+                Assert.Equal(2L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
+                var wrongType = await Assert.ThrowsAsync<SqlException>(async () =>
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"UPDATE [Businesses] SET [BusinessSubtypeId] = {101L} WHERE [Id] = {ids[0]}");
+                });
+                Assert.Equal(547, wrongType.Number);
+                await subtypeTransaction.RollbackAsync();
+            }
+            Assert.Equal(1L, await db.Businesses.Where(x => x.Id == ids[0]).Select(x => x.BusinessSubtypeId).SingleAsync());
             Assert.Equal(1, await db.BusinessUsers.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessLocations.CountAsync(x => x.BusinessId == ids[0]));
             Assert.Equal(1, await db.BusinessSubscriptions.CountAsync(x => x.BusinessId == ids[0]));
@@ -283,11 +414,32 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(localId, (await repeated.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         var lookup = await owner.GetFromJsonAsync<JsonElement>($"/api/businesses/{ids[0]}/products?code=96385074");
         Assert.Equal(localId, lookup.GetProperty("items")[0].GetProperty("id").GetInt64());
+        Assert.Equal("BOX", lookup.GetProperty("items")[0].GetProperty("unitCode").GetString());
+        Assert.Empty(lookup.GetProperty("items")[0].GetProperty("conversions").EnumerateArray());
+        var adoptedItem = lookup.GetProperty("items")[0];
+        foreach (var equivalentBarcode in new[] { "96385074", "000096385074", "0000096385074", "00000096385074" })
+        {
+            using var duplicate = await Post(owner, $"/api/businesses/{ids[0]}/products", new
+            {
+                name = "Duplicate catalogue identity", sku = "QA-ALIAS-DUP", barcode = equivalentBarcode,
+                categoryId = adoptedItem.GetProperty("categoryId").GetInt64(),
+                unitId = adoptedItem.GetProperty("unitId").GetInt64(), salePrice = 15m
+            });
+            Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        }
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var linked = await db.RetailProducts.SingleAsync(x => x.BusinessId == ids[0] && x.GlobalProductId == activeGlobalId);
             Assert.Equal(15m, linked.SalePrice);
+            var catalogueUnit = await db.GlobalProducts.Where(x => x.Id == activeGlobalId)
+                .Select(x => x.GlobalUnitId).SingleAsync();
+            var adoptedUnit = await db.RetailUnits.SingleAsync(x => x.Id == linked.UnitId && x.BusinessId == ids[0]);
+            Assert.NotNull(catalogueUnit);
+            Assert.Equal(catalogueUnit, adoptedUnit.GlobalUnitId);
+            Assert.Equal("BOX", adoptedUnit.Code);
+            // PackSize is descriptive metadata, not a trusted conversion factor.
+            Assert.False(await db.RetailProductUnits.AnyAsync(x => x.ProductId == linked.Id));
             Assert.False(await db.RetailStockMovements.AnyAsync(x => x.ProductId == localId));
             Assert.False(await db.RetailStockBalances.AnyAsync(x => x.ProductId == localId));
         }
@@ -311,6 +463,17 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal("QA Global Group / QA Global Subgroup / QA Global Leaf",
             globalLeafPage.GetProperty("items")[0].GetProperty("path").GetString());
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.GetAsync(globalMasters + "categories")).StatusCode);
+        // Selection filtering must happen before pagination; the admin register still includes inactive masters.
+        var retiredMaster = await CreateGlobalMaster("brands", new { name = "QA Picker Retired", isActive = false });
+        var activeMaster = await CreateGlobalMaster("brands", new { name = "QA Picker Active" });
+        var masterRegister = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "brands?search=QA%20Picker");
+        Assert.Equal(2, masterRegister.GetProperty("items").GetArrayLength());
+        Assert.Contains(masterRegister.GetProperty("items").EnumerateArray(), x => x.GetProperty("id").GetInt64() == retiredMaster);
+        var selectableMasters = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "brands?search=QA%20Picker&activeOnly=true");
+        Assert.Single(selectableMasters.GetProperty("items").EnumerateArray());
+        Assert.Equal(activeMaster, selectableMasters.GetProperty("items")[0].GetProperty("id").GetInt64());
+        var rootPage = await admin.GetFromJsonAsync<JsonElement>(globalMasters + "categories?level=1&id=" + globalGroupId);
+        Assert.Equal("QA Global Group", rootPage.GetProperty("items")[0].GetProperty("path").GetString());
         var globalBrandId = await CreateGlobalMaster("brands", new { name = "QA Hierarchy Brand" });
         var globalUnitId = await CreateGlobalMaster("units", new { name = "QA Bundle", code = "QABUNDLE" });
         var classified = await Post(admin, catalogue, new { name = "QA Hierarchical product", packSize = "1",
@@ -407,7 +570,76 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.False(await db.RetailProducts.AnyAsync(x => x.BusinessId == ids[0] &&
                 (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)));
         }
-        var batch = await Post(owner, bulkUrl, BulkPayload(1));
+        // Paid quota: one slot, two new rows. The whole batch must roll back.
+        // A manual create and a global adoption then compete for that last slot.
+        long quotaPlanId;
+        int productsBeforeQuota;
+        long quotaCategoryId, quotaUnitId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            productsBeforeQuota = await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]);
+            var existing = await db.RetailProducts.SingleAsync(x => x.Id == localId);
+            quotaCategoryId = existing.CategoryId;
+            quotaUnitId = existing.UnitId;
+            var nextVersion = (await db.PublishedPlanVersions.Where(x => x.PlanCode == "STARTER")
+                .MaxAsync(x => (int?)x.Version) ?? 0) + 1;
+            var plan = new PublishedPlanVersion
+            {
+                PlanCode = "STARTER", Version = nextVersion, SourceDraftRevision = nextVersion,
+                CurrencyCode = "INR", MonthlyPrice = 100, QuarterlyPrice = 300, YearlyPrice = 1200,
+                MaxLocations = 1, MaxUsers = 10, MaxProducts = productsBeforeQuota + 1,
+                PublishedByUserId = await db.Users.Where(x => x.Email == "sql-platform-admin@example.test")
+                    .Select(x => x.Id).SingleAsync()
+            };
+            db.PublishedPlanVersions.Add(plan);
+            await db.SaveChangesAsync();
+            quotaPlanId = plan.Id;
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == ids[0]);
+            sub.Status = "Active";
+            sub.PaidPlanVersionId = quotaPlanId;
+            sub.PaidStartsAtUtc = DateTime.UtcNow.AddDays(-1);
+            sub.PaidEndsAtUtc = DateTime.UtcNow.AddDays(20);
+            await db.SaveChangesAsync();
+        }
+        var quotaBatch = await Post(owner, bulkUrl, BulkPayload(1));
+        Assert.Equal(HttpStatusCode.Conflict, quotaBatch.StatusCode);
+        Assert.Contains("product limit", await quotaBatch.Content.ReadAsStringAsync());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(productsBeforeQuota, await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]));
+            Assert.False(await db.RetailProducts.AnyAsync(x => x.BusinessId == ids[0] &&
+                (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)));
+        }
+        var quotaGlobalId = (await barcodeFixture.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var quotaRace = await Task.WhenAll(
+            Post(owner, $"/api/businesses/{ids[0]}/products", new {
+                name = "QA manual quota candidate", sku = "QA-QUOTA-MANUAL",
+                categoryId = quotaCategoryId, unitId = quotaUnitId, salePrice = 12m, taxClassification = "NONE"
+            }),
+            Post(owner, $"/api/businesses/{ids[0]}/global-products/{quotaGlobalId}/adopt", adoption));
+        Assert.Single(quotaRace.Where(x => x.StatusCode == HttpStatusCode.Created));
+        Assert.Single(quotaRace.Where(x => x.StatusCode == HttpStatusCode.Conflict));
+        // At quota, adopting an already-linked product remains idempotent.
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adoptUrl, adoption)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(productsBeforeQuota + 1, await db.RetailProducts.CountAsync(x => x.BusinessId == ids[0]));
+            var sub = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == ids[0]);
+            sub.Status = "Trial";
+            sub.PaidPlanVersionId = null;
+            sub.PaidStartsAtUtc = null;
+            sub.PaidEndsAtUtc = null;
+            await db.SaveChangesAsync();
+            // Remove only the disposable test plan; no payment or billing records use it.
+            db.PublishedPlanVersions.Remove(await db.PublishedPlanVersions.SingleAsync(x => x.Id == quotaPlanId));
+            await db.SaveChangesAsync();
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, bulkUrl, BulkPayload(1, -1m))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, bulkUrl, BulkPayload(1, 1.001m))).StatusCode);
+        var batch = await Post(owner, bulkUrl, BulkPayload(1, 0m));
         Assert.Equal(HttpStatusCode.OK, batch.StatusCode);
         var batchBody = await batch.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, batchBody.GetProperty("created").GetInt32());
@@ -422,7 +654,14 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             var localBatch = await db.RetailProducts.Where(x => x.BusinessId == ids[0] &&
                 (x.GlobalProductId == bulkAId || x.GlobalProductId == bulkBId)).ToListAsync();
             Assert.Equal(2, localBatch.Count);
-            Assert.Equal(11m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
+            foreach (var localProduct in localBatch)
+            {
+                var mappedUnit = await db.RetailUnits.SingleAsync(x => x.Id == localProduct.UnitId && x.BusinessId == ids[0]);
+                Assert.Equal(globalUnitId, mappedUnit.GlobalUnitId);
+                Assert.Equal("QABUNDLE", mappedUnit.Code);
+                Assert.False(await db.RetailProductUnits.AnyAsync(x => x.ProductId == localProduct.Id));
+            }
+            Assert.Equal(0m, localBatch.Single(x => x.GlobalProductId == bulkAId).SalePrice);
             Assert.Equal(22m, localBatch.Single(x => x.GlobalProductId == bulkBId).SalePrice);
             Assert.Single(localBatch.Select(x => x.CategoryId).Distinct());
             Assert.Single(localBatch.Select(x => x.BrandId).Distinct());
@@ -892,6 +1131,18 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var sale = await saleResponse.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(30m, sale.GetProperty("total").GetDecimal());
         Assert.Equal("SQL Retail Flow", sale.GetProperty("businessName").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal("StockManaged", await db.Businesses.Where(x => x.Id == businessId)
+                .Select(x => x.DefaultInventoryMode).SingleAsync());
+            Assert.Equal("StockManaged", await db.RetailProducts.Where(x => x.Id == productId && x.BusinessId == businessId)
+                .Select(x => x.InventoryMode).SingleAsync());
+            var postedId = sale.GetProperty("id").GetInt64();
+            Assert.Equal("StockManaged", await db.Set<RetailCashSaleLine>()
+                .Where(x => x.SaleId == postedId && x.ProductId == productId)
+                .Select(x => x.InventoryMode).SingleAsync());
+        }
         string RegisterSummary(long id) => prefix + "/cash-register/" + id + "/summary?locationId=" + locationId;
         var firstSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         Assert.Equal(100m, firstSummary.GetProperty("openingCash").GetDecimal());
@@ -1203,6 +1454,31 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             lines = new[] { new { lineId, quantity = 0.125m, restock = true } } };
         Assert.Equal(HttpStatusCode.NotFound, (await Post(cashier, returnPath, request)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, returnPath, request)).StatusCode);
+        DateTime refundTrialEnd;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            refundTrialEnd = subscription.TrialEndsAtUtc;
+            subscription.TrialEndsAtUtc = DateTime.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+        try
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await Post(owner, returnPath, request)).StatusCode);
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailCashReturns.AnyAsync(x =>
+                x.BusinessId == businessId && x.RequestKey == request.requestKey));
+        }
+        finally
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var subscription = await db.BusinessSubscriptions.SingleAsync(x => x.BusinessId == businessId);
+            subscription.TrialEndsAtUtc = refundTrialEnd;
+            await db.SaveChangesAsync();
+        }
         using var returned = await Post(owner, returnPath, request);
         Assert.Equal(HttpStatusCode.OK, returned.StatusCode);
         var returnedBody = await returned.Content.ReadFromJsonAsync<JsonElement>();
@@ -1622,6 +1898,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var creditId = creditInvoice.GetProperty("id").GetInt64();
         Assert.Equal("Credit", creditInvoice.GetProperty("paymentMethod").GetString());
         Assert.Equal(20m, creditInvoice.GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Unpaid", creditInvoice.GetProperty("paymentStatus").GetString());
         Assert.Equal(0m, creditInvoice.GetProperty("tendered").GetDecimal());
         Assert.Equal(OperatingSystem.IsWindows(), creditInvoice.GetProperty("printAvailable").GetBoolean());
         using var creditReplay = await Post(owner, creditPath, creditRequest);
@@ -1689,6 +1966,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var payment = new { requestKey = "sql-credit-payment-20261125", amount = 8m,
             expectedOutstanding = 20m, cashReceivedConfirmed = true };
         Assert.Equal(HttpStatusCode.NotFound, (await Post(cashier, paymentsPath, payment)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, paymentsPath, payment)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, paymentsPath, payment)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, paymentsPath, payment with { amount = 0m })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, paymentsPath, payment with { amount = 8.001m })).StatusCode);
@@ -1700,6 +1978,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using var collectionReplay = await Post(owner, paymentsPath, payment);
         Assert.Equal(HttpStatusCode.OK, collectionReplay.StatusCode);
         Assert.Equal(collectionId, (await collectionReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, paymentsPath, payment)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(paymentsPath + "?requestKey=" + payment.requestKey)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, paymentsPath, payment with { amount = 9m })).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, paymentsPath, payment with {
             requestKey = "sql-stale-collection-20261125" })).StatusCode);
@@ -1707,6 +1987,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(8m, partialLedger.GetProperty("totals")[0].GetProperty("paid").GetDecimal());
         Assert.Equal(12m, partialLedger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
         Assert.Equal(12m, partialLedger.GetProperty("items")[0].GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Partial", partialLedger.GetProperty("items")[0].GetProperty("paymentStatus").GetString());
+        var partialInvoiceRegister = await owner.GetFromJsonAsync<JsonElement>(prefix +
+            "/cash-sales/business-receipts?locationId=" + locationId + "&payment=All&receiptId=" + creditId);
+        var partialInvoiceRow = Assert.Single(partialInvoiceRegister.GetProperty("items").EnumerateArray());
+        Assert.Equal("Partial", partialInvoiceRow.GetProperty("paymentStatus").GetString());
+        Assert.Equal(8m, partialInvoiceRow.GetProperty("netSettledAmount").GetDecimal());
+        Assert.Equal(12m, partialInvoiceRow.GetProperty("outstanding").GetDecimal());
         var outstandingPath = prefix + "/customers/outstanding-report";
         var outstandingReport = await owner.GetFromJsonAsync<JsonElement>(outstandingPath);
         var aging = outstandingReport.GetProperty("totals")[0];
@@ -2132,6 +2419,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Single(adjustmentRace, x => x.StatusCode == HttpStatusCode.Conflict);
         var fullyReturned = await owner.GetFromJsonAsync<JsonElement>(creditReturnPath + "?locationId=" + locationId);
         Assert.Equal(0m, fullyReturned.GetProperty("outstanding").GetDecimal());
+        Assert.Equal("Paid", fullyReturned.GetProperty("paymentStatus").GetString());
+        Assert.Equal(0m, fullyReturned.GetProperty("netSettledAmount").GetDecimal());
         var cashAfterCreditReturn = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(ownerRegisterId));
         Assert.Equal(cashBeforeCreditReturn.GetProperty("expectedCash").GetDecimal(), cashAfterCreditReturn.GetProperty("expectedCash").GetDecimal());
         Assert.Equal(cashBeforeCreditReturn.GetProperty("cashRefunds").GetDecimal(), cashAfterCreditReturn.GetProperty("cashRefunds").GetDecimal());
@@ -2269,6 +2558,312 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                     x.LocationId == location && x.ProductId == packProductId).SumAsync(x => x.QuantityChange));
             }
         }
+        // Practical unit acceptance: all documents are created through the existing APIs.
+        // Use independent products and exact base cost to verify both quantity and value.
+        foreach (var (key, baseCode, packCode, factor, orderedQty, soldQty, returnedQty) in new[]
+        {
+            ("WHEAT", "WHTKG", "WHTQTL", 100m, 10m, 5m, 1m),
+            ("RICE", "UAKG", "UABAG", 25m, 10m, 2.5m, 1m),
+            ("BISCUIT", "UAPCS", "UABOX", 24m, 5m, 7m, 1m),
+            ("OIL", "UALTR", "UATIN", 15m, 10m, 2.75m, 1m),
+            ("CLOTH", "UAMTR", "UAROLL", 100m, 5m, 3.5m, 1m),
+            ("EGG", "UAEACH", "UATRAY", 30m, 10m, 12m, 1m),
+            ("LOOSE", "UALOOSEKG", "", 1m, 12.750m, 0.625m, 1.25m)
+        })
+        {
+            var baseCost = key == "WHEAT" ? 25m : 10m;
+            var baseSalePrice = key == "WHEAT" ? 30m : 20m;
+            var practicalBaseId = await Created(prefix + "/units", new { name = "QA " + baseCode, code = baseCode });
+            long? practicalPackId = packCode.Length == 0 ? null :
+                await Created(prefix + "/units", new { name = "QA " + packCode, code = packCode });
+            var practicalProductId = await Created(prefix + "/products", new
+            {
+                name = "Unit acceptance " + key, sku = "UA-" + key, categoryId, unitId = practicalBaseId,
+                salePrice = baseSalePrice, taxClassification = "", isActive = true,
+                conversions = practicalPackId.HasValue
+                    ? new[] { new { unitId = practicalPackId.Value, factor, salePrice = key == "WHEAT" ? (decimal?)2800m : null } }
+                    : []
+            });
+            var practicalOrderId = await Created(purchasePath, new
+            {
+                locationId, supplierId, requestKey = "sql-unit-order-" + key,
+                lines = new[] { new { productId = practicalProductId, quantity = orderedQty,
+                    unitCost = factor * baseCost, unitId = practicalPackId,
+                    expectedFactor = practicalPackId.HasValue ? (decimal?)factor : null,
+                    expectedBaseUnitCode = baseCode } }
+            });
+            var practicalOrderPath = purchasePath + "/" + practicalOrderId;
+            var practicalOrder = (await owner.GetFromJsonAsync<JsonElement>(practicalOrderPath)).GetProperty("lines")[0];
+            Assert.Equal(orderedQty * factor, practicalOrder.GetProperty("baseOrderedQuantity").GetDecimal());
+            Assert.Equal(practicalPackId.HasValue ? packCode : baseCode, practicalOrder.GetProperty("unitCode").GetString());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalOrderPath + "/approve", new { })).StatusCode);
+            var practicalReceivePath = practicalOrderPath + "/receivings";
+
+            async Task VerifyPracticalStock(decimal expectedQuantity, int movements)
+            {
+                using var scope = factory.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                    x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == practicalProductId);
+                Assert.Equal(expectedQuantity, balance.Quantity);
+                Assert.Equal(expectedQuantity * baseCost, balance.InventoryValue);
+                var ledger = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                    x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == practicalProductId).ToListAsync();
+                Assert.Equal(movements, ledger.Count);
+                Assert.Equal(expectedQuantity, ledger.Sum(x => x.QuantityChange));
+                Assert.Equal(expectedQuantity * baseCost, ledger.Sum(x => x.MovementValue));
+            }
+            async Task<string> DraftPracticalReceipt(decimal quantity, string suffix)
+            {
+                var id = await Created(practicalReceivePath, new
+                {
+                    requestKey = "sql-unit-receive-" + key + suffix,
+                    lines = new[] { new { purchaseOrderLineId = practicalOrder.GetProperty("id").GetInt64(), quantity } }
+                });
+                return practicalReceivePath + "/" + id;
+            }
+            async Task PostPracticalReceipt(string receiptPath)
+            {
+                Assert.Equal(HttpStatusCode.OK, (await Post(owner, receiptPath + "/post", new { })).StatusCode);
+                Assert.Equal(HttpStatusCode.OK, (await Post(owner, receiptPath + "/post", new { })).StatusCode);
+            }
+            var receiptCount = 1;
+            var practicalReceiptPath = await DraftPracticalReceipt(key == "WHEAT" ? 6m : orderedQty, "");
+            if (key == "WHEAT")
+            {
+                using (var scope = factory.Services.CreateScope())
+                {
+                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId && x.ProductId == practicalProductId));
+                    Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId && x.ProductId == practicalProductId));
+                }
+                await PostPracticalReceipt(practicalReceiptPath);
+                await VerifyPracticalStock(600m, 1);
+                var partialLine = (await owner.GetFromJsonAsync<JsonElement>(practicalOrderPath)).GetProperty("lines")[0];
+                Assert.Equal(4m, partialLine.GetProperty("remainingQuantity").GetDecimal());
+                Assert.Equal(600m, partialLine.GetProperty("baseReceivedQuantity").GetDecimal());
+                practicalReceiptPath = await DraftPracticalReceipt(4m, "-remaining");
+                await VerifyPracticalStock(600m, 1);
+                receiptCount = 2;
+            }
+            await PostPracticalReceipt(practicalReceiptPath);
+            await VerifyPracticalStock(orderedQty * factor, receiptCount);
+            var completeLine = (await owner.GetFromJsonAsync<JsonElement>(practicalOrderPath)).GetProperty("lines")[0];
+            Assert.Equal(0m, completeLine.GetProperty("remainingQuantity").GetDecimal());
+            Assert.Equal(orderedQty * factor, completeLine.GetProperty("baseReceivedQuantity").GetDecimal());
+            var mixedSoldQuantity = 0m;
+            var mixedMovements = 0;
+            if (key == "WHEAT")
+            {
+                var mixedLines = new[]
+                {
+                    new { productId = practicalProductId, quantity = 1m, expectedUnitPrice = 2800m,
+                        unitId = practicalPackId, expectedFactor = (decimal?)100m, expectedBaseUnitCode = baseCode },
+                    new { productId = practicalProductId, quantity = 5m, expectedUnitPrice = 30m,
+                        unitId = (long?)null, expectedFactor = (decimal?)null, expectedBaseUnitCode = baseCode }
+                };
+                var mixed = new { locationId, requestKey = "sql-wheat-mixed-units-sale", tendered = 2950m, lines = mixedLines };
+                // Both lines separately fit; the combined quantity must not oversell.
+                var oversell = await Post(cashier, packSalePath, mixed with {
+                    requestKey = "sql-wheat-mixed-oversell", tendered = 31000m,
+                    lines = new[] { mixedLines[0] with { quantity = 10m }, mixedLines[1] }
+                });
+                Assert.False(oversell.IsSuccessStatusCode);
+                await VerifyPracticalStock(1000m, 2);
+                var duplicate = await Post(cashier, packSalePath, mixed with {
+                    requestKey = "sql-wheat-duplicate-unit", tendered = 5600m,
+                    lines = new[] { mixedLines[0], mixedLines[0] }
+                });
+                Assert.Equal(HttpStatusCode.BadRequest, duplicate.StatusCode);
+                using var mixedResponse = await Post(cashier, packSalePath, mixed);
+                Assert.Equal(HttpStatusCode.OK, mixedResponse.StatusCode);
+                var mixedReceipt = await mixedResponse.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(2950m, mixedReceipt.GetProperty("total").GetDecimal());
+                var receiptLines = mixedReceipt.GetProperty("lines").EnumerateArray().ToArray();
+                Assert.Equal(2, receiptLines.Length);
+                Assert.Equal(105m, receiptLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+                Assert.Equal(2800m, receiptLines.Single(x => x.GetProperty("unitCode").GetString() == packCode)
+                    .GetProperty("lineTotal").GetDecimal());
+                Assert.Equal(150m, receiptLines.Single(x => x.GetProperty("unitCode").GetString() == baseCode)
+                    .GetProperty("lineTotal").GetDecimal());
+                using var mixedReplay = await Post(cashier, packSalePath, mixed with { lines = mixedLines.Reverse().ToArray() });
+                Assert.Equal(HttpStatusCode.OK, mixedReplay.StatusCode);
+                Assert.Equal(mixedReceipt.GetProperty("id").GetInt64(),
+                    (await mixedReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+                await VerifyPracticalStock(895m, 4);
+                mixedSoldQuantity = 105m;
+                mixedMovements = 2;
+            }
+            var practicalSale = new { locationId, requestKey = "sql-unit-sale-" + key, tendered = soldQty * baseSalePrice,
+                lines = new[] { new { productId = practicalProductId, quantity = soldQty,
+                    expectedUnitPrice = baseSalePrice, expectedBaseUnitCode = baseCode } } };
+            using var practicalSold = await Post(cashier, packSalePath, practicalSale);
+            Assert.Equal(HttpStatusCode.OK, practicalSold.StatusCode);
+            Assert.Equal(soldQty * baseSalePrice, (await practicalSold.Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("lines")[0].GetProperty("lineTotal").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(cashier, packSalePath, practicalSale)).StatusCode);
+            await VerifyPracticalStock(orderedQty * factor - mixedSoldQuantity - soldQty, receiptCount + mixedMovements + 1);
+            var practicalReturnPath = practicalReceiptPath + "/returns";
+            var practicalReturnLine = (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath)).GetProperty("lines")[0];
+            Assert.Equal(factor, practicalReturnLine.GetProperty("factor").GetDecimal());
+            var practicalReturn = new { receivingLineId = practicalReturnLine.GetProperty("id").GetInt64(),
+                quantity = returnedQty, expectedReturned = 0m, requestKey = "sql-unit-return-" + key, reason = "Unit acceptance supplier return" };
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, practicalReturnPath, practicalReturn)).StatusCode);
+            await VerifyPracticalStock(orderedQty * factor - mixedSoldQuantity - soldQty - returnedQty * factor, receiptCount + mixedMovements + 2);
+            Assert.Equal(returnedQty, (await owner.GetFromJsonAsync<JsonElement>(practicalReturnPath))
+                .GetProperty("lines")[0].GetProperty("returned").GetDecimal());
+        }
+
+        // Kirana lifecycle with changing wholesale prices. Supplier settlement is
+        // external to the POS drawer; inventory returns use current weighted cost.
+        var kiranaCashBefore = (await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId)))
+            .GetProperty("expectedCash").GetDecimal();
+        var kiranaKgId = await Created(prefix + "/units", new { name = "Kirana test kilogram", code = "KNPKG" });
+        var kiranaSugarId = await Created(prefix + "/products", new {
+            name = "Kirana sugar", sku = "KNP-SUGAR", categoryId, unitId = kiranaKgId,
+            salePrice = 50m, taxClassification = "", isActive = true
+        });
+        var kiranaReceipts = new List<string>();
+        foreach (var (index, quantity, rate) in new[] { (1, 100m, 42m), (2, 50m, 44m), (3, 50m, 46m) })
+        {
+            var id = await Created(purchasePath, new {
+                locationId, supplierId, requestKey = "kanpur-sugar-purchase-" + index,
+                lines = new[] { new { productId = kiranaSugarId, quantity, unitCost = rate, expectedBaseUnitCode = "KNPKG" } }
+            });
+            var orderUrl = purchasePath + "/" + id;
+            var line = (await owner.GetFromJsonAsync<JsonElement>(orderUrl)).GetProperty("lines")[0];
+            Assert.Equal(rate, line.GetProperty("unitCost").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, orderUrl + "/approve", new { })).StatusCode);
+            var receiptUrl = orderUrl + "/receivings";
+            var receiptId = await Created(receiptUrl, new {
+                requestKey = "kanpur-sugar-receiving-" + index,
+                lines = new[] { new { purchaseOrderLineId = line.GetProperty("id").GetInt64(), quantity } }
+            });
+            var postedUrl = receiptUrl + "/" + receiptId;
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, postedUrl + "/post", new { })).StatusCode);
+            kiranaReceipts.Add(postedUrl);
+        }
+        async Task VerifySugar(decimal quantity, decimal value, int movementCount)
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == kiranaSugarId);
+            Assert.Equal(quantity, balance.Quantity);
+            Assert.Equal(value, balance.InventoryValue);
+            var ledger = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == kiranaSugarId).ToListAsync();
+            Assert.Equal(movementCount, ledger.Count);
+            Assert.Equal(quantity, ledger.Sum(x => x.QuantityChange));
+            Assert.Equal(value, ledger.Sum(x => x.MovementValue));
+        }
+        await VerifySugar(200m, 8700m, 3);
+        var kiranaSale = new { locationId, requestKey = "kanpur-sugar-cash-sale", tendered = 1000m,
+            lines = new[] { new { productId = kiranaSugarId, quantity = 20m, expectedUnitPrice = 50m,
+                expectedBaseUnitCode = "KNPKG" } } };
+        using var kiranaSaleResponse = await Post(cashier, packSalePath, kiranaSale);
+        Assert.Equal(HttpStatusCode.OK, kiranaSaleResponse.StatusCode);
+        Assert.Equal(1000m, (await kiranaSaleResponse.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("lines")[0].GetProperty("lineTotal").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Post(cashier, packSalePath, kiranaSale)).StatusCode);
+        await VerifySugar(180m, 7830m, 4);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cost = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                x.ProductId == kiranaSugarId && x.SourceType == "CashSaleLine").Select(x => x.MovementValue).SingleAsync();
+            Assert.Equal(-870m, cost);
+            Assert.Equal(130m, 1000m + cost);
+        }
+        var kiranaSupplierPath = kiranaReceipts[2] + "/supplier-account";
+        var kiranaInvoice = new { kind = "Invoice", amount = 2300m, reference = "KNP-SUGAR-INV-3",
+            requestKey = "kanpur-sugar-invoice-3", expectedOutstanding = 0m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaInvoice)).StatusCode);
+        var kiranaPayment = new { kind = "Payment", amount = 1000m, reference = "KNP-SUGAR-PAY-3",
+            requestKey = "kanpur-sugar-payment-3", expectedOutstanding = 2300m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaPayment)).StatusCode);
+        var kiranaReturnPath = kiranaReceipts[2] + "/returns";
+        var kiranaReturnLine = (await owner.GetFromJsonAsync<JsonElement>(kiranaReturnPath)).GetProperty("lines")[0];
+        Assert.Equal(46m, kiranaReturnLine.GetProperty("unitCost").GetDecimal());
+        Assert.Equal("KNPKG", kiranaReturnLine.GetProperty("baseUnitCode").GetString());
+        var kiranaReturn = new { receivingLineId = kiranaReturnLine.GetProperty("id").GetInt64(),
+            quantity = 10m, expectedReturned = 0m, requestKey = "kanpur-sugar-return-3", reason = "Supplier return" };
+        using var kiranaReturnResponse = await Post(owner, kiranaReturnPath, kiranaReturn);
+        Assert.Equal(HttpStatusCode.OK, kiranaReturnResponse.StatusCode);
+        var kiranaReturnId = (await kiranaReturnResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaReturnPath, kiranaReturn)).StatusCode);
+        await VerifySugar(170m, 7395m, 5);
+        var kiranaBeforeCredit = await owner.GetFromJsonAsync<JsonElement>(kiranaSupplierPath);
+        Assert.Equal(1300m, kiranaBeforeCredit.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(460m, Assert.Single(kiranaBeforeCredit.GetProperty("returns").EnumerateArray()).GetProperty("expectedCredit").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cost = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                x.ProductId == kiranaSugarId && x.SourceType == "PurchaseReturn" && x.SourceId == kiranaReturnId)
+                .Select(x => x.MovementValue).SingleAsync();
+            Assert.Equal(-435m, cost);
+        }
+        var kiranaCredit = new { kind = "CreditNote", amount = 460m, reference = "KNP-SUGAR-CN-3",
+            requestKey = "kanpur-sugar-credit-note-3", purchaseReturnId = kiranaReturnId,
+            expectedOutstanding = 1300m, confirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaCredit)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, kiranaSupplierPath, kiranaCredit)).StatusCode);
+        var kiranaAccount = await owner.GetFromJsonAsync<JsonElement>(kiranaSupplierPath);
+        Assert.Equal(2300m, kiranaAccount.GetProperty("billed").GetDecimal());
+        Assert.Equal(1000m, kiranaAccount.GetProperty("paid").GetDecimal());
+        Assert.Equal(460m, kiranaAccount.GetProperty("credited").GetDecimal());
+        Assert.Equal(840m, kiranaAccount.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(kiranaCashBefore + 1000m,
+            (await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId))).GetProperty("expectedCash").GetDecimal());
+
+        // Fractional receiving must preserve the rounded purchase line amount.
+        // Two half units at 1.01 must post 0.51 + 0.50, not 0.51 + 0.51.
+        var fractionalProductId = await Created(prefix + "/products", new {
+            name = "Fractional purchase rounding", sku = "SQL-PUR-ROUNDING", categoryId,
+            unitId = kiranaKgId, salePrice = 2m, taxClassification = "", isActive = true
+        });
+        var fractionalOrderId = await Created(purchasePath, new {
+            locationId, supplierId, requestKey = "sql-purchase-fractional-rounding",
+            lines = new[] { new { productId = fractionalProductId, quantity = 1m, unitCost = 1.01m,
+                expectedBaseUnitCode = "KNPKG" } }
+        });
+        var fractionalOrderPath = purchasePath + "/" + fractionalOrderId;
+        var fractionalLineId = (await owner.GetFromJsonAsync<JsonElement>(fractionalOrderPath))
+            .GetProperty("lines")[0].GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalOrderPath + "/approve", new { })).StatusCode);
+        foreach (var (index, expectedValue) in new[] { (1, 0.51m), (2, 0.50m) })
+        {
+            var fractionalReceivingId = await Created(fractionalOrderPath + "/receivings", new {
+                requestKey = "sql-purchase-fractional-receipt-" + index,
+                lines = new[] { new { purchaseOrderLineId = fractionalLineId, quantity = 0.5m } }
+            });
+            var fractionalReceivingPath = fractionalOrderPath + "/receivings/" + fractionalReceivingId;
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/post", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/post", new { })).StatusCode);
+            var fractionalAccount = await owner.GetFromJsonAsync<JsonElement>(fractionalReceivingPath + "/supplier-account");
+            Assert.Equal(expectedValue, fractionalAccount.GetProperty("receivedValue").GetDecimal());
+            Assert.Equal(HttpStatusCode.OK, (await Post(owner, fractionalReceivingPath + "/supplier-account", new {
+                kind = "Invoice", amount = expectedValue, reference = "SQL-FRACTIONAL-INV-" + index,
+                requestKey = "sql-fractional-invoice-" + index, expectedOutstanding = 0m, confirmed = true
+            })).StatusCode);
+        }
+        Assert.Equal("Closed", (await owner.GetFromJsonAsync<JsonElement>(fractionalOrderPath)).GetProperty("status").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == fractionalProductId);
+            Assert.Equal(1m, balance.Quantity);
+            Assert.Equal(1.01m, balance.InventoryValue);
+            var moves = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == fractionalProductId).ToListAsync();
+            Assert.Equal(2, moves.Count);
+            Assert.Equal(1.01m, moves.Sum(x => x.MovementValue));
+            Assert.Equal(1m, moves.Sum(x => x.QuantityChange));
+        }
+
         var closingSummary = await owner.GetFromJsonAsync<JsonElement>(RegisterSummary(cashierRegisterId));
         var expectedCash = closingSummary.GetProperty("expectedCash").GetDecimal();
         var closePath = prefix + "/cash-register/" + cashierRegisterId + "/close";
@@ -2292,15 +2887,31 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         });
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, $"{prefix}/stock/locations/{branchId}/opening",
             new { productId = adjustmentProduct, quantity = 1m, openingUnitCost = originalBranchValue })).StatusCode);
-        var positiveAdjustment = await Created(adjustmentPath, new {
+        var positiveRequest = new {
             productId = adjustmentProduct, systemQuantity = 1m, countedQuantity = 2.25m, reason = "Physical Count"
-        });
+        };
+        var positiveAdjustment = await Created(adjustmentPath, positiveRequest);
+        var positiveRetry = await Post(owner, adjustmentPath, positiveRequest);
+        Assert.Equal(HttpStatusCode.OK, positiveRetry.StatusCode);
+        Assert.Equal(positiveAdjustment, (await positiveRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         var positivePath = $"{adjustmentPath}/{positiveAdjustment}";
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/review", new { approve = true })).StatusCode);
+        var approvedPositiveRetry = await Post(owner, adjustmentPath, positiveRequest);
+        Assert.Equal(HttpStatusCode.OK, approvedPositiveRetry.StatusCode);
+        Assert.Equal(positiveAdjustment, (await approvedPositiveRetry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
         Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, positivePath + "/post", new { unitCost = 6.124m })).StatusCode);
         var costRequest = new { unitCost = 6.124m, costEvidence = "Supplier invoice 123" };
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post", costRequest)).StatusCode);
+        var changedCost = await Post(owner, positivePath + "/post", costRequest with { unitCost = 9m });
+        Assert.Equal(HttpStatusCode.Conflict, changedCost.StatusCode);
+        Assert.Equal("ADJUSTMENT_POST_CHANGED", (await changedCost.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, positivePath + "/post",
+            costRequest with { costEvidence = "Different invoice" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, positivePath + "/post", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, positivePath + "/post",
+            costRequest with { costEvidence = " Supplier invoice 123 " })).StatusCode);
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -2314,6 +2925,29 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 x.LocationId == branchId && x.ProductId == adjustmentProduct);
             Assert.Equal(2.25m, balance.Quantity);
             Assert.Equal(originalBranchValue + 7.66m, balance.InventoryValue);
+        }
+
+        var adjustmentReconciliation = $"{prefix}/stock/locations/{branchId}/reconciliation/{adjustmentProduct}";
+        var valued = await owner.GetFromJsonAsync<JsonElement>(adjustmentReconciliation);
+        Assert.Equal("Matched", valued.GetProperty("status").GetString());
+        Assert.Equal("Matched", valued.GetProperty("valueStatus").GetString());
+        Assert.Equal(15.99m, valued.GetProperty("ledgerValue").GetDecimal());
+        // Deliberate test-only corruption: correct quantity but wrong recorded value.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == branchId &&
+                x.ProductId == adjustmentProduct).ExecuteUpdateAsync(set => set.SetProperty(x => x.InventoryValue, 16.99m));
+        }
+        var valueMismatch = await owner.GetFromJsonAsync<JsonElement>(adjustmentReconciliation);
+        Assert.Equal("Matched", valueMismatch.GetProperty("status").GetString());
+        Assert.Equal("Mismatch", valueMismatch.GetProperty("valueStatus").GetString());
+        Assert.Equal(1m, valueMismatch.GetProperty("valueDifference").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == branchId &&
+                x.ProductId == adjustmentProduct).ExecuteUpdateAsync(set => set.SetProperty(x => x.InventoryValue, 15.99m));
         }
 
         var currentSettings = await owner.GetFromJsonAsync<JsonElement>(billingSettingsPath);
@@ -2359,6 +2993,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         });
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
             new { productId = unknownProduct, quantity = 1m })).StatusCode);
+        var unknownValuation = await owner.GetFromJsonAsync<JsonElement>(stockPath + "/reconciliation/" + unknownProduct);
+        Assert.Equal("Matched", unknownValuation.GetProperty("status").GetString());
+        Assert.Equal("Unknown", unknownValuation.GetProperty("valueStatus").GetString());
+        Assert.Equal(JsonValueKind.Null, unknownValuation.GetProperty("ledgerValue").ValueKind);
         using var unknownCost = await Post(cashier, pricingPath, pricedBasket with { discountAmount = 0m,
             lines = new[] { new { productId = unknownProduct, quantity = 1m, expectedUnitPrice = 500m, editedUnitPrice = 500m } } });
         Assert.Equal(HttpStatusCode.Conflict, unknownCost.StatusCode);
@@ -2384,6 +3022,159 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             Assert.Equal(3.5m, balance.Quantity);
             Assert.Equal(2450m, balance.InventoryValue);
         }
+
+        // Mixed-unit billing must share stock and cost, including the GP discount budget.
+        var wheatKgId = await Created(prefix + "/units", new { name = "Pricing wheat kilogram", code = "PWKG" });
+        var wheatQtlId = await Created(prefix + "/units", new { name = "Pricing wheat quintal", code = "PWQTL" });
+        var wheatPricingId = await Created(prefix + "/products", new {
+            name = "Wheat pricing reconciliation", sku = "SQL-WHEAT-PRICING", categoryId, unitId = wheatKgId,
+            salePrice = 30m, taxClassification = "",
+            conversions = new[] { new { unitId = wheatQtlId, factor = 100m, salePrice = 2800m } }
+        });
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, stockPath + "/opening",
+            new { productId = wheatPricingId, quantity = 1000m, openingUnitCost = 25m })).StatusCode);
+        var wheatPricingLines = new[]
+        {
+            new { productId = wheatPricingId, quantity = 1m, expectedUnitPrice = 2800m,
+                unitId = (long?)wheatQtlId, expectedFactor = (decimal?)100m,
+                expectedBaseUnitCode = "PWKG", editedUnitPrice = (decimal?)null },
+            new { productId = wheatPricingId, quantity = 5m, expectedUnitPrice = 30m,
+                unitId = (long?)null, expectedFactor = (decimal?)null,
+                expectedBaseUnitCode = "PWKG", editedUnitPrice = (decimal?)null }
+        };
+        var wheatPricingBasket = new { locationId, pricingRevision, discountAmount = 130m,
+            tendered = 2820m, requestKey = "sql-wheat-gp-pricing", lines = wheatPricingLines };
+        async Task VerifyWheatPricingStock(decimal quantity, decimal value, int count)
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId);
+            Assert.Equal(quantity, balance.Quantity);
+            Assert.Equal(value, balance.InventoryValue);
+            var movements = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId).ToListAsync();
+            Assert.Equal(count, movements.Count);
+            Assert.Equal(quantity, movements.Sum(x => x.QuantityChange));
+            Assert.Equal(value, movements.Sum(x => x.MovementValue));
+        }
+        using var wheatQuote = await Post(cashier, pricingPath, wheatPricingBasket);
+        Assert.Equal(HttpStatusCode.OK, wheatQuote.StatusCode);
+        var wheatQuoteData = await wheatQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2950m, wheatQuoteData.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(130m, wheatQuoteData.GetProperty("maximumDiscount").GetDecimal());
+        Assert.Equal(2820m, wheatQuoteData.GetProperty("total").GetDecimal());
+        using var wheatExcessDiscount = await Post(owner, packSalePath, wheatPricingBasket with { discountAmount = 130.01m });
+        Assert.Equal(HttpStatusCode.BadRequest, wheatExcessDiscount.StatusCode);
+        Assert.Equal("DISCOUNT_LIMIT", (await wheatExcessDiscount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var wheatBelowCost = await Post(cashier, pricingPath, wheatPricingBasket with {
+            discountAmount = 0m, lines = new[] { wheatPricingLines[0] with { editedUnitPrice = 2499.99m }, wheatPricingLines[1] }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatBelowCost.StatusCode);
+        Assert.Equal("BELOW_COST", (await wheatBelowCost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        using var wheatOversellQuote = await Post(cashier, pricingPath, wheatPricingBasket with {
+            discountAmount = 0m, lines = new[] { wheatPricingLines[0] with { quantity = 10m }, wheatPricingLines[1] }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatOversellQuote.StatusCode);
+        await VerifyWheatPricingStock(1000m, 25000m, 1);
+        using var wheatPricedReceipt = await Post(owner, packSalePath, wheatPricingBasket);
+        Assert.Equal(HttpStatusCode.OK, wheatPricedReceipt.StatusCode);
+        var wheatPricedSale = await wheatPricedReceipt.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2820m, wheatPricedSale.GetProperty("total").GetDecimal());
+        var wheatPricedLines = wheatPricedSale.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(2, wheatPricedLines.Length);
+        Assert.Equal(130m, wheatPricedLines.Sum(x => x.GetProperty("allocatedDiscount").GetDecimal()));
+        Assert.Equal(105m, wheatPricedLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+        using var wheatPricingReplay = await Post(owner, packSalePath, wheatPricingBasket with { lines = wheatPricingLines.Reverse().ToArray() });
+        Assert.Equal(HttpStatusCode.OK, wheatPricingReplay.StatusCode);
+        Assert.Equal(wheatPricedSale.GetProperty("id").GetInt64(),
+            (await wheatPricingReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        await VerifyWheatPricingStock(895m, 22375m, 3);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var costs = await db.RetailStockMovements.AsNoTracking().Where(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == wheatPricingId &&
+                x.SourceType == "CashSaleLine").ToListAsync();
+            Assert.Equal(2, costs.Count);
+            Assert.Equal(-2625m, costs.Sum(x => x.MovementValue));
+            foreach (var line in wheatPricedLines)
+            {
+                var movement = costs.Single(x => x.SourceId == line.GetProperty("id").GetInt64());
+                Assert.Equal(-line.GetProperty("baseQuantity").GetDecimal() * 25m, movement.MovementValue);
+                Assert.True(line.GetProperty("lineTotal").GetDecimal() >= -movement.MovementValue!.Value);
+            }
+            Assert.Equal(195m, wheatPricedSale.GetProperty("total").GetDecimal() + costs.Sum(x => x.MovementValue));
+        }
+
+        // Exchange estimates use the combined replacement stock, including only sellable returns.
+        var wheatReturnPath = packSalePath + "/business-receipts/" + wheatPricedSale.GetProperty("id").GetInt64();
+        var wheatQtlLine = wheatPricedLines.Single(x => x.GetProperty("unitCode").GetString() == "PWQTL");
+        var wheatKgLine = wheatPricedLines.Single(x => x.GetProperty("unitCode").GetString() == "PWKG");
+        var wheatReturnLines = new[]
+        {
+            new { lineId = wheatQtlLine.GetProperty("id").GetInt64(), quantity = 1m, restock = true },
+            new { lineId = wheatKgLine.GetProperty("id").GetInt64(), quantity = 2m, restock = true }
+        };
+        var wheatExchange = new { locationId, pricingRevision, returns = wheatReturnLines,
+            replacements = wheatPricingLines, discountAmount = 0m };
+        using var wheatExchangeQuote = await Post(owner, wheatReturnPath + "/exchange-estimate", wheatExchange);
+        Assert.Equal(HttpStatusCode.OK, wheatExchangeQuote.StatusCode);
+        var wheatExchangeData = await wheatExchangeQuote.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2950m, wheatExchangeData.GetProperty("replacementTotal").GetDecimal());
+        Assert.Equal(2736m, wheatExchangeData.GetProperty("returnTotal").GetDecimal());
+        using var wheatExchangeOversell = await Post(owner, wheatReturnPath + "/exchange-estimate", wheatExchange with {
+            replacements = new[] { wheatPricingLines[0] with { quantity = 9m }, wheatPricingLines[1] with { quantity = 100m } }
+        });
+        Assert.Equal(HttpStatusCode.Conflict, wheatExchangeOversell.StatusCode);
+        await VerifyWheatPricingStock(895m, 22375m, 3);
+
+        // Changing today's alternate conversion must never reinterpret the original invoice.
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, prefix + "/products/" + wheatPricingId, new {
+            name = "Wheat pricing reconciliation", sku = "SQL-WHEAT-PRICING", categoryId, unitId = wheatKgId,
+            salePrice = 32m, taxClassification = "", isActive = true,
+            conversions = new[] { new { unitId = wheatQtlId, factor = 90m, salePrice = 2700m } }
+        })).StatusCode);
+        var wheatReturnRequest = new { locationId, requestKey = "sql-wheat-mixed-unit-return",
+            reason = "Return original invoice units", expectedRefund = 2736m, cashRefundConfirmed = true,
+            lines = wheatReturnLines };
+        using var wheatReturn = await Post(owner, wheatReturnPath + "/returns", wheatReturnRequest);
+        Assert.Equal(HttpStatusCode.OK, wheatReturn.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, wheatReturnPath + "/returns", wheatReturnRequest)).StatusCode);
+        await VerifyWheatPricingStock(997m, 24925m, 5);
+        var wheatAfterReturn = (await owner.GetFromJsonAsync<JsonElement>(wheatReturnPath + "?locationId=" + locationId)).GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(0m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWQTL").GetProperty("remainingQuantity").GetDecimal());
+        Assert.Equal(3m, wheatAfterReturn.Single(x => x.GetProperty("unitCode").GetString() == "PWKG").GetProperty("remainingQuantity").GetDecimal());
+
+        // Post a real mixed-unit exchange using the remaining original KG line.
+        // The original refund uses the old bill; replacements use today's prices and conversion.
+        var wheatExchangePost = new { locationId, pricingRevision, discountAmount = 0m,
+            requestKey = "sql-wheat-mixed-exchange-post", reason = "Mixed unit replacement",
+            expectedSettlement = 2648m, settlementConfirmed = true,
+            returns = new[] { wheatReturnLines[1] with { quantity = 3m } },
+            replacements = new[] {
+                wheatPricingLines[0] with { expectedFactor = (decimal?)90m, expectedUnitPrice = 2700m },
+                wheatPricingLines[1] with { quantity = 1m, expectedUnitPrice = 32m }
+            }
+        };
+        using var wheatPostedExchange = await Post(owner, wheatReturnPath + "/exchanges", wheatExchangePost);
+        Assert.Equal(HttpStatusCode.OK, wheatPostedExchange.StatusCode);
+        var wheatExchangeReceipt = await wheatPostedExchange.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(84m, wheatExchangeReceipt.GetProperty("returnTotal").GetDecimal());
+        Assert.Equal(2732m, wheatExchangeReceipt.GetProperty("replacementTotal").GetDecimal());
+        Assert.Equal(2648m, wheatExchangeReceipt.GetProperty("difference").GetDecimal());
+        var wheatReplacementId = wheatExchangeReceipt.GetProperty("replacementSaleId").GetInt64();
+        using var wheatExchangeReplay = await Post(owner, wheatReturnPath + "/exchanges",
+            wheatExchangePost with { replacements = wheatExchangePost.replacements.Reverse().ToArray() });
+        Assert.Equal(HttpStatusCode.OK, wheatExchangeReplay.StatusCode);
+        Assert.Equal(wheatReplacementId, (await wheatExchangeReplay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("replacementSaleId").GetInt64());
+        var wheatReplacement = await owner.GetFromJsonAsync<JsonElement>(
+            packSalePath + "/business-receipts/" + wheatReplacementId + "?locationId=" + locationId);
+        var wheatReplacementLines = wheatReplacement.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(2, wheatReplacementLines.Length);
+        Assert.Equal(91m, wheatReplacementLines.Sum(x => x.GetProperty("baseQuantity").GetDecimal()));
+        Assert.Equal(2732m, wheatReplacement.GetProperty("total").GetDecimal());
+        await VerifyWheatPricingStock(909m, 22725m, 8);
 
         var lowMarginProduct = await Created(prefix + "/products", new {
             name = "Low margin inventory", sku = "SQL-PRICING-MARGIN", categoryId, unitId, salePrice = 500m, taxClassification = ""
@@ -2450,6 +3241,35 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(238.99m, rounded.GetProperty("total").GetDecimal());
         Assert.Equal(.51m, rounded.GetProperty("lines")[1].GetProperty("allocatedDiscount").GetDecimal());
         Assert.Equal(.50m, rounded.GetProperty("lines")[0].GetProperty("allocatedDiscount").GetDecimal());
+        // Fully discounted drafts previously reached the SQL Total > 0 constraint.
+        using var fullDiscountPolicy = await Put(owner, billingSettingsPath, policy with {
+            expectedRevision = pricingRevision, preventSellingBelowCost = false,
+            discountType = "TotalBillPercentage", maximumDiscountLimit = 100m });
+        Assert.Equal(HttpStatusCode.OK, fullDiscountPolicy.StatusCode);
+        pricingRevision = (await fullDiscountPolicy.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("settings").GetProperty("revision").GetInt32();
+        var zeroLines = new[] { new { productId = pricedProduct, quantity = 1m, expectedUnitPrice = 1000m } };
+        using var zeroQuote = await Post(cashier, pricingPath, new { locationId, pricingRevision, discountAmount = 1000m, lines = zeroLines });
+        Assert.Equal(HttpStatusCode.OK, zeroQuote.StatusCode);
+        Assert.Equal(0m, (await zeroQuote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("total").GetDecimal());
+        const string zeroHoldKey = "sql-zero-value-held-bill-001";
+        async Task<(int Drafts, int Sales, int Movements, decimal Quantity, decimal? Value)> HoldState()
+        {
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balance = await db.RetailStockBalances.AsNoTracking().SingleAsync(x =>
+                x.BusinessId == businessId && x.LocationId == locationId && x.ProductId == pricedProduct);
+            return (await db.RetailHeldBills.CountAsync(x => x.BusinessId == businessId),
+                await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId),
+                await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId),
+                balance.Quantity, balance.InventoryValue);
+        }
+        var beforeZeroHold = await HoldState();
+        using var zeroHold = await Post(cashier, prefix + "/held-bills", new {
+            locationId, pricingRevision, requestKey = zeroHoldKey, discountAmount = 1000m, items = zeroLines });
+        Assert.Equal(HttpStatusCode.BadRequest, zeroHold.StatusCode);
+        Assert.Equal("HELD_BILL_TOTAL_REQUIRED", (await zeroHold.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.Equal(beforeZeroHold, await HoldState());
         var concurrentPolicy = policy with { expectedRevision = pricingRevision, maximumDiscountLimit = 30m };
         var policyWrites = await Task.WhenAll(Put(owner, billingSettingsPath, concurrentPolicy),
             Put(owner, billingSettingsPath, concurrentPolicy with { maximumDiscountLimit = 20m }));
@@ -2660,7 +3480,7 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(5000)]
+    [InlineData(10000)]
     [InlineData(50000)]
     [Trait("Database", "SqlServer")]
     public async Task Large_catalog_reads_preserve_order_pagination_and_tenant_isolation(int count)
@@ -2672,6 +3492,8 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -2745,6 +3567,252 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var foreign = await other.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherId}/products?code=SCALE-{count:D5}");
         Assert.Equal(1, foreign.GetProperty("total").GetInt32());
         Assert.Equal(20m, foreign.GetProperty("items")[0].GetProperty("salePrice").GetDecimal());
+
+        // Exercise the actual POS endpoint, not just the administrative catalogue.
+        long locationId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == id).Select(x => x.Id).SingleAsync();
+        }
+        var posPath = $"/api/businesses/{id}/cash-sales/products?locationId={locationId}";
+        async Task<JsonElement> PosRead(string label, string filter)
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var result = await owner.GetFromJsonAsync<JsonElement>(posPath + filter);
+            output.WriteLine($"{count} products | POS {label}: {started.Elapsed.TotalMilliseconds:F1} ms");
+            return result;
+        }
+        var posFirst = await PosRead("first page", "");
+        Assert.Equal(30, posFirst.GetArrayLength());
+        Assert.Equal("SCALE-00001", posFirst[0].GetProperty("sku").GetString());
+        var posLast = await PosRead("last page", $"&page={(count + 29) / 30}");
+        Assert.Equal($"SCALE-{count:D5}", posLast[posLast.GetArrayLength() - 1].GetProperty("sku").GetString());
+        var posExact = await PosRead("exact barcode", $"&exact=true&search=CAT-{count:D5}");
+        Assert.Equal(1, posExact.GetArrayLength());
+        Assert.Equal(10m, posExact[0].GetProperty("salePrice").GetDecimal());
+        Assert.Equal($"SCALE-{count:D5}", posExact[0].GetProperty("sku").GetString());
+        var posName = await PosRead("substring", $"&search=item%20{count:D5}");
+        Assert.Equal(1, posName.GetArrayLength());
+        Assert.Equal(posExact[0].GetProperty("id").GetInt64(), posName[0].GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(posPath)).StatusCode);
+
+        // A bounded posting smoke on the 10k catalogue. Opening stock goes
+        // through the real API; independent actors use separate cash registers.
+        if (count == 10000)
+        {
+            using var cashier = factory.CreateClient();
+            var cashierEmail = $"sql-catalog-scale-{count}-cashier@example.test";
+            await RegisterAndLogin(cashier, cashierEmail);
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var cashierId = await db.Users.Where(x => x.Email == cashierEmail).Select(x => x.Id).SingleAsync();
+                db.BusinessUsers.Add(new BusinessUser { BusinessId = id, UserId = cashierId, RoleCode = "Cashier" });
+                await db.SaveChangesAsync();
+                await BusinessFixtures.AssignPrimaryStaffLocationsAsync(db);
+            }
+            var productId = posExact[0].GetProperty("id").GetInt64();
+            var prefix = $"/api/businesses/{id}";
+            using var opening = await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+                new { productId, quantity = 11m });
+            Assert.Equal(HttpStatusCode.Created, opening.StatusCode);
+            foreach (var (client, key) in new[] { (owner, "scale-pos-owner-register"), (cashier, "scale-pos-cashier-register") })
+            {
+                using var shift = await Post(client, prefix + "/cash-register/open",
+                    new { locationId, requestKey = key, openingCash = 100m });
+                Assert.Equal(HttpStatusCode.OK, shift.StatusCode);
+            }
+            object Sale(string key) => new { locationId, requestKey = key, tendered = 10m,
+                lines = new[] { new { productId, quantity = 1m, expectedUnitPrice = 10m } } };
+
+            var samples = new List<double>();
+            for (var n = 0; n < 10; n++)
+            {
+                var request = Sale($"scale-pos-sequential-{n:D2}");
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                using var posted = await Post(cashier, prefix + "/cash-sales", request);
+                samples.Add(watch.Elapsed.TotalMilliseconds);
+                Assert.Equal(HttpStatusCode.OK, posted.StatusCode);
+                var receipt = await posted.Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(10m, receipt.GetProperty("total").GetDecimal());
+                using var replay = await Post(cashier, prefix + "/cash-sales", request);
+                Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+                Assert.Equal(receipt.GetProperty("id").GetInt64(),
+                    (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+            }
+            // Two separately authenticated operators contend for the last unit.
+            var requests = new[] { Sale("scale-pos-final-owner"), Sale("scale-pos-final-cashier") };
+            var results = await Task.WhenAll(Post(owner, prefix + "/cash-sales", requests[0]),
+                Post(cashier, prefix + "/cash-sales", requests[1]));
+            using var a = results[0];
+            using var b = results[1];
+            Assert.Single(results.Where(x => x.StatusCode == HttpStatusCode.OK));
+            Assert.All(results, x => Assert.True(x.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict or HttpStatusCode.BadRequest));
+            var winner = a.StatusCode == HttpStatusCode.OK ? 0 : 1;
+            using var winningReplay = await Post(winner == 0 ? owner : cashier, prefix + "/cash-sales", requests[winner]);
+            Assert.Equal(HttpStatusCode.OK, winningReplay.StatusCode);
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.BusinessId == id &&
+                    x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+                Assert.Equal(11, await db.RetailCashSales.CountAsync(x => x.BusinessId == id &&
+                    x.Lines.Any(line => line.ProductId == productId)));
+                Assert.Equal(11, await db.RetailStockMovements.CountAsync(x => x.BusinessId == id &&
+                    x.ProductId == productId && x.SourceType == "CashSaleLine"));
+            }
+            output.WriteLine($"10k POS sequential checkout (including CSRF): {samples.Count} samples; min {samples.Min():F1} ms; max {samples.Max():F1} ms");
+
+            // Read-path-only fixture in this isolated SQL test business.
+            // 200 posted receipts x 50 products = 10,000 historical lines,
+            // across 25 suppliers. Do not post synthetic stock or financial documents.
+            long[] priceProducts;
+            long[] priceSuppliers;
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var actor = await db.BusinessUsers.Where(x => x.BusinessId == id && x.RoleCode == "Owner")
+                    .Select(x => x.UserId).SingleAsync();
+                priceProducts = await db.RetailProducts.Where(x => x.BusinessId == id)
+                    .OrderBy(x => x.Id).Select(x => x.Id).Take(50).ToArrayAsync();
+                Assert.Equal(50, priceProducts.Length);
+                var suppliers = Enumerable.Range(0, 25).Select(n => new RetailSupplier
+                {
+                    BusinessId = id, Name = $"Benchmark supplier {n:D2}", NameKey = $"BENCHMARK SUPPLIER {n:D2}"
+                }).ToArray();
+                db.RetailSuppliers.AddRange(suppliers);
+                await db.SaveChangesAsync();
+                priceSuppliers = suppliers.Select(x => x.Id).ToArray();
+                var start = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
+                for (var offset = 0; offset < 200; offset += 20)
+                {
+                    var orders = Enumerable.Range(offset, 20).Select(n => new RetailPurchaseOrder
+                    {
+                        BusinessId = id, LocationId = locationId, SupplierId = priceSuppliers[n % 25],
+                        CreatedByUserId = actor, ApprovedByUserId = actor, Status = "Closed",
+                        CreatedAtUtc = start.AddHours(n), ApprovedAtUtc = start.AddHours(n),
+                        CreationKey = $"scale-purchase-history-{n:D3}"
+                    }).ToArray();
+                    db.RetailPurchaseOrders.AddRange(orders);
+                    await db.SaveChangesAsync();
+                    var lines = orders.SelectMany((order, i) => priceProducts.Select(pid => new RetailPurchaseOrderLine
+                    {
+                        PurchaseOrderId = order.Id, ProductId = pid, OrderedQuantity = 2m,
+                        UnitCost = offset + i + 1m
+                    })).ToArray();
+                    var receipts = orders.Select((order, i) => new RetailReceiving
+                    {
+                        BusinessId = id, PurchaseOrderId = order.Id, CreatedByUserId = actor, PostedByUserId = actor,
+                        Status = "Posted", PostedAtUtc = start.AddHours(offset + i), CreatedAtUtc = start.AddHours(offset + i)
+                    }).ToArray();
+                    db.RetailPurchaseOrderLines.AddRange(lines);
+                    db.RetailReceivings.AddRange(receipts);
+                    await db.SaveChangesAsync();
+                    var receiptIds = receipts.ToDictionary(x => x.PurchaseOrderId, x => x.Id);
+                    db.RetailReceivingLines.AddRange(lines.Select(x => new RetailReceivingLine
+                    {
+                        ReceivingId = receiptIds[x.PurchaseOrderId], PurchaseOrderLineId = x.Id, Quantity = 2m
+                    }));
+                    await db.SaveChangesAsync();
+                    db.ChangeTracker.Clear();
+                }
+            }
+            var historyRoot = prefix + "/purchase-price-history?locationId=" + locationId +
+                "&supplierId=" + priceSuppliers[0] + "&productIds=";
+            var batchPath = historyRoot + string.Join(",", priceProducts);
+            var comparisonPath = historyRoot + priceProducts[0] + "&compare=true";
+            async Task<JsonElement> MeasurePriceHistory(string label, string url)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var result = await owner.GetFromJsonAsync<JsonElement>(url);
+                output.WriteLine($"10,000 purchase history lines | {label}: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                return result;
+            }
+            for (var round = 1; round <= 3; round++)
+            {
+                var batch = await MeasurePriceHistory($"50 products, round {round}", batchPath);
+                Assert.Equal(50, batch.GetProperty("products").GetArrayLength());
+                var rows = batch.GetProperty("items").EnumerateArray().ToArray();
+                Assert.Equal(50, rows.Length);
+                Assert.Equal(priceProducts.OrderBy(x => x).ToArray(),
+                    rows.Select(x => x.GetProperty("productId").GetInt64()).OrderBy(x => x).ToArray());
+                Assert.All(rows, row =>
+                {
+                    Assert.Equal(priceSuppliers[0], row.GetProperty("supplierId").GetInt64());
+                    Assert.Equal(176m, row.GetProperty("baseRate").GetDecimal());
+                    Assert.Equal(352m, row.GetProperty("amount").GetDecimal());
+                });
+                var firstPage = await MeasurePriceHistory($"supplier comparison page 1, round {round}", comparisonPath);
+                var secondPage = await MeasurePriceHistory($"supplier comparison page 2, round {round}", comparisonPath + "&page=2");
+                Assert.True(firstPage.GetProperty("hasMore").GetBoolean());
+                Assert.False(secondPage.GetProperty("hasMore").GetBoolean());
+                Assert.Equal(20, firstPage.GetProperty("items").GetArrayLength());
+                Assert.Equal(5, secondPage.GetProperty("items").GetArrayLength());
+                var supplierRows = firstPage.GetProperty("items").EnumerateArray()
+                    .Concat(secondPage.GetProperty("items").EnumerateArray()).ToArray();
+                Assert.Equal(25, supplierRows.Select(x => x.GetProperty("supplierId").GetInt64()).Distinct().Count());
+                for (var n = 0; n < 25; n++)
+                {
+                    var row = supplierRows.Single(x => x.GetProperty("supplierId").GetInt64() == priceSuppliers[n]);
+                    Assert.Equal(176m + n, row.GetProperty("baseRate").GetDecimal());
+                }
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(batchPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(batchPath)).StatusCode);
+
+            // Synthetic, internally consistent ledger in this isolated test tenant.
+            // All movement values are known; this is a read-path scale test, not 10k live postings.
+            var ledgerProductId = priceProducts[0];
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var actor = await db.BusinessUsers.Where(x => x.BusinessId == id && x.RoleCode == "Owner")
+                    .Select(x => x.UserId).SingleAsync();
+                db.RetailStockBalances.Add(new RetailStockBalance
+                {
+                    BusinessId = id, LocationId = locationId, ProductId = ledgerProductId,
+                    Quantity = 10000m, InventoryValue = 25000m
+                });
+                for (var offset = 0; offset < 10000; offset += 500)
+                {
+                    db.RetailStockMovements.AddRange(Enumerable.Range(offset + 1, 500).Select(n => new RetailStockMovement
+                    {
+                        BusinessId = id, LocationId = locationId, ProductId = ledgerProductId, ActorUserId = actor,
+                        SourceType = "ScaleFixture", SourceId = n, QuantityChange = 1m, BalanceAfter = n,
+                        MovementValue = 2.5m
+                    }));
+                    await db.SaveChangesAsync();
+                    db.ChangeTracker.Clear();
+                }
+            }
+            var stockRoot = prefix + "/stock/locations/" + locationId;
+            var movementPath = stockRoot + "/movements?productId=" + ledgerProductId;
+            var reconciliationPath = stockRoot + "/reconciliation/" + ledgerProductId;
+            async Task<JsonElement> MeasureStock(string label, string url)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var result = await owner.GetFromJsonAsync<JsonElement>(url);
+                output.WriteLine($"10,000 stock movements | {label}: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                return result;
+            }
+            for (var round = 1; round <= 3; round++)
+            {
+                var stockList = await MeasureStock($"stock list round {round}", stockRoot + "?page=1");
+                Assert.Equal(count, stockList.GetProperty("total").GetInt32());
+                var newest = await MeasureStock($"history first page round {round}", movementPath + "&page=1");
+                var oldest = await MeasureStock($"history last page round {round}", movementPath + "&page=500");
+                Assert.Equal(10000, newest.GetProperty("total").GetInt32());
+                Assert.Equal(10000m, newest.GetProperty("items")[0].GetProperty("balanceAfter").GetDecimal());
+                Assert.Equal(1m, oldest.GetProperty("items")[19].GetProperty("balanceAfter").GetDecimal());
+                var recon = await MeasureStock($"quantity and value reconciliation round {round}", reconciliationPath);
+                Assert.Equal("Matched", recon.GetProperty("status").GetString());
+                Assert.Equal("Matched", recon.GetProperty("valueStatus").GetString());
+                Assert.Equal(25000m, recon.GetProperty("ledgerValue").GetDecimal());
+            }
+            Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync(reconciliationPath)).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(reconciliationPath)).StatusCode);
+        }
     }
 
     [Theory]
@@ -2858,6 +3926,65 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var posted = await Read("Posted filter", "&status=Posted");
         Assert.Equal(count - 2, posted.GetProperty("total").GetInt32());
         Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(path)).StatusCode);
+
+        if (count == 100000)
+        {
+            // Reuse the existing isolated 100k historical fixture. A selected historical
+            // business date exercises the full daily report rather than an empty current day.
+            var root = $"/api/businesses/{id}";
+            var endpoints = new (string Name, string Path)[]
+            {
+                ("dashboard", root + "/dashboard"),
+                ("daily-sales", root + "/cash-sales/daily-report?locationId=0&date=2026-11-01&includeCredit=true"),
+                ("recent-invoices", root + "/cash-sales/business-receipts?locationId=0&page=1&fromDate=2026-11-01&toDate=2026-11-01&payment=All&status=All"),
+                ("outstanding", root + "/customers/outstanding-report?page=1&overdueOnly=false")
+            };
+            async Task<double> Measure((string Name, string Path) endpoint)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var data = await owner.GetFromJsonAsync<JsonElement>(endpoint.Path);
+                var elapsed = timer.Elapsed.TotalMilliseconds;
+                switch (endpoint.Name)
+                {
+                    case "dashboard":
+                        Assert.Equal("Owner", data.GetProperty("roleCode").GetString());
+                        Assert.True(data.GetProperty("hasProducts").GetBoolean());
+                        break;
+                    case "daily-sales":
+                        Assert.Equal(count / 2, data.GetProperty("totals")[0].GetProperty("receiptCount").GetInt32());
+                        Assert.Equal(count / 2 * 10m, data.GetProperty("totals")[0].GetProperty("netSales").GetDecimal());
+                        break;
+                    case "recent-invoices":
+                        Assert.Equal(count / 2, data.GetProperty("total").GetInt32());
+                        Assert.Equal(10, data.GetProperty("items").GetArrayLength());
+                        break;
+                    case "outstanding":
+                        Assert.Empty(data.GetProperty("totals").EnumerateArray());
+                        break;
+                }
+                return elapsed;
+            }
+            var initial = await Measure(endpoints[0]);
+            output.WriteLine($"Dashboard read baseline | 100000 invoices | first dashboard: {initial:F1} ms");
+            // Three rounds of two concurrent Owner workspace reads (eight requests per round).
+            // These observations include the in-process HTTP/EF/SQL path, not real network latency.
+            var timings = endpoints.ToDictionary(x => x.Name, _ => new List<double>());
+            for (var round = 0; round < 3; round++)
+            {
+                var requests = Enumerable.Range(0, 2).SelectMany(_ => endpoints).ToArray();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var durations = await Task.WhenAll(requests.Select(Measure));
+                output.WriteLine($"Dashboard read baseline | round {round + 1} | eight requests: {timer.Elapsed.TotalMilliseconds:F1} ms");
+                for (var i = 0; i < requests.Length; i++) timings[requests[i].Name].Add(durations[i]);
+            }
+            foreach (var (name, samples) in timings)
+            {
+                var sorted = samples.OrderBy(x => x).ToArray();
+                var p50 = sorted[(int)Math.Ceiling(sorted.Length * 0.50) - 1];
+                var p95 = sorted[(int)Math.Ceiling(sorted.Length * 0.95) - 1];
+                output.WriteLine($"Dashboard read baseline | {name} | n={sorted.Length} | p50={p50:F1} ms | p95={p95:F1} ms (small-sample observation)");
+            }
+        }
     }
 
     [Fact]
@@ -3006,6 +4133,11 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
             builder.UseSetting("RetailCashRegister:MovementsEnabled", "true");
             builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.UseSetting("RetailExchanges:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
             builder.ConfigureServices(services =>
             {
                 services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -3080,6 +4212,13 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.NotFound, (await Post(manager, path + "/open", opening)).StatusCode);
 
         var registerId = opened.GetProperty("id").GetInt64();
+        var openingLookup = path + "/opening?locationId=" + locationId + "&requestKey=" + winner.requestKey;
+        Assert.Equal(registerId, (await owner.GetFromJsonAsync<JsonElement>(openingLookup)).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(openingLookup)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(path + "/opening?locationId=" + locationId +
+            "&requestKey=sql-unrecorded-opening")).StatusCode);
         var movementPath = path + "/" + registerId + "/movements";
         var movement = new { locationId, isCashIn = true, amount = 500m, reason = "Add change float",
             requestKey = "sql-register-movement-cash-in" };
@@ -3108,6 +4247,27 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(500m, summary.GetProperty("cashIn").GetDecimal());
         Assert.Equal(125m, summary.GetProperty("cashOut").GetDecimal());
         Assert.Equal(2375m, summary.GetProperty("expectedCash").GetDecimal());
+        var historyPath = movementPath + "?locationId=" + locationId;
+        var movementHistory = await owner.GetFromJsonAsync<JsonElement>(historyPath);
+        Assert.Equal(registerId, movementHistory.GetProperty("sessionId").GetInt64());
+        Assert.Equal("INR", movementHistory.GetProperty("currencyCode").GetString());
+        Assert.False(movementHistory.GetProperty("hasMore").GetBoolean());
+        var historyRows = movementHistory.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(2, historyRows.Length);
+        Assert.False(historyRows[0].GetProperty("isCashIn").GetBoolean());
+        Assert.Equal(125m, historyRows[0].GetProperty("amount").GetDecimal());
+        Assert.Equal("Cash transfer out", historyRows[0].GetProperty("reason").GetString());
+        Assert.True(historyRows[1].GetProperty("isCashIn").GetBoolean());
+        Assert.Equal(500m, historyRows[1].GetProperty("amount").GetDecimal());
+        Assert.Equal(opened.GetProperty("actorUserId").GetInt64(), historyRows[1].GetProperty("actorUserId").GetInt64());
+        Assert.True(historyRows[1].GetProperty("postedAtUtc").GetDateTime().Kind == DateTimeKind.Utc);
+        Assert.False(historyRows[1].TryGetProperty("requestKey", out _));
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await manager.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(historyPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync(movementPath + "?locationId=" + foreignLocationId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.GetAsync(historyPath + "&page=0")).StatusCode);
+        Assert.Empty((await owner.GetFromJsonAsync<JsonElement>(historyPath + "&page=2")).GetProperty("items").EnumerateArray());
 
         using (var scope = factory.Services.CreateScope())
         {
@@ -3166,8 +4326,236 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var history = await owner.GetFromJsonAsync<JsonElement>(path + "?locationId=" + locationId + "&openOnly=false");
         Assert.Contains(history.GetProperty("items").EnumerateArray(), x =>
             x.GetProperty("id").GetInt64() == registerId && x.GetProperty("variance").GetDecimal() == -5m);
+        var settingsPath = $"/api/businesses/{businessId}/billing-settings";
+        var settings = await owner.GetFromJsonAsync<JsonElement>(settingsPath);
+        Assert.True(settings.GetProperty("cashRegisterEnabled").GetBoolean());
+        var disable = new { cashSalesEnabled = true, creditSalesEnabled = true,
+            cashRegisterEnabled = false, expectedRevision = settings.GetProperty("revision").GetInt32(),
+            reason = "Turn off optional register after shift closing" };
+        Assert.Equal(HttpStatusCode.NotFound, (await Put(manager, settingsPath, disable)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Put(owner, settingsPath, disable)).StatusCode);
+        var cashierShift = (await cashierOpen.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        // Seed balanced, immutable SQL history on the second shift to exercise read-side scale,
+        // without conflating pagination coverage with the separately tested posting API.
+        var cashierHistoryPath = path + "/" + cashierShift + "/movements?locationId=" + locationId;
+        var cashierSummaryPath = path + "/" + cashierShift + "/summary?locationId=" + locationId;
+        var seededCount = 0;
+        long[] expectedMovementIds = [];
+        foreach (var targetCount in new[] { 20, 100, 1000 })
+        {
+            using (var scope = factory.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var postedAt = DateTime.UtcNow;
+                db.RetailCashRegisterMovements.AddRange(Enumerable.Range(seededCount, targetCount - seededCount)
+                    .Select(i => new RetailCashRegisterMovement
+                    {
+                        RegisterSessionId = cashierShift,
+                        ActorUserId = opened.GetProperty("actorUserId").GetInt64(),
+                        RequestKey = "sql-register-history-fixture-" + i,
+                        IsCashIn = i % 2 == 0,
+                        Amount = 1m,
+                        Reason = "Balanced history fixture",
+                        PostedAtUtc = postedAt
+                    }));
+                await db.SaveChangesAsync();
+                expectedMovementIds = await db.RetailCashRegisterMovements.AsNoTracking()
+                    .Where(x => x.RegisterSessionId == cashierShift).OrderByDescending(x => x.Id)
+                    .Select(x => x.Id).ToArrayAsync();
+            }
+            seededCount = targetCount;
+            Assert.Equal(targetCount, expectedMovementIds.Length);
+            var lastPage = targetCount / 20;
+            foreach (var pageNumber in new[] { 1, Math.Max(1, lastPage / 2), lastPage, lastPage + 1 }.Distinct())
+            {
+                var pageData = await owner.GetFromJsonAsync<JsonElement>(cashierHistoryPath + "&page=" + pageNumber);
+                Assert.Equal(cashierShift, pageData.GetProperty("sessionId").GetInt64());
+                Assert.Equal(pageNumber, pageData.GetProperty("page").GetInt32());
+                Assert.Equal(pageNumber < lastPage, pageData.GetProperty("hasMore").GetBoolean());
+                Assert.Equal(expectedMovementIds.Skip((pageNumber - 1) * 20).Take(20).ToArray(),
+                    pageData.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("id").GetInt64()).ToArray());
+            }
+            var cashierTotals = await owner.GetFromJsonAsync<JsonElement>(cashierSummaryPath);
+            Assert.Equal(targetCount / 2m, cashierTotals.GetProperty("cashIn").GetDecimal());
+            Assert.Equal(targetCount / 2m, cashierTotals.GetProperty("cashOut").GetDecimal());
+            Assert.Equal(0m, cashierTotals.GetProperty("expectedCash").GetDecimal());
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await cashier.GetAsync(cashierHistoryPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(cashierHistoryPath)).StatusCode);
+        Assert.Equal(movementHistory.GetProperty("items").GetRawText(),
+            (await owner.GetFromJsonAsync<JsonElement>(historyPath)).GetProperty("items").GetRawText());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + cashierShift + "/close",
+            closing with { expectedCash = 0m, actualCash = 0m, reason = "", requestKey = "sql-register-close-cashier-zero" })).StatusCode);
+        var disabled = await Put(owner, settingsPath, disable);
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        Assert.False((await disabled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("settings").GetProperty("cashRegisterEnabled").GetBoolean());
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>(current)).GetProperty("canOpen").GetBoolean());
+        Assert.False((await owner.GetFromJsonAsync<JsonElement>($"/api/businesses/{businessId}/dashboard")).GetProperty("cashRegisterRequired").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path + "/open",
+            opening with { requestKey = "sql-register-disabled-opening" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open", winner)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.GetAsync(path + "/" + registerId + "/summary?locationId=" + locationId)).StatusCode);
+        Assert.True((await stranger.GetFromJsonAsync<JsonElement>($"/api/businesses/{otherBusiness}/billing-settings")).GetProperty("cashRegisterEnabled").GetBoolean());
+        var disabledHistory = await owner.GetFromJsonAsync<JsonElement>(historyPath);
+        Assert.Equal(movementHistory.GetProperty("items").GetRawText(), disabledHistory.GetProperty("items").GetRawText());
+        var disabledCashierHistory = await owner.GetFromJsonAsync<JsonElement>(cashierHistoryPath + "&page=50");
+        Assert.False(disabledCashierHistory.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(expectedMovementIds.Skip(980).ToArray(), disabledCashierHistory.GetProperty("items")
+            .EnumerateArray().Select(x => x.GetProperty("id").GetInt64()).ToArray());
+        Assert.Equal(0m, (await owner.GetFromJsonAsync<JsonElement>(cashierSummaryPath))
+            .GetProperty("expectedCash").GetDecimal());
+
+        // Real cash checkout with no register must still post exactly once and deduct stock.
+        long categoryId, unitId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId && x.Code == "ITEM").Select(x => x.Id).SingleAsync();
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        var product = await Post(owner, prefix + "/products", new { name = "Register optional test", sku = "REGISTER-OFF-ITEM",
+            categoryId, unitId, salePrice = 20m, taxClassification = "" });
+        Assert.Equal(HttpStatusCode.Created, product.StatusCode);
+        var productId = (await product.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+            new { productId, quantity = 2m, openingUnitCost = 10m })).StatusCode);
+        var bill = new { locationId, requestKey = "sql-register-off-sale", tendered = 20m,
+            pricingRevision = disable.expectedRevision + 1,
+            lines = new[] { new { productId, quantity = 1m, expectedUnitPrice = 20m } } };
+        var sale = await Post(cashier, prefix + "/cash-sales", bill);
+        Assert.Equal(HttpStatusCode.OK, sale.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(cashier, prefix + "/cash-sales", bill)).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var receipt = await db.RetailCashSales.SingleAsync(x => x.BusinessId == businessId && x.RequestKey == bill.requestKey);
+            Assert.Null(receipt.RegisterSessionId);
+            Assert.Equal(20m, receipt.Total);
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+        }
+        // OFF must preserve the complete existing financial flow, including
+        // recovery, report totals and stock without linking to historical registers.
+        var offReceipt = await sale.Content.ReadFromJsonAsync<JsonElement>();
+        var offId = offReceipt.GetProperty("id").GetInt64();
+        var offLine = offReceipt.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var refundPath = prefix + "/cash-sales/business-receipts/" + offId + "/returns";
+        var refund = new { locationId, requestKey = "sql-register-off-refund", reason = "Register off refund test",
+            expectedRefund = 20m, cashRefundConfirmed = true,
+            lines = new[] { new { lineId = offLine, quantity = 1m, restock = true } } };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, refundPath, refund)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, refundPath, refund)).StatusCode);
+
+        var replacementProduct = await Post(owner, prefix + "/products", new { name = "Register exchange replacement",
+            sku = "REGISTER-OFF-REPLACEMENT", categoryId, unitId, salePrice = 30m, taxClassification = "" });
+        Assert.Equal(HttpStatusCode.Created, replacementProduct.StatusCode);
+        var replacementProductId = (await replacementProduct.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Created, (await Post(owner, prefix + "/stock/locations/" + locationId + "/opening",
+            new { productId = replacementProductId, quantity = 1m, openingUnitCost = 15m })).StatusCode);
+        var exchangeSale = await Post(cashier, prefix + "/cash-sales", bill with { requestKey = "sql-register-off-exchange-sale" });
+        Assert.Equal(HttpStatusCode.OK, exchangeSale.StatusCode);
+        var exchangeOriginal = await exchangeSale.Content.ReadFromJsonAsync<JsonElement>();
+        var exchangePath = prefix + "/cash-sales/business-receipts/" + exchangeOriginal.GetProperty("id").GetInt64() + "/exchanges";
+        var exchangeRequest = new { locationId, requestKey = "sql-register-off-exchange", reason = "Register off exchange test",
+            expectedSettlement = 10m, settlementConfirmed = true, pricingRevision = disable.expectedRevision + 1,
+            returns = new[] { new { lineId = exchangeOriginal.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m, restock = true } },
+            replacements = new[] { new { productId = replacementProductId, quantity = 1m, expectedUnitPrice = 30m } } };
+        var exchangeResult = await Post(owner, exchangePath, exchangeRequest);
+        Assert.Equal(HttpStatusCode.OK, exchangeResult.StatusCode);
+        Assert.Equal(10m, (await exchangeResult.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("difference").GetDecimal());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, exchangePath, exchangeRequest)).StatusCode);
+
+        var customer = await Post(owner, prefix + "/customers", new { name = "Register off credit customer", phone = "9876543210", email = "" });
+        Assert.Equal(HttpStatusCode.Created, customer.StatusCode);
+        var customerId = (await customer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var customerPath = prefix + "/customers/" + customerId;
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, customerPath + "/credit-limit",
+            new { limit = 100m, expectedLimit = 0m, reason = "Approved test credit limit" })).StatusCode);
+        var creditDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata")));
+        var creditBill = new { locationId, customerId, requestKey = "sql-register-off-credit",
+            dueDate = creditDate.AddDays(7), pricingRevision = disable.expectedRevision + 1,
+            lines = new[] { new { productId, quantity = 2m, expectedUnitPrice = 20m } } };
+        var creditResult = await Post(owner, prefix + "/credit-sales", creditBill);
+        Assert.Equal(HttpStatusCode.OK, creditResult.StatusCode);
+        var creditInvoice = await creditResult.Content.ReadFromJsonAsync<JsonElement>();
+        var creditId = creditInvoice.GetProperty("id").GetInt64();
+        Assert.Equal(40m, creditInvoice.GetProperty("outstanding").GetDecimal());
+        var creditReturnPath = prefix + "/credit-sales/business-invoices/" + creditId + "/returns";
+        var creditReturn = new { locationId, requestKey = "sql-register-off-credit-return", reason = "Register off credit return",
+            expectedRefund = 20m, cashRefundConfirmed = false, creditAdjustmentConfirmed = true,
+            lines = new[] { new { lineId = creditInvoice.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 1m, restock = true } } };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, creditReturnPath, creditReturn)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, creditReturnPath, creditReturn)).StatusCode);
+        var collectionPath = customerPath + "/credit-invoices/" + creditId + "/payments";
+        var collection = new { requestKey = "sql-register-off-collection", amount = 20m, expectedOutstanding = 20m, cashReceivedConfirmed = true };
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, collectionPath, collection)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, collectionPath, collection)).StatusCode);
+        var offLedger = await owner.GetFromJsonAsync<JsonElement>(customerPath + "/credit-ledger");
+        Assert.Equal(0m, offLedger.GetProperty("totals")[0].GetProperty("outstanding").GetDecimal());
+        var oldSummary = await owner.GetFromJsonAsync<JsonElement>(path + "/" + registerId + "/summary?locationId=" + locationId);
+        Assert.Equal(2375m, oldSummary.GetProperty("expectedCash").GetDecimal());
+        Assert.Equal(0m, oldSummary.GetProperty("cashSales").GetDecimal());
+        Assert.Equal(0m, oldSummary.GetProperty("creditCollections").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var sales = await db.RetailCashSales.Where(x => x.BusinessId == businessId).ToListAsync();
+            var returns = await db.RetailCashReturns.Where(x => x.BusinessId == businessId).ToListAsync();
+            var payments = await db.RetailCreditPayments.Where(x => x.BusinessId == businessId).ToListAsync();
+            Assert.Equal(4, sales.Count);
+            Assert.Equal(110m, sales.Sum(x => x.Total));
+            Assert.Equal(3, returns.Count);
+            Assert.Equal(60m, returns.Sum(x => x.Total));
+            Assert.Single(payments);
+            Assert.Equal(20m, payments[0].Amount);
+            Assert.All(sales, x => Assert.Null(x.RegisterSessionId));
+            Assert.All(returns, x => Assert.Null(x.RegisterSessionId));
+            Assert.Null(payments[0].RegisterSessionId);
+            Assert.Equal(1m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == replacementProductId).Select(x => x.Quantity).SingleAsync());
+
+            // Aggregate actual posting dates so midnight cannot make the regression flaky.
+            var tz = TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata");
+            var dates = sales.Select(x => x.PostedAtUtc).Concat(returns.Select(x => x.PostedAtUtc))
+                .Concat(payments.Select(x => x.PostedAtUtc))
+                .Select(x => DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(x, DateTimeKind.Utc), tz)))
+                .Distinct().ToArray();
+            decimal netSales = 0, cashCollected = 0, cashRefunded = 0, collections = 0;
+            foreach (var date in dates)
+            {
+                var report = await owner.GetFromJsonAsync<JsonElement>(prefix + "/cash-sales/daily-report?locationId=0&includeCredit=true&date=" + date.ToString("yyyy-MM-dd"));
+                var totals = report.GetProperty("totals")[0];
+                netSales += totals.GetProperty("netSales").GetDecimal();
+                cashCollected += totals.GetProperty("cashCollected").GetDecimal();
+                cashRefunded += totals.GetProperty("cashRefunded").GetDecimal();
+                collections += totals.GetProperty("creditCollections").GetDecimal();
+            }
+            Assert.Equal(50m, netSales);
+            Assert.Equal(70m, cashCollected);
+            Assert.Equal(20m, cashRefunded);
+            Assert.Equal(20m, collections);
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, settingsPath, disable with {
+            cashRegisterEnabled = true, expectedRevision = disable.expectedRevision + 1
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(cashier, prefix + "/cash-sales", bill with {
+            requestKey = "sql-register-reenabled-sale", pricingRevision = disable.expectedRevision + 2
+        })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/open",
             opening with { requestKey = "sql-register-after-closing" })).StatusCode);
+        var historicalOpening = await owner.GetFromJsonAsync<JsonElement>(openingLookup);
+        Assert.Equal(registerId, historicalOpening.GetProperty("id").GetInt64());
+        Assert.NotEqual(JsonValueKind.Null, historicalOpening.GetProperty("closedAtUtc").ValueKind);
+        var newActive = await owner.GetFromJsonAsync<JsonElement>(current);
+        Assert.NotEqual(registerId, newActive.GetProperty("session").GetProperty("id").GetInt64());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(3, await db.RetailCashRegisterSessions.CountAsync(x => x.BusinessId == businessId));
+        }
     }
 
     [Fact]
@@ -3210,6 +4598,24 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.Created, (await Post(owner, stock + "/locations/" + from + "/opening",
             new { productId, quantity = 10m })).StatusCode);
         var path = stock + "/transfers";
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, path, new {
+            fromLocationId = from, toLocationId = to, reason = "Null line rejection",
+            requestKey = "sql-transfer-null-line", lines = new object?[] { null }
+        })).StatusCode);
+        // Distinguish immutable creation intent from the current transfer status.
+        var draftRequest = new { fromLocationId = from, toLocationId = to, reason = "Intent regression",
+            requestKey = "sql-transfer-draft-intent", dispatchNow = false, saveDraft = true,
+            lines = new[] { new { productId, quantity = 1m } } };
+        var draft = await Post(owner, path, draftRequest);
+        Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
+        var draftId = (await draft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            draftRequest with { saveDraft = false, dispatchNow = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + draftId + "/submit", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path, draftRequest)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            draftRequest with { saveDraft = false })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path + "/" + draftId + "/cancel", new { })).StatusCode);
         var request = new { fromLocationId = from, toLocationId = to, reason = "Restock branch",
             requestKey = "sql-transfer-dispatch-001", dispatchNow = true, lines = new[] { new { productId, quantity = 7m } } };
         var race = await Task.WhenAll(Post(owner, path, request),
@@ -3219,6 +4625,15 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         var winner = race.Single(x => x.StatusCode == HttpStatusCode.OK);
         var transferId = (await winner.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
         var detailPath = path + "/" + transferId;
+        var storedKey = "";
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            storedKey = await db.RetailStockTransfers.Where(x => x.Id == transferId).Select(x => x.RequestKey).SingleAsync();
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, path, request with { requestKey = storedKey })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, path,
+            request with { requestKey = storedKey, dispatchNow = false })).StatusCode);
         var detail = await owner.GetFromJsonAsync<JsonElement>(detailPath);
         var lineId = detail.GetProperty("lines")[0].GetProperty("id").GetInt64();
         Assert.Equal(7m, detail.GetProperty("lines")[0].GetProperty("remaining").GetDecimal());
@@ -3242,6 +4657,10 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
             movement.QuantityChange = -6m;
             await db.SaveChangesAsync();
         }
+        using var invalidDetail = await owner.GetAsync(detailPath);
+        Assert.Equal(HttpStatusCode.Conflict, invalidDetail.StatusCode);
+        Assert.Equal("TRANSFER_RECONCILIATION_REQUIRED",
+            (await invalidDetail.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         var invalidDispatch = await Post(owner, detailPath + "/receive", receipt);
         Assert.Equal(HttpStatusCode.Conflict, invalidDispatch.StatusCode);
         Assert.Equal("TRANSFER_RECONCILIATION_REQUIRED",
@@ -3273,11 +4692,24 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
         using (var scope = factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            Assert.Equal(1, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(2, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal("Cancelled", await db.RetailStockTransfers.Where(x => x.BusinessId == businessId && x.Id == draftId)
+                .Select(x => x.Status).SingleAsync());
+            Assert.Equal("Draft", await db.RetailStockTransfers.Where(x => x.BusinessId == businessId && x.Id == draftId)
+                .Select(x => x.CreationIntent).SingleAsync());
+            Assert.Equal(1, await db.RetailStockTransfers.CountAsync(x => x.BusinessId == businessId && x.Status == "Completed"));
             Assert.Equal(8m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.ProductId == productId).SumAsync(x => x.Quantity));
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferDispatch"));
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferReceive"));
         }
+        // Count before dispatch; the returned goods will restore the exact same quantity.
+        var adjustmentPath = stock + "/locations/" + from + "/adjustments";
+        var countRequest = new { productId, systemQuantity = 3m, countedQuantity = 2m, reason = "Physical Count" };
+        var counted = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.Created, counted.StatusCode);
+        var countId = (await counted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + countId + "/review",
+            new { approve = true })).StatusCode);
         var dispatchAgain = await Post(owner, path, request with {
             requestKey = "sql-transfer-return-dispatch", lines = new[] { new { productId, quantity = 2m } }
         });
@@ -3309,6 +4741,895 @@ public sealed class SqlServerTests(Xunit.Abstractions.ITestOutputHelper output)
                 x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
             Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && x.SourceType == "TransferReturn"));
         }
+        var stalePost = await Post(owner, adjustmentPath + "/" + countId + "/post", new { });
+        Assert.Equal(HttpStatusCode.Conflict, stalePost.StatusCode);
+        Assert.Equal("ADJUSTMENT_STALE_COUNT",
+            (await stalePost.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        var recount = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.Created, recount.StatusCode);
+        var recountId = (await recount.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        Assert.NotEqual(countId, recountId);
+        var retry = await Post(owner, adjustmentPath, countRequest);
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(recountId, (await retry.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + recountId + "/review",
+            new { approve = true })).StatusCode);
+        var postingRace = await Task.WhenAll(Post(owner, adjustmentPath + "/" + recountId + "/post", new { }),
+            Post(owner, adjustmentPath + "/" + recountId + "/post", new { }));
+        Assert.Contains(postingRace, x => x.StatusCode == HttpStatusCode.OK);
+        Assert.All(postingRace, x => Assert.True(x.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict));
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, adjustmentPath + "/" + recountId + "/post", new { })).StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId && x.LocationId == from &&
+                x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(2m, await db.RetailStockMovements.Where(x => x.BusinessId == businessId && x.LocationId == from &&
+                x.ProductId == productId).SumAsync(x => x.QuantityChange));
+            Assert.Equal(1, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId &&
+                x.SourceType == "Adjustment" && x.SourceId == recountId));
+        }
+
+        // Maximum-sized real transfer, including failed dispatch rollback and all settlement kinds.
+        long[] scaleProducts;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var category = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var unit = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var products = Enumerable.Range(1, 50).Select(n => new RetailProduct
+            {
+                BusinessId = businessId, CategoryId = category, UnitId = unit,
+                Name = $"Transfer scale {n:D2}", Sku = $"TRANSFER-SCALE-{n:D2}", SalePrice = 5m
+            }).ToArray();
+            db.RetailProducts.AddRange(products);
+            await db.SaveChangesAsync();
+            scaleProducts = products.Select(x => x.Id).OrderBy(x => x).ToArray();
+        }
+        var openingTimer = System.Diagnostics.Stopwatch.StartNew();
+        var bulkOpening = await Post(owner, stock + "/locations/" + from + "/opening/bulk", new
+        {
+            items = scaleProducts.Select(pid => new { productId = pid, quantity = 2m, openingUnitCost = 1.01m }).ToArray()
+        });
+        Assert.Equal(HttpStatusCode.OK, bulkOpening.StatusCode);
+        output.WriteLine($"50-product stock transfer | bulk opening: {openingTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiRequest = new
+        {
+            fromLocationId = from, toLocationId = to, reason = "50-product transfer acceptance",
+            requestKey = "sql-transfer-scale-50", dispatchNow = true,
+            lines = scaleProducts.Select(pid => new { productId = pid, quantity = 1m }).ToArray()
+        };
+        var failedTransfer = await Post(owner, path, multiRequest with
+        {
+            requestKey = "sql-transfer-scale-rollback",
+            lines = scaleProducts.Select(pid => new { productId = pid, quantity = pid == scaleProducts[^1] ? 3m : 1m }).ToArray()
+        });
+        Assert.Equal(HttpStatusCode.Conflict, failedTransfer.StatusCode);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailStockTransfers.AnyAsync(x => x.BusinessId == businessId &&
+                x.RequestKey == "sql-transfer-scale-rollback"));
+            Assert.Equal(100m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == from && scaleProducts.Contains(x.ProductId)).SumAsync(x => x.Quantity));
+            Assert.Equal(101m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == from && scaleProducts.Contains(x.ProductId)).SumAsync(x => x.InventoryValue));
+            Assert.Equal(50, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId && scaleProducts.Contains(x.ProductId)));
+        }
+        var dispatchTimer = System.Diagnostics.Stopwatch.StartNew();
+        var multi = await Post(owner, path, multiRequest);
+        Assert.Equal(HttpStatusCode.OK, multi.StatusCode);
+        output.WriteLine($"50-product stock transfer | dispatch: {dispatchTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiId = (await multi.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var multiPath = path + "/" + multiId;
+        var detailTimer = System.Diagnostics.Stopwatch.StartNew();
+        var multiDetail = await owner.GetFromJsonAsync<JsonElement>(multiPath);
+        output.WriteLine($"50-product stock transfer | detail: {detailTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiLines = multiDetail.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(50, multiLines.Length);
+        Assert.All(multiLines, l => Assert.Equal(1.01m, l.GetProperty("dispatchedValue").GetDecimal()));
+        var settlementTimer = System.Diagnostics.Stopwatch.StartNew();
+        for (var n = 0; n < multiLines.Length; n++)
+        {
+            var multiLineId = multiLines[n].GetProperty("id").GetInt64();
+            if (n == 0)
+            {
+                // Four fractional outcomes consume exactly one unit and 1.01 in value.
+                var outcomes = new[] { "Received", "Damaged", "Missing", "Returned" };
+                for (var k = 0; k < outcomes.Length; k++)
+                {
+                    Assert.Equal(HttpStatusCode.OK, (await Post(owner, multiPath + "/receive", new
+                    {
+                        lineId = multiLineId, quantity = 0.25m, kind = outcomes[k],
+                        reason = k == 0 ? "" : "Verified transit exception",
+                        requestKey = $"sql-transfer-scale-{n:D2}-{k:D2}", expectedRemaining = 1m - k * 0.25m
+                    })).StatusCode);
+                }
+            }
+            else
+            {
+                Assert.Equal(HttpStatusCode.OK, (await Post(owner, multiPath + "/receive", new
+                {
+                    lineId = multiLineId, quantity = 1m, kind = "Received", reason = "",
+                    requestKey = $"sql-transfer-scale-{n:D2}-00", expectedRemaining = 1m
+                })).StatusCode);
+            }
+        }
+        output.WriteLine($"50-product stock transfer | 53 settlement requests: {settlementTimer.Elapsed.TotalMilliseconds:F1} ms");
+        var multiDone = await owner.GetFromJsonAsync<JsonElement>(multiPath);
+        Assert.Equal("Completed", multiDone.GetProperty("transfer").GetProperty("status").GetString());
+        Assert.All(multiDone.GetProperty("lines").EnumerateArray(), l =>
+        {
+            Assert.Equal(0m, l.GetProperty("remaining").GetDecimal());
+            Assert.Equal(0m, l.GetProperty("remainingValue").GetDecimal());
+        });
+        Assert.Empty((await owner.GetFromJsonAsync<JsonElement>(path + "/in-transit")).GetProperty("items").EnumerateArray());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var balances = await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                scaleProducts.Contains(x.ProductId)).ToListAsync();
+            var movements = await db.RetailStockMovements.Where(x => x.BusinessId == businessId &&
+                scaleProducts.Contains(x.ProductId)).ToListAsync();
+            var lineIds = multiLines.Select(l => l.GetProperty("id").GetInt64()).ToArray();
+            var receipts = await db.RetailStockTransferReceipts.Where(x => x.BusinessId == businessId &&
+                lineIds.Contains(x.TransferLineId)).ToListAsync();
+            Assert.Equal(100, balances.Count);
+            Assert.Equal(53, receipts.Count);
+            Assert.Equal(50m, receipts.Sum(x => x.Quantity));
+            Assert.Equal(50.50m, receipts.Sum(x => x.AllocatedValue));
+            Assert.Equal(99.5m, balances.Sum(x => x.Quantity));
+            Assert.Equal(100.49m, balances.Sum(x => x.InventoryValue));
+            Assert.Equal(101m, balances.Sum(x => x.InventoryValue) +
+                receipts.Where(x => x.Kind is "Damaged" or "Missing").Sum(x => x.AllocatedValue));
+            foreach (var balance in balances)
+            {
+                var ledger = movements.Where(x => x.LocationId == balance.LocationId && x.ProductId == balance.ProductId).ToArray();
+                Assert.Equal(balance.Quantity, ledger.Sum(x => x.QuantityChange));
+                Assert.Equal(balance.InventoryValue, ledger.Sum(x => x.MovementValue));
+            }
+        }
+    }
+
+    [Fact]
+    [Trait("Database", "SqlServer")]
+    public async Task Mixed_payment_collection_and_allocated_return_reconcile_cash_credit_stock_and_receipt()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailPayments:DevelopmentPostingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        await RegisterAndLogin(owner, "sql-mixed-payment-owner@example.test");
+        await RegisterAndLogin(stranger, "sql-mixed-payment-stranger@example.test");
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "SQL Mixed Payment", "sql-mixed-payment");
+        long locationId, productId;
+        DateOnly dueDate;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var business = await db.Businesses.SingleAsync(x => x.Id == businessId);
+            // Explicit test-only preferences. Existing settings API tests cover the preference writes.
+            business.CashSalesEnabled = true;
+            business.CreditSalesEnabled = true;
+            business.CashRegisterEnabled = true;
+            business.UpiPaymentsEnabled = true;
+            business.PartialPaymentsEnabled = true;
+            business.ReturnsEnabled = true;
+            business.CashRefundEnabled = true;
+            business.UpiRefundEnabled = true;
+            dueDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+                TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId))).AddDays(7);
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var product = new RetailProduct { BusinessId = businessId, Name = "Payment test item", Sku = "MIXPAY-1",
+                SalePrice = 100m, InventoryMode = "StockManaged",
+                CategoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync(),
+                UnitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync() };
+            db.RetailProducts.Add(product);
+            await db.SaveChangesAsync();
+            productId = product.Id;
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        async Task<JsonElement> ExpectPost(string url, object body, HttpStatusCode expected = HttpStatusCode.OK)
+        {
+            using var response = await Post(owner, url, body);
+            Assert.True(response.StatusCode == expected,
+                url + ": " + response.StatusCode + " " + await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        var customer = await ExpectPost(prefix + "/customers",
+            new { name = "Mixed Payment Customer", phone = "9876543210", email = "" }, HttpStatusCode.Created);
+        var customerId = customer.GetProperty("id").GetInt64();
+        Assert.Equal(HttpStatusCode.OK, (await Put(owner, prefix + "/customers/" + customerId + "/credit-limit",
+            new { limit = 1000m, expectedLimit = 0m, reason = "Mixed payment acceptance credit limit" })).StatusCode);
+        using var opening = await Post(owner, prefix + "/stock/locations/" + locationId + "/opening/bulk",
+            new { items = new[] { new { productId, quantity = 20m, openingUnitCost = 40m } } });
+        Assert.True(opening.IsSuccessStatusCode, await opening.Content.ReadAsStringAsync());
+        var register = await ExpectPost(prefix + "/cash-register/open",
+            new { locationId, openingCash = 100m, requestKey = "mixed-payment-register-open" });
+        var registerId = register.GetProperty("id").GetInt64();
+        var summaryPath = prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId;
+        async Task<decimal> ExpectedCash() =>
+            (await owner.GetFromJsonAsync<JsonElement>(summaryPath)).GetProperty("expectedCash").GetDecimal();
+
+        var salePath = prefix + "/credit-sales";
+        var saleRequest = new { locationId, customerId, dueDate, requestKey = "mixed-payment-credit-sale",
+            cashAmount = 300m, upiAmount = 400m, tendered = 500m, expectedTotal = 1000m, upiReceivedConfirmed = true,
+            lines = new[] { new { productId, quantity = 10m, expectedUnitPrice = 100m, expectedInventoryMode = "StockManaged" } } };
+        var sale = await ExpectPost(salePath, saleRequest);
+        var saleId = sale.GetProperty("id").GetInt64();
+        var lineId = sale.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        Assert.Equal("Mixed", sale.GetProperty("paymentMethod").GetString());
+        Assert.Equal("Partial", sale.GetProperty("paymentStatus").GetString());
+        Assert.Equal(300m, sale.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(400m, await ExpectedCash()); // Opening plus retained cash, not tendered cash or UPI.
+        Assert.Equal(saleId, (await ExpectPost(salePath, saleRequest)).GetProperty("id").GetInt64());
+        var invoicePath = salePath + "/business-invoices/" + saleId;
+        var pdfPath = invoicePath + "/pdf?locationId=" + locationId;
+        Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync(pdfPath)).StatusCode);
+        using (var pdf = await owner.GetAsync(pdfPath))
+        {
+            Assert.Equal(OperatingSystem.IsWindows() ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, pdf.StatusCode);
+            if (OperatingSystem.IsWindows()) Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
+        }
+        var paymentsPath = prefix + "/customers/" + customerId + "/credit-invoices/" + saleId + "/payments";
+        var paymentRequest = new { requestKey = "mixed-payment-upi-collection", amount = 100m,
+            expectedOutstanding = 300m, method = "UPI", cashReceivedConfirmed = false, upiReceivedConfirmed = true };
+        var collection = await ExpectPost(paymentsPath, paymentRequest);
+        Assert.Equal(collection.GetProperty("id").GetInt64(),
+            (await ExpectPost(paymentsPath, paymentRequest)).GetProperty("id").GetInt64());
+        Assert.Equal(400m, await ExpectedCash());
+        var updated = await owner.GetFromJsonAsync<JsonElement>(invoicePath + "?locationId=" + locationId);
+        Assert.Equal(200m, updated.GetProperty("outstanding").GetDecimal());
+        // A 500 return offsets 200 unpaid credit, leaving only 300 toward
+        // a replacement invoice of 400. The actual collection is 100.
+        var exchangeRequest = new { locationId, previewPaymentAllocation = true,
+            returns = new[] { new { lineId, quantity = 5m, restock = true } },
+            replacements = new[] { new { productId, quantity = 4m, expectedUnitPrice = 100m, expectedInventoryMode = "StockManaged" } } };
+        var exchange = await ExpectPost(invoicePath + "/exchange-estimate", exchangeRequest);
+        Assert.False(exchange.GetProperty("canPost").GetBoolean());
+        Assert.True(exchange.GetProperty("previewOnly").GetBoolean());
+        Assert.Equal(-100m, exchange.GetProperty("grossDifference").GetDecimal());
+        Assert.Equal(100m, exchange.GetProperty("difference").GetDecimal());
+        var exchangeAllocation = exchange.GetProperty("paymentAllocation");
+        Assert.Equal(200m, exchangeAllocation.GetProperty("creditAdjustment").GetDecimal());
+        Assert.Equal(300m, exchangeAllocation.GetProperty("appliedToReplacement").GetDecimal());
+        Assert.Equal(100m, exchangeAllocation.GetProperty("collectionAmount").GetDecimal());
+        Assert.Equal(0m, exchangeAllocation.GetProperty("refundAmount").GetDecimal());
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, invoicePath + "/exchange-estimate", exchangeRequest)).StatusCode);
+        Assert.Equal(400m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailCashReturns.AnyAsync(x => x.BusinessId == businessId));
+            Assert.Equal(10m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+        }
+        var quote = await ExpectPost(invoicePath + "/return-estimate",
+            new { locationId, previewPaymentAllocation = true, lines = new[] { new { lineId, quantity = 5m } } });
+        Assert.True(quote.GetProperty("canPost").GetBoolean());
+        var allocation = quote.GetProperty("paymentAllocation");
+        Assert.Equal(200m, allocation.GetProperty("creditAdjustment").GetDecimal());
+        Assert.Equal(300m, allocation.GetProperty("refundAmount").GetDecimal());
+        var refund = new { locationId, requestKey = "mixed-payment-allocated-return", reason = "Mixed payment return",
+            expectedRefund = 500m, cashRefundAmount = 100m, upiRefundAmount = 200m, creditAdjustmentAmount = 200m,
+            cashRefundConfirmed = true, upiRefundConfirmed = true, creditAdjustmentConfirmed = true,
+            lines = new[] { new { lineId, quantity = 5m, restock = true } } };
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(owner, invoicePath + "/returns",
+            refund with { cashRefundAmount = 400m })).StatusCode);
+        Assert.Equal(400m, await ExpectedCash());
+        var returned = await ExpectPost(invoicePath + "/returns", refund);
+        Assert.Equal(returned.GetProperty("id").GetInt64(),
+            (await ExpectPost(invoicePath + "/returns", refund)).GetProperty("id").GetInt64());
+        Assert.Equal(300m, await ExpectedCash());
+        updated = await owner.GetFromJsonAsync<JsonElement>(invoicePath + "?locationId=" + locationId);
+        Assert.Equal("Paid", updated.GetProperty("paymentStatus").GetString());
+        Assert.Equal(500m, updated.GetProperty("netInvoiceAmount").GetDecimal());
+        Assert.Equal(500m, updated.GetProperty("netSettledAmount").GetDecimal());
+        Assert.Equal(0m, updated.GetProperty("outstanding").GetDecimal());
+        Assert.Equal(5m, updated.GetProperty("lines")[0].GetProperty("remainingQuantity").GetDecimal());
+        var ledger = await owner.GetFromJsonAsync<JsonElement>(prefix + "/customers/" + customerId + "/credit-ledger");
+        var totals = ledger.GetProperty("totals")[0];
+        Assert.Equal(500m, totals.GetProperty("paid").GetDecimal());
+        Assert.Equal(500m, totals.GetProperty("returned").GetDecimal());
+        Assert.Equal(0m, totals.GetProperty("outstanding").GetDecimal());
+        var daily = await owner.GetFromJsonAsync<JsonElement>(prefix + "/cash-sales/daily-report?locationId=" +
+            locationId + "&includeCredit=true&date=" + dueDate.AddDays(-7).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var dailyTotals = Assert.Single(daily.GetProperty("totals").EnumerateArray());
+        Assert.Equal(1000m, dailyTotals.GetProperty("salesTotal").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("refundTotal").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("netSales").GetDecimal());
+        Assert.Equal(300m, dailyTotals.GetProperty("cashCollected").GetDecimal());
+        Assert.Equal(100m, dailyTotals.GetProperty("cashRefunded").GetDecimal());
+        Assert.Equal(500m, dailyTotals.GetProperty("upiCollected").GetDecimal());
+        Assert.Equal(200m, dailyTotals.GetProperty("upiRefunded").GetDecimal());
+        Assert.Equal(200m, dailyTotals.GetProperty("creditAdjusted").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(15m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
+                x.LocationId == locationId && x.ProductId == productId).Select(x => x.Quantity).SingleAsync());
+            var postedReturn = await db.RetailCashReturns.SingleAsync(x => x.BusinessId == businessId && x.SaleId == saleId);
+            Assert.Equal(100m, postedReturn.CashRefundAmount);
+            Assert.Equal(200m, postedReturn.UpiRefundAmount);
+            Assert.Equal(200m, postedReturn.CreditAdjustmentAmount);
+            Assert.Equal(registerId, postedReturn.RegisterSessionId);
+            var postedPayment = await db.RetailCreditPayments.SingleAsync(x => x.BusinessId == businessId && x.SaleId == saleId);
+            Assert.Equal("UPI", postedPayment.Method);
+            Assert.Null(postedPayment.RegisterSessionId);
+        }
+    }
+
+    [Fact]
+    [Trait("Database", "SqlServer")]
+    public async Task Mixed_inventory_hundred_line_checkout_reconciles_stock_cash_and_returns()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var owner = factory.CreateClient();
+        using var secondOwner = factory.CreateClient();
+        using var stranger = factory.CreateClient();
+        const string email = "sql-mixed-inventory-owner@example.test";
+        await RegisterAndLogin(owner, email);
+        await RegisterAndLogin(stranger, "sql-mixed-inventory-stranger@example.test");
+        // The same isolated fixture signs in later on a non-Development HTTPS host.
+        // Confirm the test account only; do not weaken the application's email policy.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<AppUser>>();
+            var account = await users.FindByEmailAsync(email);
+            Assert.NotNull(account);
+            var confirmed = await users.ConfirmEmailAsync(account, await users.GenerateEmailConfirmationTokenAsync(account));
+            Assert.True(confirmed.Succeeded, string.Join("; ", confirmed.Errors.Select(e => e.Description)));
+            Assert.True(await users.IsEmailConfirmedAsync(account));
+        }
+        Assert.Equal(HttpStatusCode.NoContent, (await Post(secondOwner, "/api/auth/login",
+            new { email, password = "TestPassword123!" })).StatusCode);
+        var businessId = await BusinessFixtures.SeedAsync(factory.Services, owner,
+            "SQL Mixed Inventory", "sql-mixed-inventory");
+        long locationId;
+        long[] tracked, untracked;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Contains("20261202120000_UntrackedUnitCost", await db.Database.GetAppliedMigrationsAsync());
+            locationId = await db.BusinessLocations.Where(x => x.BusinessId == businessId).Select(x => x.Id).SingleAsync();
+            var categoryId = await db.RetailCategories.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            var unitId = await db.RetailUnits.Where(x => x.BusinessId == businessId).Select(x => x.Id).FirstAsync();
+            var products = Enumerable.Range(0, 100).Select(i => new RetailProduct {
+                BusinessId = businessId, CategoryId = categoryId, UnitId = unitId,
+                Name = "Mixed item " + i, Sku = "MIX-" + i, SalePrice = 10m,
+                InventoryMode = i < 50 ? "StockManaged" : "Untracked",
+                UntrackedUnitCost = i < 50 ? null : 4m
+            }).ToArray();
+            db.RetailProducts.AddRange(products);
+            await db.SaveChangesAsync();
+            tracked = products.Take(50).Select(x => x.Id).ToArray();
+            untracked = products.Skip(50).Select(x => x.Id).ToArray();
+        }
+        var prefix = $"/api/businesses/{businessId}";
+        var stockPath = prefix + "/stock/locations/" + locationId;
+        using var opening = await Post(owner, stockPath + "/opening/bulk", new {
+            items = tracked.Select(id => new { productId = id, quantity = 2m, openingUnitCost = 4m }).ToArray()
+        });
+        Assert.True(opening.IsSuccessStatusCode, await opening.Content.ReadAsStringAsync());
+        using var register = await Post(owner, prefix + "/cash-register/open",
+            new { locationId, openingCash = 100m, requestKey = "mixed-sql-register-opening" });
+        Assert.Equal(HttpStatusCode.OK, register.StatusCode);
+        var registerId = (await register.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64();
+        var summaryPath = prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId;
+        async Task<decimal> ExpectedCash() =>
+            (await owner.GetFromJsonAsync<JsonElement>(summaryPath)).GetProperty("expectedCash").GetDecimal();
+
+        var salePath = prefix + "/cash-sales";
+        object Line(long id, decimal quantity, string mode) => new {
+            productId = id, quantity, expectedUnitPrice = 10m, expectedInventoryMode = mode
+        };
+        object Bill(string key, decimal tendered, params object[] lines) =>
+            new { locationId, requestKey = key, tendered, lines };
+        var basket = tracked.Select(id => Line(id, 1m, "StockManaged"))
+            .Concat(untracked.Select(id => Line(id, 1m, "Untracked"))).ToArray();
+        var sale = Bill("mixed-sql-hundred-lines", 1000m, basket);
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(stranger, salePath, sale)).StatusCode);
+        var oversized = basket.Append(Line(tracked[0], 1m, "StockManaged")).ToArray();
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, salePath,
+            Bill("mixed-sql-too-many-lines", 1010m, oversized))).StatusCode);
+        var oversell = Bill("mixed-sql-insufficient", 40m, Line(untracked[0], 1m, "Untracked"),
+            Line(tracked[0], 3m, "StockManaged"));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Post(owner, salePath, oversell)).StatusCode);
+        Assert.Equal(100m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.RetailCashSales.AnyAsync(x => x.BusinessId == businessId));
+            Assert.Equal(100m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.Quantity));
+        }
+
+        using var posted = await Post(owner, salePath, sale);
+        Assert.True(posted.IsSuccessStatusCode, await posted.Content.ReadAsStringAsync());
+        var receipt = await posted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1000m, receipt.GetProperty("total").GetDecimal());
+        Assert.Equal(100, receipt.GetProperty("lines").GetArrayLength());
+        Assert.Equal(50, receipt.GetProperty("lines").EnumerateArray().Count(x =>
+            x.GetProperty("inventoryMode").GetString() == "Untracked"));
+        Assert.Equal(1100m, await ExpectedCash());
+        using var replay = await Post(secondOwner, salePath, sale);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        Assert.Equal(receipt.GetProperty("id").GetInt64(),
+            (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt64());
+
+        // One remaining tracked unit; two independent sessions compete for it.
+        var competingA = Bill("mixed-sql-competing-a", 20m, Line(tracked[1], 1m, "StockManaged"),
+            Line(untracked[1], 1m, "Untracked"));
+        var competingB = Bill("mixed-sql-competing-b", 20m, Line(tracked[1], 1m, "StockManaged"),
+            Line(untracked[1], 1m, "Untracked"));
+        var results = await Task.WhenAll(Post(owner, salePath, competingA), Post(secondOwner, salePath, competingB));
+        try
+        {
+            Assert.Single(results.Where(x => x.StatusCode == HttpStatusCode.OK));
+            Assert.All(results, response => Assert.True(response.StatusCode is HttpStatusCode.OK or
+                HttpStatusCode.BadRequest or HttpStatusCode.Conflict));
+        }
+        finally { foreach (var result in results) result.Dispose(); }
+        Assert.Equal(1120m, await ExpectedCash());
+
+        var receiptId = receipt.GetProperty("id").GetInt64();
+        var lines = receipt.GetProperty("lines").EnumerateArray().ToArray();
+        var trackedLine = lines.Single(x => x.GetProperty("productId").GetInt64() == tracked[0]).GetProperty("id").GetInt64();
+        var nonstockLine = lines.Single(x => x.GetProperty("productId").GetInt64() == untracked[0]).GetProperty("id").GetInt64();
+        var returnPath = salePath + "/business-receipts/" + receiptId + "/returns";
+        var refund = new { locationId, requestKey = "mixed-sql-refund", reason = "Mixed return reconciliation",
+            expectedRefund = 20m, cashRefundConfirmed = true, lines = new[] {
+                new { lineId = trackedLine, quantity = 1m, restock = true },
+                new { lineId = nonstockLine, quantity = 1m, restock = false }
+            } };
+        using var returned = await Post(owner, returnPath, refund);
+        Assert.True(returned.IsSuccessStatusCode, await returned.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await Post(owner, returnPath, refund)).StatusCode);
+        Assert.Equal(1100m, await ExpectedCash());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(2, await db.RetailCashSales.CountAsync(x => x.BusinessId == businessId));
+            Assert.Equal(1, await db.RetailCashReturns.CountAsync(x => x.BusinessId == businessId));
+            Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == businessId && untracked.Contains(x.ProductId)));
+            Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == businessId && untracked.Contains(x.ProductId)));
+            Assert.Equal(50m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.Quantity));
+            Assert.Equal(200m, await db.RetailStockBalances.Where(x => x.BusinessId == businessId).SumAsync(x => x.InventoryValue));
+            Assert.Equal(0m, await db.RetailStockBalances.Where(x => x.ProductId == tracked[1]).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(2m, await db.RetailStockBalances.Where(x => x.ProductId == tracked[0]).Select(x => x.Quantity).SingleAsync());
+            Assert.Equal(102, await db.RetailStockMovements.CountAsync(x => x.BusinessId == businessId));
+        }
+    }
+
+    [Fact]
+    [Trait("Database", "SqlServer")]
+    public async Task Platform_customer_to_first_sale_shop_lifecycle_and_food_release_boundary()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("SQLSERVER_TEST_CONNECTION");
+        if (string.IsNullOrWhiteSpace(connectionString)) return;
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("RetailInventory:UntrackedCheckoutTestEnabled", "true");
+            builder.UseSetting("RetailCashRegister:OpeningEnabled", "true");
+            builder.UseSetting("RetailCashRegister:LinkingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:ClosingEnabled", "true");
+            builder.UseSetting("RetailCashRegister:MovementsEnabled", "true");
+            builder.UseSetting("RetailCredit:PostingEnabled", "true");
+            builder.UseSetting("RetailCredit:CollectionsEnabled", "true");
+            builder.UseSetting("RetailCredit:ReturnsEnabled", "true");
+            builder.UseSetting("RetailReturns:PostingEnabled", "true");
+            builder.ConfigureServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<AppDbContext>>();
+                services.RemoveAll<IDbContextOptionsConfiguration<AppDbContext>>();
+                services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+            });
+        });
+        using var admin = factory.CreateClient();
+        using var kirana = factory.CreateClient();
+        using var snacks = factory.CreateClient();
+        await BusinessFlowTests.SignInProvisioningAdmin(factory.Services, admin,
+            "sql-shop-lifecycle-admin@example.test");
+
+        async Task<JsonElement> ExpectPost(HttpClient client, string path, object body, HttpStatusCode expected)
+        {
+            using var response = await Post(client, path, body);
+            Assert.True(response.StatusCode == expected,
+                path + ": " + response.StatusCode + " " + await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        async Task<long> Create(HttpClient client, string path, object body) =>
+            (await ExpectPost(client, path, body, HttpStatusCode.Created)).GetProperty("id").GetInt64();
+        async Task CreateAccount(string email)
+        {
+            var id = await Create(admin, "/api/platform/owner-accounts", new {
+                email, password = "TestPassword123!", reason = "Isolated shop lifecycle acceptance", confirmed = true
+            });
+            var customers = await admin.GetFromJsonAsync<JsonElement>("/api/platform/customers?search=" + Uri.EscapeDataString(email));
+            var customer = Assert.Single(customers.GetProperty("items").EnumerateArray());
+            Assert.Equal(id, customer.GetProperty("id").GetInt64());
+            Assert.Equal(0, customer.GetProperty("ownedBusinessCount").GetInt32());
+        }
+        const string kiranaEmail = "sql-shop-kirana@example.test";
+        const string snacksEmail = "sql-shop-snacks@example.test";
+        await CreateAccount(kiranaEmail);
+        await CreateAccount(snacksEmail);
+        object Provision(string name, string email, long type, long? subtype, string key) => new {
+            name, ownerEmail = email, businessTypeId = type, businessSubtypeId = subtype,
+            countryCode = "IN", currencyCode = "INR", timeZoneId = "Asia/Kolkata",
+            locationName = "Main Shop", planCode = "STARTER", requestKey = key
+        };
+        var kiranaId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Kirana", kiranaEmail, 1, 1, "shop-lifecycle-kirana"));
+        var food = await ExpectPost(admin, "/api/platform/businesses",
+            Provision("QA Samosa", snacksEmail, 2, 101, "shop-lifecycle-food"), HttpStatusCode.Conflict);
+        Assert.Equal("BUSINESS_TYPE_NOT_AVAILABLE", food.GetProperty("code").GetString());
+        // Release only the installed FOOD-01 counter workflow. The parent is not a full restaurant engine.
+        const string foodControls = "/api/platform/business-type-controls";
+        var foodControl = (await admin.GetFromJsonAsync<JsonElement>(foodControls)).EnumerateArray()
+            .Single(x => x.GetProperty("code").GetString() == "RESTAURANT");
+        Assert.True(foodControl.GetProperty("canRelease").GetBoolean());
+        Assert.False(foodControl.GetProperty("canProvision").GetBoolean());
+        var foodRevision = foodControl.GetProperty("releaseRevision").GetInt32();
+        await ExpectPost(admin, foodControls + "/RESTAURANT/release", new {
+            state = "Available", expectedRevision = foodRevision, reason = "Isolated FOOD-01 lifecycle acceptance"
+        }, HttpStatusCode.OK);
+        var eligibility = await admin.GetFromJsonAsync<JsonElement>("/api/platform/provisioning-eligibility");
+        var foodSubtypes = eligibility.GetProperty("subtypes").EnumerateArray()
+            .Where(x => x.GetProperty("businessTypeId").GetInt64() == 2);
+        Assert.Equal(101L, Assert.Single(foodSubtypes).GetProperty("id").GetInt64());
+        foreach (long? unsupported in new long?[] { null, 102, 103, 104, 105, 106 })
+        {
+            var rejected = await ExpectPost(admin, "/api/platform/businesses",
+                Provision("Unsupported Food", snacksEmail, 2, unsupported, "food-rejected-" + (unsupported?.ToString() ?? "none")),
+                HttpStatusCode.Conflict);
+            Assert.Equal("BUSINESS_SUBTYPE_NOT_AVAILABLE", rejected.GetProperty("code").GetString());
+        }
+        var snacksId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Food & Snacks Shop", snacksEmail, 2, 101, "shop-lifecycle-food"));
+        // Pause new provisioning after the fixture is created; existing tenant access must continue.
+        await ExpectPost(admin, foodControls + "/RESTAURANT/release", new {
+            state = "Coming Soon", expectedRevision = foodRevision + 1, reason = "Restore isolated provisioning baseline"
+        }, HttpStatusCode.OK);
+        foreach (var (client, email, id, nonstock) in new[] {
+            (kirana, kiranaEmail, kiranaId, false), (snacks, snacksEmail, snacksId, true)
+        })
+        {
+            using var login = await Post(client, "/api/auth/login", new { email, password = "TestPassword123!" });
+            Assert.Equal(HttpStatusCode.NoContent, login.StatusCode);
+            var memberships = await client.GetFromJsonAsync<JsonElement>("/api/businesses");
+            Assert.Equal(id, Assert.Single(memberships.EnumerateArray()).GetProperty("id").GetInt64());
+            var prefix = "/api/businesses/" + id;
+            Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(prefix + "/billing-settings")).StatusCode);
+            var settings = await client.GetFromJsonAsync<JsonElement>(prefix + "/billing-settings");
+            var configured = new {
+                cashSalesEnabled = true, creditSalesEnabled = false,
+                defaultInventoryMode = nonstock ? "Untracked" : "StockManaged",
+                expectedRevision = settings.GetProperty("revision").GetInt32(),
+                reason = "Owner shop setup acceptance", preventSellingBelowCost = true
+            };
+            using var saved = await Put(client, prefix + "/billing-settings", configured);
+            Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+            var dashboard = await client.GetFromJsonAsync<JsonElement>(prefix + "/dashboard");
+            Assert.Equal("Owner", dashboard.GetProperty("roleCode").GetString());
+            Assert.True(dashboard.GetProperty("business").GetProperty("retailWorkspace").GetBoolean());
+            Assert.Equal(nonstock ? "RESTAURANT" : "RETAIL", dashboard.GetProperty("business").GetProperty("typeCode").GetString());
+            if (nonstock) Assert.Equal(101L, dashboard.GetProperty("business").GetProperty("businessSubtypeId").GetInt64());
+            var locationId = Assert.Single(dashboard.GetProperty("locations").EnumerateArray()).GetProperty("id").GetInt64();
+            var options = await client.GetFromJsonAsync<JsonElement>(prefix + "/products/options");
+            var categoryId = Assert.Single(options.GetProperty("categories").EnumerateArray()).GetProperty("id").GetInt64();
+            var unitId = Assert.Single(options.GetProperty("units").EnumerateArray()).GetProperty("id").GetInt64();
+            var purchasedId = await Create(client, prefix + "/products", new {
+                name = nonstock ? "QA Cooking Oil" : "QA Rice Pack", sku = "QA-INGREDIENT",
+                categoryId, unitId, salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
+            });
+            var supplierId = await Create(client, prefix + "/suppliers", new {
+                name = "QA Wholesale Supplier", email = "qa-wholesale@example.test"
+            });
+            var orderId = await Create(client, prefix + "/purchase-orders", new {
+                locationId, supplierId, requestKey = "shop-lifecycle-purchase",
+                lines = new[] { new { productId = purchasedId, quantity = 10m, unitCost = 30m } }
+            });
+            var orderPath = prefix + "/purchase-orders/" + orderId;
+            await ExpectPost(client, orderPath + "/approve", new { }, HttpStatusCode.OK);
+            var order = await client.GetFromJsonAsync<JsonElement>(orderPath);
+            var lineId = order.GetProperty("lines")[0].GetProperty("id").GetInt64();
+            var receivingId = await Create(client, orderPath + "/receivings", new {
+                requestKey = "shop-lifecycle-receive",
+                lines = new[] { new { purchaseOrderLineId = lineId, quantity = 10m } }
+            });
+            await ExpectPost(client, orderPath + "/receivings/" + receivingId + "/post", new { }, HttpStatusCode.OK);
+            var stockPath = prefix + "/stock/locations/" + locationId + "?search=QA-INGREDIENT";
+            async Task<decimal> Quantity() =>
+                (await client.GetFromJsonAsync<JsonElement>(stockPath)).GetProperty("items")[0].GetProperty("quantity").GetDecimal();
+            Assert.Equal(10m, await Quantity());
+            var saleProductId = nonstock ? await Create(client, prefix + "/products", new {
+                name = "QA Samosa", sku = "QA-SAMOSA", categoryId, unitId,
+                salePrice = 15m, untrackedUnitCost = 8m, taxClassification = ""
+            }) : purchasedId;
+            var unitPrice = nonstock ? 15m : 50m;
+            var total = 2m * unitPrice;
+            var register = await ExpectPost(client, prefix + "/cash-register/open",
+                new { locationId, openingCash = 100m, requestKey = "shop-lifecycle-register" }, HttpStatusCode.OK);
+            var registerId = register.GetProperty("id").GetInt64();
+            var sale = await ExpectPost(client, prefix + "/cash-sales", new {
+                locationId, requestKey = "shop-lifecycle-first-sale", tendered = total,
+                lines = new[] { new { productId = saleProductId, quantity = 2m, expectedUnitPrice = unitPrice,
+                    expectedInventoryMode = nonstock ? "Untracked" : "StockManaged",
+                    expectedBaseUnitCode = "ITEM" } },
+                pricingRevision = (await client.GetFromJsonAsync<JsonElement>(prefix + "/billing-settings")).GetProperty("revision").GetInt32()
+            }, HttpStatusCode.OK);
+            Assert.Equal(total, sale.GetProperty("total").GetDecimal());
+            Assert.Equal(nonstock ? "Untracked" : "StockManaged", sale.GetProperty("lines")[0].GetProperty("inventoryMode").GetString());
+            Assert.Equal(nonstock ? 10m : 8m, await Quantity());
+            var summary = await client.GetFromJsonAsync<JsonElement>(prefix + "/cash-register/" + registerId + "/summary?locationId=" + locationId);
+            Assert.Equal(100m + total, summary.GetProperty("expectedCash").GetDecimal());
+            var close = await ExpectPost(client, prefix + "/cash-register/" + registerId + "/close",
+                new { locationId, expectedCash = 100m + total, actualCash = 100m + total,
+                    requestKey = "shop-lifecycle-close", reason = "" }, HttpStatusCode.OK);
+            Assert.Equal(0m, close.GetProperty("variance").GetDecimal());
+            using var scope = factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            if (nonstock)
+            {
+                Assert.False(await db.RetailStockMovements.AnyAsync(x => x.BusinessId == id && x.ProductId == saleProductId));
+                Assert.False(await db.RetailStockBalances.AnyAsync(x => x.BusinessId == id && x.ProductId == saleProductId));
+            }
+            Assert.Equal(1, await db.RetailCashSales.CountAsync(x => x.BusinessId == id));
+            output.WriteLine(nonstock ? "PASS FOOD-01 lifecycle, no ingredient consumption" : "PASS admin-provisioned Kirana first sale and register closing");
+        }
+        Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync("/api/businesses/" + snacksId + "/dashboard")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await snacks.GetAsync("/api/businesses/" + kiranaId + "/dashboard")).StatusCode);
+
+        // Keep the browser's first-sale fixtures unchanged. This separate tenant
+        // compresses 30 trading cycles into one CI run; it does not fake calendar dates.
+        using var month = factory.CreateClient();
+        const string monthEmail = "sql-shop-month@example.test";
+        await CreateAccount(monthEmail);
+        var monthId = await Create(admin, "/api/platform/businesses",
+            Provision("QA Kirana Month", monthEmail, 1, 1, "shop-lifecycle-month"));
+        Assert.Equal(HttpStatusCode.NoContent, (await Post(month, "/api/auth/login",
+            new { email = monthEmail, password = "TestPassword123!" })).StatusCode);
+        var root = "/api/businesses/" + monthId;
+        var setup = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", new
+        {
+            cashSalesEnabled = true, creditSalesEnabled = true, cashRegisterEnabled = true,
+            defaultInventoryMode = "StockManaged", preventSellingBelowCost = true,
+            enableDiscount = true, discountType = "FixedAmount", maximumDiscountLimit = 10m,
+            expectedRevision = setup.GetProperty("revision").GetInt32(), reason = "Month trading acceptance"
+        })).StatusCode);
+        var revision = (await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings")).GetProperty("revision").GetInt32();
+        var dash = await month.GetFromJsonAsync<JsonElement>(root + "/dashboard");
+        var shop = Assert.Single(dash.GetProperty("locations").EnumerateArray()).GetProperty("id").GetInt64();
+        long warehouse;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var branch = new BusinessLocation { BusinessId = monthId, Code = "STORE", Name = "Godown" };
+            db.BusinessLocations.Add(branch);
+            await db.SaveChangesAsync();
+            warehouse = branch.Id;
+        }
+        var opts = await month.GetFromJsonAsync<JsonElement>(root + "/products/options");
+        var cat = Assert.Single(opts.GetProperty("categories").EnumerateArray()).GetProperty("id").GetInt64();
+        var uom = await Create(month, root + "/units", new { name = "Kilogram", code = "MONTHKG" });
+        var pid = await Create(month, root + "/products", new {
+            name = "Loose rice", sku = "MONTH-RICE", categoryId = cat, unitId = uom,
+            salePrice = 50m, inventoryMode = "StockManaged", taxClassification = ""
+        });
+        var supplier = await Create(month, root + "/suppliers", new { name = "Month wholesaler", email = "month-wholesaler@example.test" });
+        var customer = await Create(month, root + "/customers", new { name = "Regular credit customer", phone = "9999999901" });
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/customers/" + customer + "/credit-limit",
+            new { limit = 500m, expectedLimit = 0m, reason = "Verified regular customer" })).StatusCode);
+        var stockRoot = root + "/stock/locations/" + shop;
+        await ExpectPost(month, stockRoot + "/opening", new { productId = pid, quantity = 100m, openingUnitCost = 30m }, HttpStatusCode.Created);
+        decimal expectedStock = 100m, expectedWarehouse = 0m, expectedCredit = 0m, expectedSupplier = 0m;
+        decimal totalNetCashSales = 0m, totalCollections = 0m, totalCashIn = 0m, totalCashOut = 0m;
+        var due = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"))).AddDays(30);
+        var monthTimer = System.Diagnostics.Stopwatch.StartNew();
+        for (var day = 1; day <= 30; day++)
+        {
+            var key = $"month-cycle-{day:D2}";
+            var session = await ExpectPost(month, root + "/cash-register/open",
+                new { locationId = shop, openingCash = 2000m, requestKey = key + "-open" }, HttpStatusCode.OK);
+            var registerPath = root + "/cash-register/" + session.GetProperty("id").GetInt64();
+            decimal expectedCash = 2000m;
+            if (day % 7 == 0)
+            {
+                var buy = new {
+                    locationId = shop, supplierId = supplier, requestKey = key + "-purchase",
+                    lines = new[] { new { productId = pid, quantity = 10m, unitCost = 30m } },
+                    directInvoice = new { reference = key + "-invoice", paidAmount = 100m, paymentReference = key + "-payment", confirmed = true }
+                };
+                var orderId = await Create(month, root + "/purchase-orders", buy);
+                var repeated = await ExpectPost(month, root + "/purchase-orders", buy, HttpStatusCode.OK);
+                Assert.Equal(orderId, repeated.GetProperty("id").GetInt64());
+                var orderPath = root + "/purchase-orders/" + orderId;
+                var order = await month.GetFromJsonAsync<JsonElement>(orderPath);
+                var receivingId = Assert.Single(order.GetProperty("receivings").EnumerateArray()).GetProperty("id").GetInt64();
+                var account = await month.GetFromJsonAsync<JsonElement>(orderPath + "/receivings/" + receivingId + "/supplier-account");
+                Assert.Equal(200m, account.GetProperty("outstanding").GetDecimal());
+                expectedStock += 10m; expectedSupplier += 200m;
+            }
+            var discount = day % 3 == 0 ? 0m : 5m;
+            var saleBody = new {
+                locationId = shop, requestKey = key + "-sale", tendered = 100m - discount,
+                pricingRevision = revision, discountAmount = discount,
+                lines = new[] { new { productId = pid, quantity = 2m, expectedUnitPrice = 50m, expectedBaseUnitCode = "MONTHKG" } }
+            };
+            var sold = await ExpectPost(month, root + "/cash-sales", saleBody, HttpStatusCode.OK);
+            Assert.Equal(100m - discount, sold.GetProperty("total").GetDecimal());
+            if (day % 5 == 0)
+            {
+                var repeated = await ExpectPost(month, root + "/cash-sales", saleBody, HttpStatusCode.OK);
+                Assert.Equal(sold.GetProperty("id").GetInt64(), repeated.GetProperty("id").GetInt64());
+            }
+            expectedStock -= 2m; expectedCash += 100m - discount; totalNetCashSales += 100m - discount;
+            if (day % 3 == 0)
+            {
+                var returned = new {
+                    locationId = shop, requestKey = key + "-refund", reason = "Customer returned sellable rice",
+                    expectedRefund = 25m, cashRefundConfirmed = true,
+                    lines = new[] { new { lineId = sold.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 0.5m, restock = true } }
+                };
+                var returnUrl = root + "/cash-sales/business-receipts/" + sold.GetProperty("id").GetInt64() + "/returns";
+                await ExpectPost(month, returnUrl, returned, HttpStatusCode.OK);
+                await ExpectPost(month, returnUrl, returned, HttpStatusCode.OK);
+                expectedStock += 0.5m; expectedCash -= 25m; totalNetCashSales -= 25m;
+            }
+            if (day % 5 == 0)
+            {
+                var credit = await ExpectPost(month, root + "/credit-sales", new {
+                    locationId = shop, customerId = customer, requestKey = key + "-credit", dueDate = due, pricingRevision = revision,
+                    lines = new[] { new { productId = pid, quantity = 1m, expectedUnitPrice = 50m, expectedBaseUnitCode = "MONTHKG" } }
+                }, HttpStatusCode.OK);
+                var invoiceId = credit.GetProperty("id").GetInt64();
+                await ExpectPost(month, root + "/credit-sales/business-invoices/" + invoiceId + "/returns", new {
+                    locationId = shop, requestKey = key + "-credit-return", reason = "Unpaid quantity returned",
+                    expectedRefund = 25m, cashRefundConfirmed = false, creditAdjustmentConfirmed = true,
+                    lines = new[] { new { lineId = credit.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 0.5m, restock = true } }
+                }, HttpStatusCode.OK);
+                var collection = new { requestKey = key + "-collection", amount = 20m, expectedOutstanding = 25m, cashReceivedConfirmed = true };
+                var collectionPath = root + "/customers/" + customer + "/credit-invoices/" + invoiceId + "/payments";
+                await ExpectPost(month, collectionPath, collection, HttpStatusCode.OK);
+                await ExpectPost(month, collectionPath, collection, HttpStatusCode.OK);
+                expectedStock -= 0.5m; expectedCredit += 5m; expectedCash += 20m; totalCollections += 20m;
+            }
+            if (day == 10)
+            {
+                var transfer = await ExpectPost(month, root + "/stock/transfers", new {
+                    fromLocationId = shop, toLocationId = warehouse, reason = "Move stock to godown",
+                    requestKey = key + "-transfer", dispatchNow = true, lines = new[] { new { productId = pid, quantity = 2m } }
+                }, HttpStatusCode.OK);
+                var transferPath = root + "/stock/transfers/" + transfer.GetProperty("id").GetInt64();
+                var details = await month.GetFromJsonAsync<JsonElement>(transferPath);
+                await ExpectPost(month, transferPath + "/receive", new {
+                    lineId = details.GetProperty("lines")[0].GetProperty("id").GetInt64(), quantity = 2m,
+                    kind = "Received", reason = "", expectedRemaining = 2m, requestKey = key + "-receive"
+                }, HttpStatusCode.OK);
+                expectedStock -= 2m; expectedWarehouse += 2m;
+            }
+            if (day == 20)
+            {
+                var adjustmentPath = stockRoot + "/adjustments";
+                var adj = await Create(month, adjustmentPath, new { productId = pid, systemQuantity = expectedStock,
+                    countedQuantity = expectedStock - 1m, reason = "Damage" });
+                await ExpectPost(month, adjustmentPath + "/" + adj + "/review", new { approve = true }, HttpStatusCode.OK);
+                await ExpectPost(month, adjustmentPath + "/" + adj + "/post", new { }, HttpStatusCode.OK);
+                expectedStock -= 1m;
+            }
+            if (day % 7 == 0)
+            {
+                await ExpectPost(month, registerPath + "/movements", new { locationId = shop, isCashIn = true,
+                    amount = 15m, reason = "Owner added change", requestKey = key + "-cash-in" }, HttpStatusCode.OK);
+                await ExpectPost(month, registerPath + "/movements", new { locationId = shop, isCashIn = false,
+                    amount = 10m, reason = "Shop cleaning expense", requestKey = key + "-cash-out" }, HttpStatusCode.OK);
+                expectedCash += 5m; totalCashIn += 15m; totalCashOut += 10m;
+            }
+            var recon = await month.GetFromJsonAsync<JsonElement>(stockRoot + "/reconciliation/" + pid);
+            Assert.Equal("Matched", recon.GetProperty("status").GetString());
+            Assert.Equal("Matched", recon.GetProperty("valueStatus").GetString());
+            Assert.Equal(expectedStock, recon.GetProperty("recordedQuantity").GetDecimal());
+            Assert.Equal(expectedStock * 30m, recon.GetProperty("recordedValue").GetDecimal());
+            var ledger = await month.GetFromJsonAsync<JsonElement>(root + "/customers/" + customer + "/credit-ledger");
+            Assert.Equal(expectedCredit, ledger.GetProperty("totals").EnumerateArray().Sum(x => x.GetProperty("outstanding").GetDecimal()));
+            var summary = await month.GetFromJsonAsync<JsonElement>(registerPath + "/summary?locationId=" + shop);
+            Assert.Equal(expectedCash, summary.GetProperty("expectedCash").GetDecimal());
+            var close = await ExpectPost(month, registerPath + "/close", new {
+                locationId = shop, expectedCash, actualCash = expectedCash, reason = "", requestKey = key + "-close"
+            }, HttpStatusCode.OK);
+            Assert.Equal(0m, close.GetProperty("variance").GetDecimal());
+        }
+        Assert.Equal(79m, expectedStock);
+        Assert.Equal(2m, expectedWarehouse);
+        Assert.Equal(30m, expectedCredit);
+        Assert.Equal(800m, expectedSupplier);
+        Assert.Equal(2650m, totalNetCashSales);
+        Assert.Equal(120m, totalCollections);
+        Assert.Equal(60m, totalCashIn);
+        Assert.Equal(40m, totalCashOut);
+        var supplierLedger = await month.GetFromJsonAsync<JsonElement>(root + "/suppliers/" + supplier + "/ledger");
+        var supplierTotals = Assert.Single(supplierLedger.GetProperty("totals").EnumerateArray());
+        Assert.Equal(1200m, supplierTotals.GetProperty("billed").GetDecimal());
+        Assert.Equal(400m, supplierTotals.GetProperty("paid").GetDecimal());
+        Assert.Equal(expectedSupplier, supplierTotals.GetProperty("outstanding").GetDecimal());
+        var warehouseRecon = await month.GetFromJsonAsync<JsonElement>(root + "/stock/locations/" + warehouse + "/reconciliation/" + pid);
+        Assert.Equal("Matched", warehouseRecon.GetProperty("valueStatus").GetString());
+        Assert.Equal(2m, warehouseRecon.GetProperty("recordedQuantity").GetDecimal());
+        Assert.Equal(60m, warehouseRecon.GetProperty("recordedValue").GetDecimal());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.Equal(36, await db.RetailCashSales.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(16, await db.RetailCashReturns.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(30, await db.RetailCashRegisterSessions.CountAsync(x => x.BusinessId == monthId && x.ClosedAtUtc != null));
+            Assert.Equal(6, await db.RetailCreditPayments.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(4, await db.RetailPurchaseOrders.CountAsync(x => x.BusinessId == monthId));
+            Assert.Equal(81m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.Quantity));
+            Assert.Equal(2430m, await db.RetailStockBalances.Where(x => x.BusinessId == monthId).SumAsync(x => x.InventoryValue));
+        }
+        // Existing return recovery must remain available even when new refunds are disabled.
+        var lastSale = await month.GetFromJsonAsync<JsonElement>(root + "/cash-sales/receipt?locationId=" + shop + "&requestKey=month-cycle-30-sale");
+        var lastSaleId = lastSale.GetProperty("id").GetInt64();
+        var refundLineId = lastSale.GetProperty("lines")[0].GetProperty("id").GetInt64();
+        var refundUrl = root + "/cash-sales/business-receipts/" + lastSaleId + "/returns";
+        var replay = new { locationId = shop, requestKey = "month-cycle-30-refund", reason = "Customer returned sellable rice",
+            expectedRefund = 25m, cashRefundConfirmed = true,
+            lines = new[] { new { lineId = refundLineId, quantity = 0.5m, restock = true } } };
+        var currentSettings = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.True(currentSettings.GetProperty("returnsEnabled").GetBoolean());
+        Assert.True(currentSettings.GetProperty("cashRefundEnabled").GetBoolean());
+        var refundSettings = new { cashSalesEnabled = true, creditSalesEnabled = true,
+            cashRefundEnabled = false, returnsEnabled = true,
+            expectedRevision = currentSettings.GetProperty("revision").GetInt32(), reason = "Disable cash refunds for test" };
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", refundSettings)).StatusCode);
+        var savedRefundSettings = await month.GetFromJsonAsync<JsonElement>(root + "/billing-settings");
+        Assert.False(savedRefundSettings.GetProperty("cashRefundEnabled").GetBoolean());
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(month, refundUrl, replay with { requestKey = "month-refund-disabled" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(month, refundUrl, replay)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Put(month, root + "/billing-settings", refundSettings with {
+            returnsEnabled = false, cashRefundEnabled = true,
+            expectedRevision = savedRefundSettings.GetProperty("revision").GetInt32() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Post(month, refundUrl, replay with { requestKey = "month-return-disabled" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Post(month, refundUrl, replay)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await kirana.GetAsync(stockRoot)).StatusCode);
+        output.WriteLine($"30 compressed trading cycles | stock {expectedStock + expectedWarehouse}, value 2430, credit {expectedCredit}, supplier {expectedSupplier}, elapsed {monthTimer.Elapsed.TotalSeconds:F1}s");
     }
 
     private static async Task RegisterAndLogin(HttpClient client, string email)

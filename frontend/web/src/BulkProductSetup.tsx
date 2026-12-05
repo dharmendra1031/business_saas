@@ -11,7 +11,7 @@ const pageSize = 50
 type Row = { product: CatalogueItem; price: string }
 interface Result { items: { globalProductId: number; id: number; salePrice: number; created: boolean }[]; created: number; retained: number }
 function validPrice(value: string) {
-  return /^\d+(?:\.\d{1,2})?$/.test(value) && moneyCents(value) > 0 && moneyCents(value) <= 999999999999
+  return value === '' || (/^\d+(?:\.\d{1,2})?$/.test(value) && moneyCents(value) >= 0 && moneyCents(value) <= 999999999999)
 }
 export default function BulkProductSetup({ businessId, currencyCode, onClose, onChanged }: {
   businessId: number; currencyCode: string; onClose: () => void; onChanged: () => void
@@ -141,7 +141,7 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
         <div className="d-flex align-items-center justify-content-between gap-2 mb-2"><strong>Selected products ({rows.length}/{limit})</strong>
           <button type="button" className="btn btn-sm btn-outline-secondary" disabled={!rows.length || busy || uncertain}
             onClick={() => setRows([])}>Clear</button></div>
-        <p className="small">Enter your own selling prices ({currencyCode}). Stock and existing prices do not change.</p>
+        <p className="small">Selling prices ({currencyCode}) are optional. Set a positive price before billing. Stock and existing prices do not change.</p>
         <div className="list-group">{rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(row => <div key={row.product.id} className={'list-group-item' + (problemId === row.product.id ? ' border-danger' : '')}>
           <div className="d-flex justify-content-between align-items-center gap-2">
             <strong>{row.product.name}</strong>
@@ -149,10 +149,13 @@ export default function BulkProductSetup({ businessId, currencyCode, onClose, on
               aria-label={'Remove ' + row.product.name} onClick={() => toggle(row.product)}>Remove</button>
           </div>
           <label className="form-label small mb-1" htmlFor={'bulk-price-' + row.product.id}>Selling price</label>
-          <input type="number" inputMode="decimal" min="0.01" max="9999999999.99" step="0.01" className="form-control form-control-sm"
+          <input type="number" inputMode="decimal" min="0" max="9999999999.99" step="0.01" className="form-control form-control-sm"
             id={'bulk-price-' + row.product.id} aria-label={'Selling price for ' + row.product.name}
-            value={row.price} disabled={busy || uncertain} onChange={event => setRows(current => current.map(x =>
-              x.product.id === row.product.id ? { ...x, price: event.target.value } : x))}/>
+            value={row.price} disabled={busy || uncertain} onChange={event => {
+              // Snapshot the input before React runs the queued state updater.
+              const price = event.currentTarget.value
+              setRows(current => current.map(x => x.product.id === row.product.id ? { ...x, price } : x))
+            }}/>
         </div>)}</div>
         {rows.length > pageSize && <div className="d-flex align-items-center justify-content-between gap-2 mt-2">
           <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy || currentPage === 0} onClick={() => setRowPage(currentPage - 1)}>Previous selected</button>

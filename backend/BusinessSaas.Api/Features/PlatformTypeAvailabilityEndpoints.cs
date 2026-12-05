@@ -11,22 +11,28 @@ public static class PlatformTypeAvailabilityEndpoints
 
     public static void MapPlatformTypeAvailability(this WebApplication app)
     {
+        app.MapPlatformBusinessSubtypes();
         var group = app.MapGroup("/api/platform/business-type-controls").RequireAuthorization();
 
-        group.MapGet("", async (ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>
+        group.MapGet("", async (ClaimsPrincipal user, IConfiguration configuration, AppDbContext db, IWebHostEnvironment environment) =>
         {
             if (!PlatformOwner.IsOwner(user, configuration)) return Results.Forbid();
-            var types = await db.BusinessTypes.AsNoTracking().OrderBy(x => x.Name)
+            var types = await db.BusinessTypes.AsNoTracking().OrderBy(x => x.Id)
                 .Select(x => new { x.Id, x.Code, x.Name, x.IsSupported,
                     x.ReleaseState, x.ReleaseRevision }).ToListAsync();
+            var foodRelease = RetailModule.FoodSnacksProvisioningEnabled(environment, configuration) &&
+                await db.BusinessSubtypes.AnyAsync(s => s.Id == RetailModule.FoodSnacksSubtypeId && s.IsActive);
             return Results.Ok(types.Select(x => new {
                 x.Id, x.Code, x.Name, x.IsSupported, x.ReleaseState, x.ReleaseRevision,
-                canProvision = x.IsSupported && x.Code == "RETAIL" && x.ReleaseState == "Available"
+                canRelease = (x.IsSupported && x.Code == "RETAIL") || (foodRelease && x.Code == RetailModule.FoodTypeCode),
+                canProvision = x.ReleaseState == "Available" &&
+                    ((x.IsSupported && x.Code == "RETAIL") || (foodRelease && x.Code == RetailModule.FoodTypeCode)),
+                releaseScope = x.Code == RetailModule.FoodTypeCode ? "Food & Snacks Shop only" : null
             }));
         });
 
         group.MapPost("/{code}/release", async (string code, UpdateRelease request,
-            ClaimsPrincipal user, IConfiguration configuration, AppDbContext db) =>
+            ClaimsPrincipal user, IConfiguration configuration, AppDbContext db, IWebHostEnvironment environment) =>
         {
             if (!PlatformOwner.IsOwner(user, configuration)) return Results.Forbid();
             var typeCode = code.Trim().ToUpperInvariant();
@@ -39,7 +45,11 @@ public static class PlatformTypeAvailabilityEndpoints
             var current = await db.BusinessTypes.AsNoTracking()
                 .SingleOrDefaultAsync(x => x.Code == typeCode);
             if (current is null) return Results.NotFound();
-            if (request.State == "Available" && (!current.IsSupported || current.Code != "RETAIL"))
+            var foodRelease = current.Code == RetailModule.FoodTypeCode &&
+                RetailModule.FoodSnacksProvisioningEnabled(environment, configuration) &&
+                await db.BusinessSubtypes.AnyAsync(s => s.Id == RetailModule.FoodSnacksSubtypeId &&
+                    s.BusinessTypeId == current.Id && s.IsActive);
+            if (request.State == "Available" && !(current.IsSupported && current.Code == "RETAIL") && !foodRelease)
                 return Results.Conflict(new { message = "A type cannot be released without a verified, installed workflow." });
             if (request.ExpectedRevision != current.ReleaseRevision)
                 return Results.Conflict(new { message = "Release policy changed. Reload before saving." });

@@ -54,6 +54,33 @@ for path in samples + cold:
               f"initial render {metadata['firstMs']:.1f}ms",
               f"repeat render {metadata['repeatMs']:.1f}ms")
 
+# Mixed invoices must print every posted line regardless of inventory policy.
+mixed = root / "mixed"
+assert {p.name for p in mixed.glob("*.pdf")} == {
+    f"{paper}-{count:03}-mixed.pdf"
+    for paper in ("A4", "Thermal80") for count in (2, 100)
+}
+for path in sorted(mixed.glob("*.pdf")):
+    meta = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    count, paper = meta["count"], meta["paper"]
+    assert meta["untracked"] == count // 2 and meta["elapsedMs"] >= 0
+    with pymupdf.open(path) as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+        items = [int(n) for n in re.findall(r"Mixed line (\d+)\b", text)]
+        assert items == list(range(1, count + 1)), (path.name, items)
+        assert text.count("TOTAL PAYABLE") == 1, path.name
+        assert f"INR {count * 10:.2f}" in text.replace(",", ""), path.name
+        assert "Untracked" not in text and "StockManaged" not in text, path.name
+        for page in pdf:
+            width = page.rect.width * 25.4 / 72
+            assert abs(width - (80 if paper == "Thermal80" else 210)) < 1, path.name
+            assert page.get_text("words"), path.name
+            if paper == "A4":
+                assert abs(page.rect.height * 25.4 / 72 - 297) < 1, path.name
+        if count == 2:
+            assert len(pdf) == 1, path.name
+        print(path.name, "all mixed lines and posted total verified", meta["elapsedMs"], "ms")
+
 # Discount samples have no timing sidecar; inspect the real rendered PDF separately.
 for path in discounted:
     with pymupdf.open(path) as pdf:
@@ -77,9 +104,10 @@ for path in converted:
     with pymupdf.open(path) as pdf:
         assert len(pdf) == 1, path.name
         text = " ".join(pdf[0].get_text().split()).replace(",", "")
-        assert "Packed Water" in text and "BOX" in text and "220.00" in text, (path.name, text)
-        assert "PCS" not in text, path.name
-        assert "INR 440.00" in text and text.count("TOTAL PAYABLE") == 1, (path.name, text)
+        assert text.count("Packed Water") == 2, (path.name, text)
+        for expected in ("BOX", "PCS", "220.00", "10.00", "440.00", "30.00", "INR 470.00"):
+            assert expected in text, (path.name, expected, text)
+        assert text.count("TOTAL PAYABLE") == 1, (path.name, text)
         expected_width = 80 if path.name.startswith("Thermal80") else 210
         assert abs(pdf[0].rect.width * 25.4 / 72 - expected_width) < 1, path.name
         if expected_width == 210:

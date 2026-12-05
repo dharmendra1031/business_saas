@@ -131,6 +131,8 @@ async function scenario(name, {
       return response(route, 200, multiple ? [first, { ...first, id: 2, name: 'Second Retail' }] : [first])
     }
     if (/^\/businesses\/\d+\/dashboard$/.test(path)) return response(route, 200, dashboard(role, hasProducts, pendingApprovals, Number(path.split('/')[2]), locationCount, cashSalesFixture, stockAlertsFixture, ownerPos))
+    if (/^\/businesses\/\d+\/purchase-price-history$/.test(path))
+      return response(route, 200, { products: [], items: [], hasMore: false })
     if (/^\/businesses\/\d+\/purchase-orders$/.test(path) && route.request().method() === 'GET')
       return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
     if (/^\/businesses\/\d+\/suppliers$/.test(path) && route.request().method() === 'GET')
@@ -239,50 +241,26 @@ async function scenario(name, {
 
 try {
   {
-    // Invitation URLs must not remain in browser history after the app boots.
     const context = await browser.newContext({ viewport: { width: 360, height: 780 } })
     const page = await context.newPage()
     const errors = []
+    const invitationRequests = []
     page.on('pageerror', error => errors.push(error.message))
-    const token = 'A'.repeat(43)
-    const expiresAtUtc = new Date(Date.now() + 86400000).toISOString()
-    let accepted
     await page.route('**/api/**', route => {
       const path = new URL(route.request().url()).pathname
-      if (path === '/api/auth/csrf') return response(route, 200, { token: 'qa-csrf' })
-      if (path === '/api/auth/owner-invitations/inspect') {
-        assert.equal(route.request().postDataJSON().token, token)
-        return response(route, 200, { email: 'invited-owner@example.test', expiresAtUtc })
-      }
-      if (path === '/api/auth/owner-invitations/accept') {
-        accepted = route.request().postDataJSON()
-        return response(route, 200, {
-          verified: true, email: 'invited-owner@example.test',
-          message: 'Account verified. Sign in to continue.'
-        })
-      }
-      if (path === '/api/public/platform-availability')
-        return response(route, 200, { maintenance: null, announcements: [] })
+      if (path.includes('owner-invitations')) invitationRequests.push(path)
+      if (path === '/api/auth/options') return response(route, 200, { canRegister: false })
+      if (path === '/api/auth/me') return response(route, 401, {})
+      if (path === '/api/public/platform-availability') return response(route, 200, { serverTimeUtc: new Date().toISOString(), maintenance: null, announcements: [] })
       return response(route, 404, {})
     })
-    await page.goto(base + '/?invite=' + token)
-    await page.getByRole('heading', { name: 'Accept Owner invitation' }).waitFor()
-    assert.equal(new URL(page.url()).search, '',
-      'Invitation bearer token must not remain in browser history')
-    await page.getByText('invited-owner@example.test').waitFor()
-    await page.getByLabel('New password').fill('OwnerPassword123!')
-    await page.getByLabel('Confirm password').fill('NotTheSamePassword123!')
-    assert.equal(await page.getByRole('button', { name: /Verify email & create account/ }).isDisabled(), true)
-    await page.getByLabel('Confirm password').fill('OwnerPassword123!')
-    await page.getByRole('button', { name: /Verify email & create account/ }).click()
-    await page.getByRole('heading', { name: 'Account verified' }).waitFor()
-    assert.deepEqual(accepted, { token, password: 'OwnerPassword123!' })
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth) <= 361,
-      'Invitation acceptance must fit 360px mobile without horizontal overflow')
-    assert.deepEqual(errors, [], 'Invitation page must not throw browser errors')
-    await page.screenshot({ path: resolve(output, 'AUTH-owner-invitation-mobile.png'), fullPage: true })
+    await page.goto(base + '/?invite=' + 'A'.repeat(43))
+    await page.getByRole('heading', { name: 'Sign in' }).waitFor()
+    assert.equal(new URL(page.url()).search, '')
+    assert.deepEqual(invitationRequests, [])
+    assert.deepEqual(errors, [])
     await context.close()
-    console.log('PASS secure Owner invitation acceptance, URL cleanup and mobile layout')
+    console.log('PASS obsolete Owner invitation links return to sign-in without invitation API calls')
   }
   for (const viewport of [
     { name: '1536-desktop', width: 1536, height: 864 },
@@ -416,8 +394,9 @@ try {
     }))
     assert.equal(ownerText.heading, 'rgb(0, 0, 0)', 'Light workspace headings are near-black')
     assert.equal(ownerText.nav, 'rgb(255, 255, 255)', 'Dark navigation text is pure white')
-    const dashboardTop = await t.page.locator('.business-dashboard-summary').boundingBox()
-    assert.ok(dashboardTop && dashboardTop.y < 200, 'Dashboard summary must begin near the top')
+    assert.equal(await t.page.locator('.business-dashboard-summary').count(), 0, 'Active owner must not show redundant subscription summary')
+    const dashboardTop = await t.page.getByRole('region', { name: 'Complete store setup' }).boundingBox()
+    assert.ok(dashboardTop && dashboardTop.y < 200, 'Store setup must begin near the top')
     assert.equal(await t.page.locator('.business-action-card').count(), 0, 'No duplicated navigation cards')
     await t.page.getByRole('heading', { name: 'Complete store setup' }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0, 'New businesses must not show empty KPI tiles')
@@ -439,10 +418,24 @@ try {
     await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     const width = await t.page.evaluate(() => document.documentElement.scrollWidth)
     assert.ok(width <= 361, 'Business dashboard must not overflow 360px mobile')
-    const summary = await t.page.locator('.business-dashboard-summary').boundingBox()
-    assert.ok(summary && summary.y < 210, 'Mobile summary must be visible without a large hero')
+    assert.equal(await t.page.locator('.business-dashboard-summary').count(), 0, 'Active owner must not show redundant subscription summary')
+    const setupPanel = await t.page.getByRole('region', { name: 'Complete store setup' }).boundingBox()
+    assert.ok(setupPanel && setupPanel.y < 210, 'Mobile setup must be visible without a large hero')
     assert.equal(await t.page.locator('.business-action-card').count(), 0, 'No duplicate menu cards')
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0, 'Mobile new-store view must not show KPI tiles')
+    for (const [language, previous, heading, addProduct, direction] of [
+      ['hi', 'Language', 'स्टोर सेटअप पूरा करें', 'पहला उत्पाद जोड़ें', 'ltr'],
+      ['ar', 'भाषा', 'أكمل إعداد المتجر', 'أضف منتجك الأول', 'rtl']
+    ]) {
+      await t.page.getByRole('combobox', { name: previous, exact: true }).selectOption(language)
+      await t.page.getByRole('heading', { name: heading, exact: true }).waitFor()
+      await t.page.getByRole('button', { name: addProduct, exact: true }).waitFor()
+      await t.page.waitForFunction(d => document.documentElement.dir === d, direction)
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= 361))
+      await t.screenshot('BUS-01-owner-setup-' + language + '-360')
+    }
+    await t.page.getByRole('combobox', { name: 'اللغة', exact: true }).selectOption('en')
+    await t.page.getByRole('heading', { name: 'Complete store setup', exact: true }).waitFor()
     await t.screenshot('BUS-01-owner-dashboard-mobile-360')
     await t.check()
     await t.context.close()
@@ -452,7 +445,7 @@ try {
   {
     const t = await scenario('owner-operational', { role: 'Owner', hasProducts: true, pendingApprovals: 3 })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0,
       'Approvals should appear only as an action, not as a duplicate KPI')
     await t.page.getByRole('button', { name: /Review 3 draft purchase orders/ }).waitFor()
@@ -461,6 +454,13 @@ try {
       'An unsupported activity feed must not be an empty panel')
     assert.equal(await t.page.getByRole('heading', { name: 'Complete store setup' }).count(), 0)
     assert.equal(await t.page.locator('.business-action-card').count(), 0)
+    const actions = t.page.getByRole('region', { name: 'Daily work' })
+    assert.equal(await actions.getByRole('button').count(), 6)
+    for (const width of [1366, 768, 360]) {
+      await t.page.setViewportSize({ width, height: 820 })
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1)
+    }
+    await t.page.setViewportSize({ width: 1366, height: 768 })
     await t.screenshot('BUS-01-owner-operational-desktop')
     await t.page.getByRole('button', { name: /Review 3 draft purchase orders/ }).click()
     await t.page.getByRole('heading', { name: 'Purchase Orders', level: 2 }).waitFor()
@@ -489,8 +489,8 @@ try {
     assert.equal(catalogReads.length, 0,
       'Reviewing purchase orders should not fetch supplier or product creation catalogs')
 
-    await t.page.getByRole('button', { name: /New Purchase Order/ }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor()
     assert.equal(await t.page.getByRole('heading', { name: 'Purchase order list' }).count(), 0,
       'Order entry must not show the unrelated register')
     const purchaseLayout = () => t.page.evaluate(() => {
@@ -565,7 +565,7 @@ try {
     await t.page.waitForFunction(() => document.activeElement?.id === 'purchase-qty-11')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).inputValue(), '',
       'Rate must be entered intentionally, not silently defaulted to zero')
-    assert.equal(await t.page.getByRole('button', { name: 'Save & Approve' }).isDisabled(), true)
+    assert.equal(await t.page.getByRole('button', { name: 'Save Purchase' }).isDisabled(), true)
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('4')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('25')
     await t.page.locator('.purchase-entry-table tbody tr').filter({ hasText: 'Blue Shirt' })
@@ -579,6 +579,7 @@ try {
       if (supplierPosts === 1) return response(route, 409, { message: 'Supplier name already exists.' })
       return response(route, 201, { id: 22, name: 'New Trading', phone: '9876543210', email: '', isActive: true })
     })
+    await t.page.getByText('No purchase history', { exact: true }).waitFor()
     const filledLayout = await purchaseLayout()
     await t.page.getByRole('button', { name: '+ New supplier' }).click()
     await supplierForm.locator('#new-supplier-name').fill('New Trading')
@@ -594,6 +595,7 @@ try {
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).inputValue(), '4')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).inputValue(), '25')
     assert.equal(supplierPosts, 2)
+    await t.page.getByText('No purchase history', { exact: true }).waitFor()
     assert.deepEqual(await purchaseLayout(), filledLayout, 'Supplier save must preserve the purchase layout')
     await t.screenshot('purchase-entry-compact-desktop')
     for (const width of [768, 360]) {
@@ -614,9 +616,9 @@ try {
     }
     await t.page.setViewportSize({ width: 1440, height: 900 })
     await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
-    await t.page.getByRole('heading', { name: 'New purchase order', level: 3 }).waitFor()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.getByRole('heading', { name: /^New purchase(?: order)?$/, level: 3 }).waitFor()
     assert.equal(await t.page.locator('#purchase-supplier').inputValue(), '',
       'Canceled order must not keep the previous supplier')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).count(), 0,
@@ -658,7 +660,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.locator('#purchase-product').fill('BLUE-11')
@@ -787,33 +789,40 @@ try {
       }))
 
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
     await t.page.locator('#purchase-item-search-option-11').click()
+    await t.page.getByText('Quantity and purchase rate use the selected purchase unit.', { exact: false }).waitFor()
     if (converted) {
       await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('0.001')
       await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
-      assert.equal(await t.page.getByRole('button', { name: 'Save & Approve' }).isDisabled(), true)
+      assert.equal(await t.page.getByRole('button', { name: 'Save Purchase' }).isDisabled(), true)
     }
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('2')
     await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
     assert.equal(await t.page.getByRole('button', { name: 'Save Draft', exact: true }).count(), 1,
       'Owner can still save unfinished purchase orders as Draft')
-    if (converted) await t.page.getByText('25 KG stock', { exact: true }).waitFor()
-    await t.page.getByRole('button', { name: 'Save & Approve' }).click()
+    if (converted) {
+      await t.page.getByText('25 KG stock', { exact: true }).waitFor()
+      await t.page.getByText('Rate / BOX', { exact: true }).waitFor()
+      await t.page.getByText('Approx. 3.20 INR / KG', { exact: true }).waitFor()
+    }
+    await t.page.getByRole('button', { name: 'Save Purchase' }).click()
     await t.page.getByRole('heading', { name: 'Purchase order #71' }).waitFor()
     assert.equal(await t.page.getByRole('heading', { name: 'Purchase order list' }).count(), 0)
     await t.page.getByRole('button', { name: 'Receive goods' }).waitFor()
     assert.equal(order.status, 'Approved', 'Owner save must approve without a second click')
     assert.equal(stock, 0, 'Approval must not update stock')
     assert.equal(await t.page.getByRole('button', { name: 'Approve purchase order' }).count(), 0)
-    await t.page.getByRole('button', { name: 'Receive goods' }).click()
+    await t.page.getByRole('button', { name: 'Back to orders' }).click()
+    await t.page.getByRole('button', { name: 'Receive goods for purchase #71', exact: true }).click()
     await t.page.getByRole('form', { name: 'Goods receiving' }).waitFor()
+    await t.page.getByRole('form', { name: 'Goods receiving' }).locator('thead th').filter({ hasText: /^Pending after$/ }).waitFor({ state: 'visible' })
     assert.equal(await t.page.getByRole('heading', { name: 'Receiving history' }).count(), 0)
     assert.equal(await t.page.getByRole('columnheader', { name: 'Ordered', exact: true }).count(), 0)
     await t.page.getByRole('button', { name: 'Back to purchase order' }).click()
@@ -821,13 +830,16 @@ try {
     await t.page.getByRole('button', { name: 'Receive goods' }).click()
     if (converted) {
       await t.page.getByRole('spinbutton', { name: 'Receive Blue Shirt' }).fill('0.001')
-      assert.equal(await t.page.getByRole('button', { name: 'Receive & Post Stock' }).isDisabled(), true)
+      assert.equal(await t.page.getByRole('button', { name: 'Confirm & Update Stock' }).isDisabled(), true)
     }
+    await t.page.getByRole('spinbutton', { name: 'Receive Blue Shirt' }).fill('1')
+    await t.page.getByText('Partial receiving — remaining items can be received later.', { exact: true }).waitFor()
     await t.page.getByRole('button', { name: 'Receive all remaining' }).click()
+    await t.page.getByText('Complete receiving — all remaining items will be received.', { exact: true }).waitFor()
     if (converted) await t.page.getByText('25 KG stock', { exact: true }).waitFor()
     assert.equal(await t.page.getByRole('button', { name: 'Save Draft', exact: true }).count(), 1,
       'Unfinished receivings can still be saved as Draft')
-    await t.page.getByRole('button', { name: 'Receive & Post Stock' }).click()
+    await t.page.getByRole('button', { name: 'Confirm & Update Stock' }).click()
     if (retryPosting) {
       await t.page.getByText('Receiving #91 was saved, but stock posting could not be confirmed.',
         { exact: false }).waitFor()
@@ -863,6 +875,161 @@ try {
   }
 
   {
+    const t = await scenario('direct-mixed-purchase-recovery', {
+      role: 'Owner', hasProducts: true, productsFixture: true
+    })
+    let historyReads = 0
+    await t.page.route('**/api/businesses/1/purchase-price-history?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      assert.equal(params.get('productIds'), '11')
+      assert.equal(params.get('supplierId'), '21')
+      assert.equal(params.get('locationId'), '1')
+      historyReads++
+      const items = [{ productId: 11, supplierId: 21, supplierName: 'Wholesaler',
+        postedAtUtc: '2026-11-25T02:00:00Z', quantity: 2, unitCost: 37.5, factor: 12.5, unitCode: 'BOX', amount: 75, baseRate: 3 }]
+      if (params.get('compare') === 'true') items.push({ productId: 11, supplierId: 22, supplierName: 'Other supplier',
+        postedAtUtc: '2026-11-24T02:00:00Z', quantity: 10, unitCost: 2.8, factor: 1, unitCode: 'KG', amount: 28, baseRate: 2.8 })
+      return response(route, 200, { products: [{ id: 11, stock: 25, salePrice: 5 }], items, hasMore: false })
+    })
+    await t.page.route('**/api/businesses/1/products?*', route =>
+      response(route, 200, { items: [{ id: 11, name: 'Blue Shirt', sku: 'BLUE-11',
+        unitCode: 'KG', salePrice: 5, isActive: true, conversions: [{ unitId: 32, unitCode: 'BOX', factor: 12.5, isActive: true }] }],
+        total: 1, page: 1, pageSize: 20 }))
+    let saved = null
+    let writes = 0
+    let returned = false
+    let credited = false
+    const originalLines = [
+      { id: 72, productId: 11, name: 'Blue Shirt', sku: 'BLUE-11', unitCode: 'BOX',
+        baseUnitCode: 'KG', conversionFactor: 12.5, baseOrderedQuantity: 12.5, baseReceivedQuantity: 12.5,
+        orderedQuantity: 1, unitCost: 40, receivedQuantity: 1, remainingQuantity: 0 },
+      { id: 73, productId: 11, name: 'Blue Shirt', sku: 'BLUE-11', unitCode: 'KG',
+        baseUnitCode: 'KG', conversionFactor: 1, baseOrderedQuantity: 2, baseReceivedQuantity: 2,
+        orderedQuantity: 2, unitCost: 3, receivedQuantity: 2, remainingQuantity: 0 }
+    ]
+    await t.page.route('**/api/businesses/1/purchase-orders**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      const method = request.method()
+      if (path.endsWith('/purchase-orders') && method === 'GET')
+        return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+      if (path.endsWith('/purchase-orders') && method === 'POST') {
+        const body = request.postDataJSON()
+        assert.equal(body.locationId, 1)
+        assert.equal(body.supplierId, 21)
+        assert.deepEqual(body.lines, [
+          { productId: 11, quantity: 1, unitCost: 40, expectedBaseUnitCode: 'KG', unitId: 32, expectedFactor: 12.5, expectedSalePrice: 5, proposedSalePrice: 6 },
+          { productId: 11, quantity: 2, unitCost: 3, expectedBaseUnitCode: 'KG', expectedSalePrice: 5, proposedSalePrice: 6 }
+        ])
+        assert.deepEqual(body.directInvoice, { reference: 'DIRECT-001', paidAmount: 10, paymentReference: 'PAY-001', confirmed: true })
+        writes++
+        if (!saved) { saved = body; return route.abort('failed') }
+        assert.deepEqual(body, saved, 'Recovery must resend exactly the same purchase and operation key')
+        return response(route, 200, { id: 71, status: 'Closed' })
+      }
+      if (path.endsWith('/purchase-orders/71') && method === 'GET')
+        return response(route, 200, { id: 71, locationId: 1, supplierId: 21, status: 'Closed',
+          lines: originalLines, receivings: [{ id: 91, status: 'Posted', createdAtUtc: '2026-11-23T02:01:00Z',
+            lines: [{ purchaseOrderLineId: 72, quantity: 1, previousSalePrice: 5, resultingSalePrice: 6, salePriceOutcome: 'Applied' }, { purchaseOrderLineId: 73, quantity: 2 }] }] })
+      if (path.endsWith('/receivings/91/returns') && method === 'GET')
+        return response(route, 200, { lines: [
+          { id: 92, name: 'Blue Shirt', unitCode: 'BOX', factor: 12.5, baseUnitCode: 'KG', unitCost: 40,
+            quantity: 1, returned: returned ? 1 : 0, remaining: returned ? 0 : 1 },
+          { id: 93, name: 'Blue Shirt', unitCode: 'KG', factor: 1, baseUnitCode: 'KG', unitCost: 3,
+            quantity: 2, returned: 0, remaining: 2 }
+        ], history: returned ? [{ id: 94, receivingLineId: 92, quantity: 1, reason: 'Damaged carton', postedAtUtc: '2026-11-23T02:05:00Z' }] : [] })
+      if (path.endsWith('/receivings/91/returns') && method === 'POST') {
+        assert.equal(returned, false)
+        const body = request.postDataJSON()
+        assert.equal(body.receivingLineId, 92)
+        assert.equal(body.quantity, 1)
+        assert.equal(body.expectedReturned, 0)
+        returned = true
+        return response(route, 200, { id: 94, receivingLineId: 92, quantity: 1, requestKey: body.requestKey })
+      }
+      if (path.endsWith('/receivings/91/supplier-account') && method === 'GET')
+        return response(route, 200, { invoiceId: 95, currencyCode: 'INR', billed: 46, paid: 10,
+          credited: credited ? 40 : 0, outstanding: credited ? -4 : 36, receivedValue: 46, canPost: true,
+          returns: returned && !credited ? [{ id: 94, quantity: 1, reason: 'Damaged carton', name: 'Blue Shirt', unitCode: 'BOX', expectedCredit: 40 }] : [],
+          items: [], hasMore: false })
+      if (path.endsWith('/receivings/91/supplier-account') && method === 'POST') {
+        const body = request.postDataJSON()
+        assert.equal(body.kind, 'CreditNote')
+        assert.equal(body.amount, 40)
+        assert.equal(body.purchaseReturnId, 94)
+        assert.equal(body.expectedOutstanding, 36)
+        credited = true
+        return response(route, 200, { id: 96, receivingId: 91, ...body })
+      }
+      throw new Error('Unexpected direct purchase route: ' + method + ' ' + path)
+    })
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
+    await t.page.locator('#purchase-supplier').click()
+    await t.page.locator('#purchase-supplier-search-option-21').click()
+    await t.page.locator('#purchase-product').fill('BLUE-11')
+    await t.page.locator('#purchase-product').press('Enter')
+    await t.page.getByLabel('Purchase unit for Blue Shirt').selectOption('32')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt quantity' }).fill('1')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).fill('40')
+    await t.page.locator('#purchase-product').fill('BLUE-11')
+    await t.page.locator('#purchase-product').press('Enter')
+    await t.page.locator('#purchase-qty-11').fill('2')
+    await t.page.getByRole('spinbutton', { name: 'Blue Shirt unit cost' }).nth(1).fill('3')
+    const sellingPrices = t.page.getByRole('spinbutton', { name: 'Blue Shirt selling price per KG', exact: true })
+    assert.equal(await sellingPrices.nth(0).inputValue(), '5.00')
+    assert.equal(await sellingPrices.nth(1).inputValue(), '5.00')
+    await sellingPrices.nth(0).fill('6')
+    assert.equal(await sellingPrices.nth(1).inputValue(), '6')
+    await t.page.getByText(/Total:.*46[.]00/).waitFor()
+    await t.page.getByText(/Last purchase:.*37[.]50.*BOX/).waitFor()
+    await t.page.getByText(/Rate difference:.*2[.]50/).waitFor()
+    const beforeCompare = historyReads
+    await t.page.getByRole('button', { name: 'Compare supplier rates' }).first().click()
+    const comparisonRow = t.page.getByRole('row').filter({ hasText: 'Other supplier' })
+    await comparisonRow.getByText(/35[.]00.*BOX/).waitFor()
+    assert.equal(historyReads, beforeCompare + 1)
+    await t.page.getByRole('button', { name: 'Close comparison' }).click()
+    await t.page.getByLabel('Goods and invoice received — post direct purchase').check()
+    await t.page.locator('#direct-invoice-reference').fill('DIRECT-001')
+    await t.page.locator('#direct-paid').fill('10')
+    await t.page.locator('#direct-payment-reference').fill('PAY-001')
+    await t.page.getByText(/Supplier outstanding:.*36[.]00/).waitFor()
+    await t.page.getByLabel(/Goods received and actual invoice\/payment verified/).check()
+    await t.page.getByRole('button', { name: 'Save Purchase & Update Stock' }).click()
+    await t.page.getByText(/Purchase save status is unresolved/).waitFor()
+    await t.page.getByRole('button', { name: 'Retry original purchase request' }).click()
+    await t.page.getByText('Purchase invoice, stock and supplier account posted.').waitFor()
+    await t.page.getByText(/Selling price updated:/).waitFor()
+    await t.page.getByRole('button', { name: 'Returns', exact: true }).click()
+    const ret = t.page.getByRole('dialog', { name: 'Purchase returns' })
+    await ret.locator('#purchase-return-line').selectOption('92')
+    await ret.locator('#purchase-return-quantity').fill('1')
+    await ret.getByText('Stock deduction: 12.5 KG').waitFor()
+    await ret.locator('#purchase-return-reason').fill('Damaged carton')
+    t.page.once('dialog', dialog => dialog.accept())
+    await ret.getByRole('button', { name: 'Post purchase return' }).click()
+    await ret.getByText('Purchase return #94 posted. Stock updated.').waitFor()
+    await ret.getByRole('button', { name: 'Close', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Supplier account', exact: true }).click()
+    const account = t.page.getByRole('dialog', { name: 'Supplier account' })
+    await account.locator('#supplier-document-kind').selectOption('CreditNote')
+    await account.locator('#supplier-return-id').selectOption('94')
+    assert.equal(await account.locator('#supplier-document-amount').inputValue(), '40.00')
+    await account.locator('#supplier-document-ref').fill('CN-001')
+    await account.getByLabel('I verified the actual supplier document and amount.').check()
+    await account.getByRole('button', { name: 'Post supplier document' }).click()
+    await account.getByText('Net supplier credit: INR 4.00').waitFor()
+    assert.equal(writes, 2)
+    assert.equal(returned, true)
+    assert.equal(credited, true)
+    await t.check()
+    await t.context.close()
+    console.log('PASS direct mixed-unit purchase recovers original request and reconciles return credit')
+  }
+
+  {
     const t = await scenario('owner-optional-purchase-draft', {
       role: 'Owner', hasProducts: true, productsFixture: true
     })
@@ -894,7 +1061,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
@@ -940,7 +1107,7 @@ try {
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Purchase Orders' }).click()
-    await t.page.getByRole('button', { name: 'New Purchase Order' }).click()
+    await t.page.getByRole('button', { name: /^New Purchase(?: Order)?$/ }).click()
     await t.page.locator('#purchase-supplier').click()
     await t.page.locator('#purchase-supplier-search-option-21').click()
     await t.page.getByRole('button', { name: 'Search items' }).click()
@@ -962,7 +1129,8 @@ try {
       role: 'Owner', hasProducts: true, cashSalesFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
+    await t.page.locator('.business-kpi-card').first().waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 2,
       'Only verified cash metrics should occupy KPI cards')
     const heights = await t.page.locator('.business-kpi-card').evaluateAll(cards =>
@@ -982,11 +1150,121 @@ try {
   }
 
   {
+    const t = await scenario('owner-financial-dashboard', {role:'Owner',hasProducts:true,stockAlertsFixture:true,pendingApprovals:3,ownerPos:true,locationCount:2})
+    const calls = {dashboard:0,sales:0,invoices:0,outstanding:0}
+    t.page.on('request', request => {
+      if (new URL(request.url()).pathname === '/api/businesses/1/dashboard') calls.dashboard++
+    })
+    let failSales=false
+    await t.page.route('**/api/businesses/1/cash-sales/daily-report?*', route=>{
+      calls.sales++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.get('includeCredit'),'true')
+      if (failSales) return response(route,503,{message:'Fixture outage'})
+      const rows=q.get('locationId')==='1' ? [] : [
+        {currencyCode:'INR',receiptCount:4,salesTotal:300,refundTotal:40,netSales:260,cashSales:180,creditSales:120,creditCollections:70},
+        {currencyCode:'USD',receiptCount:1,salesTotal:25,refundTotal:5,netSales:20,cashSales:25,creditSales:0,creditCollections:0}
+      ]
+      return response(route,200,{date:q.get('date'),timeZoneId:'Asia/Kolkata',totals:rows})
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*',route=>{
+      calls.invoices++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.get('payment'),'All'); assert.equal(q.get('page'),'1'); assert.equal(q.get('fromDate'),q.get('toDate'))
+      const items=q.get('locationId')==='1' ? [] : [
+        {id:81,locationId:2,locationName:'Second Location',currencyCode:'INR',total:120,postedAtUtc:q.get('fromDate')+'T06:00:00Z',paymentMethod:'Credit',status:'Posted'},
+        {id:80,locationId:2,locationName:'Second Location',currencyCode:'INR',total:180,postedAtUtc:q.get('fromDate')+'T05:00:00Z',paymentMethod:'Cash',status:'Partial return'}
+      ]
+      return response(route,200,{items,total:items.length,pageSize:10,hasMore:false,totals:[]})
+    })
+    await t.page.route('**/api/businesses/1/customers/outstanding-report?*',route=>{
+      calls.outstanding++
+      const q=new URL(route.request().url()).searchParams
+      assert.equal(q.has('locationId'),false); assert.equal(q.has('date'),false)
+      return response(route,200,{businessDate:'2026-11-22',timeZoneId:'Asia/Kolkata',totals:[{currencyCode:'INR',outstanding:500,notDue:375,overdue:125,days1To30:125,days31To60:0,days61To90:0,daysOver90:0,invoiceCount:1}],items:[],page:1,hasMore:false})
+    })
+    await t.login()
+    const metric=(id,code='INR')=>t.page.locator('[data-metric="'+id+'"][data-currency="'+code+'"] strong')
+    await metric('netSales').waitFor(); await metric('outstanding').waitFor(); await t.page.locator('[data-invoice-id="81"]').waitFor()
+    assert.deepEqual(calls,{dashboard:1,sales:1,invoices:1,outstanding:1},'Exactly four initial data requests')
+    for(const [id,expected] of Object.entries({netSales:'260.00',cashSales:'180.00',creditSales:'120.00',refundTotal:'40.00',creditCollections:'70.00',receiptCount:'4',outstanding:'500.00',overdue:'125.00'}))
+      assert.ok((await metric(id).innerText()).includes(expected),id)
+    assert.ok((await metric('netSales','USD').innerText()).includes('20.00'))
+    assert.equal(await t.page.locator('[data-metric="lowStock"]').innerText(),'1')
+    assert.equal(await t.page.locator('[data-metric="outOfStock"]').innerText(),'1')
+    assert.equal(await t.page.locator('[data-metric="pendingApprovals"]').innerText(),'3')
+    assert.match(await t.page.locator('[data-invoice-id="81"]').innerText(),/Credit/)
+    assert.match(await t.page.locator('[data-invoice-id="80"]').innerText(),/Cash/)
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.waitForFunction(()=>document.querySelector('[data-metric="netSales"] strong')?.textContent?.includes('0.00') && !document.querySelector('[data-currency="USD"]'))
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    assert.equal(calls.outstanding,1,'Branch filter must not refetch all-location receivables')
+    assert.ok((await metric('outstanding').innerText()).includes('500.00'))
+    failSales=true
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('0')
+    await t.page.getByRole('alert').filter({hasText:'Report unavailable.'}).waitFor()
+    assert.equal(await metric('netSales').count(),0,'Failed report is not zero and not stale data')
+    assert.ok((await metric('overdue').innerText()).includes('125.00'))
+    failSales=false
+    await t.page.getByRole('region',{name:'Sales performance'}).getByRole('button',{name:'Retry',exact:true}).click()
+    await metric('netSales').waitFor()
+    assert.ok((await metric('netSales').innerText()).includes('260.00'))
+    for (const [lang,previous,heading,direction] of [['en','Language','Business Dashboard','ltr'],['hi','Language','व्यवसाय डैशबोर्ड','ltr'],['ar','भाषा','لوحة تحكم الأعمال','rtl']]) {
+      await t.page.getByRole('combobox',{name:previous,exact:true}).selectOption(lang)
+      await t.page.getByRole('heading',{name:heading,exact:true}).waitFor()
+      await t.page.waitForFunction(d=>document.documentElement.dir===d,direction)
+      const n = value => value.toLocaleString(lang)
+      const approvalLabel = lang === 'hi' ? n(3)+' मसौदा खरीद आदेश देखें' : lang === 'ar' ? 'مراجعة '+n(3)+' طلبات شراء مسودة' : 'Review 3 draft purchase orders'
+      const stockLabel = lang === 'hi' ? n(2)+' स्टॉक अलर्ट · '+n(1)+' स्टॉक समाप्त' : lang === 'ar' ? n(2)+' تنبيه مخزون · '+n(1)+' نفاد المخزون' : '2 stock alerts · 1 out of stock'
+      await t.page.getByRole('button',{name:approvalLabel,exact:true}).waitFor()
+      await t.page.getByText(stockLabel,{exact:true}).waitFor()
+      for(const width of [360,390,768,1024,1366,1920]) {
+        await t.page.setViewportSize({width,height:820})
+        assert.ok(await t.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),lang+' at '+width)
+        await t.screenshot('owner-financial-'+lang+'-'+width)
+      }
+    }
+    await t.page.getByRole('combobox',{name:'اللغة',exact:true}).selectOption('en')
+    assert.equal(calls.outstanding,1,'Locale changes must not fetch reports')
+    await t.page.getByRole('region',{name:'Customer financials'}).getByRole('button',{name:'Open report'}).click()
+    await t.page.getByRole('tab',{name:'Outstanding',exact:true}).waitFor()
+    assert.equal(await t.page.getByRole('tab',{name:'Outstanding',exact:true}).getAttribute('aria-selected'),'true')
+    await t.page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+    await t.page.getByRole('region',{name:'Sales performance'}).waitFor()
+    await t.page.getByLabel('Business date',{exact:true}).fill('2026-11-20')
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    const reportRequest = t.page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname.endsWith('/cash-sales/daily-report') && url.searchParams.get('date') === '2026-11-20' && url.searchParams.get('locationId') === '1' && url.searchParams.get('includeCredit') === 'true'
+    })
+    await t.page.getByRole('region',{name:'Sales performance'}).getByRole('button',{name:'Open report'}).click()
+    await reportRequest
+    assert.equal(await t.page.getByLabel('Business date',{exact:true}).inputValue(),'2026-11-20')
+    assert.equal(await t.page.getByLabel('Sales scope',{exact:true}).inputValue(),'all')
+    await t.page.locator('.app-sidebar').getByRole('button',{name:'Dashboard',exact:true}).click()
+    await t.page.getByRole('region',{name:'Sales performance'}).waitFor()
+    await t.page.getByLabel('Business date',{exact:true}).fill('2026-11-21')
+    await t.page.getByLabel('Branch',{exact:true}).selectOption('1')
+    await t.page.getByText('No posted invoices for this date and branch.').waitFor()
+    const invoiceRequest = t.page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname.endsWith('/cash-sales/business-receipts') && url.searchParams.get('fromDate') === '2026-11-21' && url.searchParams.get('toDate') === '2026-11-21' && url.searchParams.get('locationId') === '1'
+    })
+    await t.page.getByRole('button',{name:'View invoices',exact:true}).click()
+    await invoiceRequest
+    assert.equal(await t.page.getByLabel('From date',{exact:true}).inputValue(),'2026-11-21')
+    assert.equal(await t.page.getByLabel('To date',{exact:true}).inputValue(),'2026-11-21')
+    await t.check(); await t.context.close()
+    console.log('PASS Owner dashboard reports, financial scopes, four requests, currency separation, failure recovery and 18 visual cases')
+  }
+
+  {
     const t = await scenario('owner-live-refresh', {
       role: 'Owner', hasProducts: true, cashSalesFixture: true, ownerPos: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     let total = 370.50
     let status = 200
     let calls = 0
@@ -1012,7 +1290,7 @@ try {
     status = 503
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Dashboard' }).first().click()
     await t.page.getByText('Dashboard refresh failed.', { exact: false }).waitFor()
-    assert.equal(await t.page.getByRole('heading', { name: 'Business Overview' }).count(), 1)
+    assert.equal(await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).count(), 1)
     assert.ok((await t.page.locator('.business-kpi-card').first().innerText()).includes('410.75'))
 
     status = 404
@@ -1260,7 +1538,7 @@ try {
       }
       attempts++
       if (attempts === 1)
-        return response(route, 409, { message: 'Payment settings changed. Reload and retry.' })
+        return response(route, 409, { code: 'BILLING_SETTINGS_CHANGED', message: 'Billing settings changed. Reload before saving.' })
       return route.abort('connectionreset')
     })
     await t.login()
@@ -1273,7 +1551,7 @@ try {
     await t.page.getByRole('button', { name: 'Save billing settings' }).click()
     await t.page.locator('.action-feedback--error').waitFor()
     assert.ok((await t.page.locator('.action-feedback--error').innerText())
-      .includes('Payment settings changed. Reload and retry.'))
+      .includes('Billing settings changed. Reload before saving.'))
     assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), false)
     assert.equal(await t.page.getByLabel('Reason for changing billing settings').inputValue(),
       'Close register during store reconciliation', 'Failed write must preserve form inputs')
@@ -1301,6 +1579,246 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS shared save failure/unknown popups, input preservation and mobile layout')
+  }
+
+  {
+    const t = await scenario('owner-optional-cash-register', {
+      role: 'Owner', hasProducts: true, ownerPos: true
+    })
+    let registerOn = true
+    let revision = 0
+    let writes = 0
+    const settings = () => ({
+      cashSalesEnabled: true, cashRegisterEnabled: registerOn, creditSalesEnabled: false,
+      creditAvailable: false, revision, salesPaused: false,
+      allowProductPriceEditing: false, preventSellingBelowCost: false, enableDiscount: false,
+      discountType: 'FixedAmount', maximumDiscountLimit: 0
+    })
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Owner', true, 0, 1, 1, false, false, true),
+      cashPaymentEnabled: true, cashRegisterRequired: registerOn, cashRegisterOpeningEnabled: registerOn
+    }))
+    await t.page.route('**/api/businesses/1/billing-settings', route => {
+      if (route.request().method() === 'GET') return response(route, 200, settings())
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedRevision, revision)
+      assert.equal(request.cashSalesEnabled, true)
+      assert.equal(request.cashRegisterEnabled, false)
+      assert.equal(request.creditSalesEnabled, false)
+      writes++
+      registerOn = false
+      revision++
+      return response(route, 200, { settings: settings(), unchanged: false })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [{
+      id: 451, name: 'Optional Register Item', sku: 'OPTIONAL-451', barcode: null,
+      salePrice: 20, available: 5, unitCode: 'PCS'
+    }]))
+    await t.login()
+    await t.page.locator('.business-preview-nav').filter({ hasText: 'Business Settings' }).click()
+    await t.page.getByRole('tab', { name: 'Billing & Payments' }).click()
+    const toggle = t.page.locator('#billing-register-toggle')
+    await toggle.waitFor()
+    assert.equal(await toggle.isChecked(), true)
+    await toggle.uncheck()
+    await t.page.getByLabel('Reason for changing billing settings').fill('Disable optional register management')
+    await t.page.getByRole('button', { name: 'Save billing settings' }).click()
+    await t.page.getByText('Billing preferences saved.', { exact: false }).waitFor()
+    assert.equal(writes, 1)
+    assert.equal(await toggle.isChecked(), false)
+    assert.equal(await t.page.locator('#billing-cash-toggle').isChecked(), true)
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
+    const add = t.page.getByRole('button', { name: /Add Optional Register Item/ })
+    await add.waitFor()
+    assert.equal(await add.isDisabled(), false)
+    await add.click()
+    assert.equal(await t.page.getByRole('region', { name: 'Cash register' }).count(), 0)
+    assert.equal(await t.page.getByRole('button', { name: 'Pay / Checkout', exact: true }).isDisabled(), false)
+    await t.check()
+    await t.context.close()
+    console.log('PASS Owner cash register OFF setting retains cash billing without opening panel')
+  }
+
+  {
+    const t = await scenario('owner-pos-return-cart', { role: 'Owner', hasProducts: true, ownerPos: true })
+    const invoice = { id: 42, locationId: 1, customerName: 'Sample Customer', customerPhone: '9876543210',
+      paymentMethod: 'Cash', paymentStatus: 'Paid', status: 'Posted', total: 100, currencyCode: 'INR',
+      postedAtUtc: '2026-11-23T06:00:00Z' }
+    const searches = []
+    let postedReturn = null
+    let posts = 0
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Owner', true, 0, 1, 1, false, false, true),
+      cashPaymentEnabled: true, cashRegisterRequired: false, cashRegisterOpeningEnabled: false
+    }))
+    await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [{
+      id: 451, name: 'Return Test Item', sku: 'RET-451', barcode: null, salePrice: 50, available: 5, unitCode: 'PCS'
+    }]))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      // Owner workspace initially loads the all-branch invoice register before POS is opened.
+      if (params.get('locationId') === '0' && !params.get('search'))
+        return response(route, 200, { items: [], total: 0, pageSize: 10, totals: [], hasMore: false })
+      assert.equal(params.get('locationId'), '1')
+      assert.equal(params.get('payment'), 'All')
+      searches.push(params.get('search'))
+      return response(route, 200, { items: [invoice], hasMore: false })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42?*', route =>
+      response(route, 200, { ...invoice, businessId: 1, tendered: 100,
+        lines: [{ id: 1, productName: 'Return Test Item', unitCode: 'PCS', unitPrice: 50, quantity: 2,
+          lineTotal: 100, returnedQuantity: postedReturn ? 1 : 0, remainingQuantity: postedReturn ? 1 : 2,
+          returnedAmount: postedReturn ? 50 : 0, remainingAmount: postedReturn ? 50 : 100 }] }))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/return-estimate', route => {
+      assert.deepEqual(route.request().postDataJSON(), { locationId: 1, lines: [{ lineId: 1, quantity: 1 }] })
+      return response(route, 200, { receiptId: 42, currencyCode: 'INR', total: 50,
+        lines: [{ lineId: 1, quantity: 1, amount: 50, canRestock: true }], canPost: true })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/returns', route => {
+      posts++
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedRefund, 50)
+      assert.equal(request.cashRefundConfirmed, true)
+      assert.deepEqual(request.lines, [{ lineId: 1, quantity: 1, restock: true }])
+      postedReturn = { id: 81, saleId: 42, requestKey: request.requestKey, total: 50, reason: request.reason,
+        postedAtUtc: '2026-11-23T07:00:00Z', lines: [{ saleLineId: 1, quantity: 1, amount: 50, restock: true }] }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/returns?*', route =>
+      response(route, 200, { items: postedReturn ? [postedReturn] : [], hasMore: false }))
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
+    await t.page.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    const lookup = t.page.getByRole('region', { name: 'Original invoice search' })
+    const cart = t.page.getByRole('region', { name: 'Return cart' })
+    for (const term of ['42', '9876543210', 'Sample Customer']) {
+      await lookup.getByLabel('Invoice number, mobile or customer name').fill(term)
+      const searched = t.page.waitForResponse(r => r.url().includes('/business-receipts?') &&
+        new URL(r.url()).searchParams.get('search') === term)
+      await lookup.getByRole('button', { name: 'Search', exact: true }).click()
+      await searched
+      await lookup.getByRole('button', { name: '#42', exact: true }).waitFor()
+    }
+    assert.deepEqual(searches, ['42', '9876543210', 'Sample Customer'])
+    await lookup.getByRole('button', { name: '#42', exact: true }).click()
+    const qty = cart.getByRole('spinbutton', { name: 'Return quantity for Return Test Item' })
+    await qty.waitFor()
+    assert.equal(await qty.inputValue(), '0')
+    await qty.fill('3')
+    assert.equal(await cart.getByRole('button', { name: 'Refund / Return', exact: true }).isDisabled(), true)
+    await qty.fill('1')
+    await cart.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    const settlement = t.page.getByRole('dialog', { name: 'Refund settlement' })
+    await settlement.waitFor()
+    await settlement.getByLabel('Stock disposition — Return Test Item').selectOption('restock')
+    await settlement.getByLabel('Return reason').fill('Customer return')
+    await settlement.getByRole('checkbox').check()
+    await settlement.getByRole('button', { name: 'Confirm Refund' }).click()
+    const recovery = cart.getByRole('region', { name: 'Return recovery' })
+    await recovery.getByRole('alert').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'New Sale', exact: true }).isDisabled(), true)
+    await recovery.getByRole('button', { name: 'Check posted return' }).click()
+    await cart.getByText('Return #81 recorded: INR 50.00', { exact: true }).waitFor()
+    await cart.getByText('Sold: 2 · Returned: 1 · Remaining: 1 PCS', { exact: true }).waitFor()
+    assert.equal(posts, 1)
+    let exchangePosts = 0
+    let savedExchange = null
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42?*', route =>
+      response(route, 200, { ...invoice, businessId: 1, tendered: 100,
+        lines: [{ id: 1, productName: 'Return Test Item', unitCode: 'PCS', unitPrice: 50, quantity: 2,
+          lineTotal: 100, returnedQuantity: savedExchange ? 2 : 1, remainingQuantity: savedExchange ? 0 : 1,
+          returnedAmount: savedExchange ? 100 : 50, remainingAmount: savedExchange ? 0 : 50 }] }))
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route => {
+      const request = route.request().postDataJSON()
+      assert.equal(request.locationId, 1)
+      assert.deepEqual(request.returns, [{ lineId: 1, quantity: 1, restock: true }])
+      assert.deepEqual(request.replacements, [{ productId: 451, quantity: 2, expectedUnitPrice: 50,
+        expectedBaseUnitCode: 'PCS', expectedInventoryMode: 'StockManaged' }])
+      return response(route, 200, { currencyCode: 'INR', returnTotal: 50, replacementTotal: 100,
+        difference: 50, settlement: 'Collect', canPost: true })
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges', route => {
+      exchangePosts++
+      const request = route.request().postDataJSON()
+      assert.equal(request.expectedSettlement, 50)
+      assert.equal(request.settlementConfirmed, true)
+      savedExchange = { returnId: 82, originalSaleId: 42, replacementSaleId: 43,
+        requestKey: request.requestKey, reason: request.reason, currencyCode: 'INR',
+        returnTotal: 50, replacementTotal: 100, difference: 50, settlement: 'Collect' }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges?*', route => {
+      assert.equal(new URL(route.request().url()).searchParams.get('requestKey'), savedExchange.requestKey)
+      return response(route, 200, savedExchange)
+    })
+    await cart.getByRole('button', { name: 'Exchange', exact: true }).click()
+    const exchange = cart.getByRole('region', { name: 'Exchange estimate' })
+    const exchangeQty = exchange.getByRole('spinbutton', { name: 'Exchange quantity for Return Test Item' })
+    assert.equal(await exchangeQty.inputValue(), '0')
+    await exchangeQty.fill('1')
+    await exchange.getByLabel('Exchange condition for Return Test Item').selectOption('restock')
+    await exchange.getByRole('button', { name: 'Add replacement' }).click()
+    await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Return Test Item/ }).click()
+    await exchange.getByRole('spinbutton', { name: 'Replacement quantity for Return Test Item' }).fill('2')
+    await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
+    await exchange.getByText('Estimated collection: INR 50.00').waitFor()
+    assert.equal(exchangePosts, 0)
+    await exchange.getByLabel('Exchange reason').fill('Customer exchange')
+    await exchange.getByRole('checkbox').check()
+    await exchange.getByRole('button', { name: 'Record exchange' }).click()
+    const exchangeRecovery = cart.getByRole('region', { name: 'Exchange recovery' })
+    await exchangeRecovery.getByRole('alert').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'New Sale', exact: true }).isDisabled(), true)
+    await exchangeRecovery.getByRole('button', { name: 'Check posted exchange' }).click()
+    await cart.getByText('Exchange recorded: Return #82, replacement invoice #43.', { exact: true }).waitFor()
+    await cart.getByText('Sold: 2 · Returned: 2 · Remaining: 0 PCS', { exact: true }).waitFor()
+    assert.equal(exchangePosts, 1)
+    await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
+    await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
+    const creditInvoice = { ...invoice, id: 44, paymentMethod: 'Mixed', paymentStatus: 'Partial',
+      total: 1000, creditDueDate: '2026-12-31', outstanding: 200 }
+    await t.page.route('**/api/businesses/1/cash-sales/business-receipts?*', route =>
+      response(route, 200, { items: [creditInvoice], hasMore: false }))
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44?*', route =>
+      response(route, 200, { ...creditInvoice, businessId: 1, tendered: 300, unifiedRefundAvailable: true,
+        lines: [{ id: 4, productName: 'Original mixed item', unitCode: 'PCS', unitPrice: 100, quantity: 10,
+          lineTotal: 1000, returnedQuantity: 0, remainingQuantity: 10, returnedAmount: 0, remainingAmount: 1000 }] }))
+    let previewPosts = 0
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44/exchanges', route => {
+      previewPosts++
+      return response(route, 409, { message: 'Posting must remain disabled' })
+    })
+    await t.page.route('**/api/businesses/1/credit-sales/business-invoices/44/exchange-estimate', route => {
+      const request = route.request().postDataJSON()
+      assert.equal(request.previewPaymentAllocation, true)
+      assert.deepEqual(request.returns, [{ lineId: 4, quantity: 5, restock: true }])
+      assert.equal(request.replacements[0].quantity, 8)
+      return response(route, 200, { currencyCode: 'INR', returnTotal: 500, replacementTotal: 400,
+        grossDifference: -100, difference: 100, settlement: 'Collect', canPost: false, previewOnly: true,
+        paymentAllocation: { creditAdjustment: 200, appliedToReplacement: 300, collectionAmount: 100, refundAmount: 0,
+          minimumCashRefund: 0, maximumCashRefund: 0, canCollectCash: true, canCollectUpi: true, canSettle: true } })
+    })
+    await t.page.getByRole('button', { name: 'Refund / Return', exact: true }).click()
+    await lookup.getByLabel('Invoice number, mobile or customer name').fill('44')
+    await lookup.getByRole('button', { name: 'Search', exact: true }).click()
+    await lookup.getByRole('button', { name: '#44', exact: true }).click()
+    await cart.getByRole('button', { name: 'Exchange', exact: true }).click()
+    await exchange.getByRole('spinbutton', { name: 'Exchange quantity for Original mixed item' }).fill('5')
+    await exchange.getByLabel('Exchange condition for Original mixed item').selectOption('restock')
+    await exchange.getByRole('button', { name: 'Add replacement' }).click()
+    await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Return Test Item/ }).click()
+    await exchange.getByRole('spinbutton', { name: 'Replacement quantity for Return Test Item' }).fill('8')
+    await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
+    await exchange.getByText('Estimated collection', { exact: true }).waitFor()
+    await exchange.getByText('INR 100.00', { exact: true }).waitFor()
+    await exchange.getByText('Credit adjustment', { exact: true }).waitFor()
+    assert.equal(await exchange.getByRole('button', { name: 'Record exchange' }).count(), 0)
+    assert.equal(previewPosts, 0)
+    await t.page.getByRole('button', { name: 'New Sale', exact: true }).click()
+    await t.page.getByText('Your basket is empty', { exact: true }).waitFor()
+    await t.check()
+    await t.context.close()
+    console.log('PASS Owner POS invoice search, return binding, quantity guard, refund and exchange recovery (mocked API)')
   }
 
   {
@@ -1379,6 +1897,91 @@ try {
   }
 
   {
+    const t = await scenario('pos-register-opening-closed-recovery', { role: 'Cashier', hasProducts: true })
+    let original = null
+    let writes = 0
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Cashier', true, 0, 1, 1, false, false, false), cashRegisterOpeningEnabled: true
+    }))
+    await t.page.route('**/api/businesses/1/cash-register/current?*', route =>
+      response(route, 200, { currencyCode: 'INR', canOpen: true, session: null }))
+    await t.page.route('**/api/businesses/1/cash-register/open', route => {
+      const request = route.request().postDataJSON()
+      writes++
+      if (writes === 1) {
+        original = request
+        return route.abort()
+      }
+      assert.deepEqual(request, original)
+      return response(route, 200, { ...original, id: 94, actorUserId: 10, currencyCode: 'INR',
+        openedAtUtc: '2026-11-26T09:00:00Z', closedAtUtc: '2026-11-26T11:00:00Z' })
+    })
+    await t.login()
+    const register = t.page.getByRole('region', { name: 'Cash register' })
+    await register.getByLabel('Opening cash (INR)', { exact: true }).fill('2000')
+    await register.getByRole('button', { name: 'Open Shift' }).click()
+    await register.getByRole('alert').waitFor()
+    await t.page.reload()
+    await register.getByRole('button', { name: 'Retry same opening' }).click()
+    await register.getByText('The saved opening belongs to closed shift #94.', { exact: false }).waitFor()
+    await register.getByRole('button', { name: 'Open Shift' }).waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Open Shift' }).isDisabled(), true)
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).count(), 0)
+    assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')), null)
+    assert.equal(writes, 2, 'Only the original opening may be replayed')
+    await t.check()
+    await t.context.close()
+    console.log('PASS lost opening confirmation after shift closure clears only verified original recovery')
+  }
+
+  {
+    const t = await scenario('pos-register-opening-different-shift-recovery', { role: 'Cashier', hasProducts: true })
+    let original = null
+    let newer = null
+    let writes = 0
+    let lookupAvailable = false
+    await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
+      ...dashboard('Cashier', true, 0, 1, 1, false, false, false), cashRegisterOpeningEnabled: true
+    }))
+    await t.page.route('**/api/businesses/1/cash-register/current?*', route =>
+      response(route, 200, { currencyCode: 'INR', canOpen: !newer, session: newer }))
+    await t.page.route('**/api/businesses/1/cash-register/open', route => {
+      writes++
+      original = route.request().postDataJSON()
+      newer = { ...original, requestKey: 'f'.repeat(32), openingCash: 3000, id: 96,
+        actorUserId: 10, currencyCode: 'INR', openedAtUtc: '2026-11-26T12:00:00Z', closedAtUtc: null }
+      return route.abort()
+    })
+    await t.page.route('**/api/businesses/1/cash-register/opening?*', route => {
+      const params = new URL(route.request().url()).searchParams
+      assert.equal(params.get('locationId'), '1')
+      assert.equal(params.get('requestKey'), original.requestKey)
+      if (!lookupAvailable) return response(route, 404, { message: 'Not recorded' })
+      return response(route, 200, { ...original, id: 95, actorUserId: 10, currencyCode: 'INR',
+        openedAtUtc: '2026-11-26T09:00:00Z', closedAtUtc: '2026-11-26T11:00:00Z' })
+    })
+    await t.login()
+    const register = t.page.getByRole('region', { name: 'Cash register' })
+    await register.getByLabel('Opening cash (INR)', { exact: true }).fill('2000')
+    await register.getByRole('button', { name: 'Open Shift' }).click()
+    await register.getByRole('alert').waitFor()
+    await t.page.reload()
+    await register.getByText(/The original opening could not be verified/).waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).isDisabled(), true)
+    assert.ok(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')))
+    lookupAvailable = true
+    await register.getByRole('button', { name: 'Check shift status' }).click()
+    await register.getByText('Saved opening verified in closed shift #95. The current shift is separate.').waitFor()
+    await register.getByText('Shift #96 open · Opening cash INR 3000.00').waitFor()
+    assert.equal(await register.getByRole('button', { name: 'Retry same opening' }).count(), 0)
+    assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-opening:10:1:1')), null)
+    assert.equal(writes, 1, 'Historical reconciliation must never post a new opening')
+    await t.check()
+    await t.context.close()
+    console.log('PASS historical opening recovery with another active shift uses read-only verification')
+  }
+
+  {
     const t = await scenario('pos-register-required-recovery', { role: 'Cashier', hasProducts: true })
     let session = null
     let openingWrites = 0
@@ -1414,7 +2017,7 @@ try {
       }
       assert.deepEqual(request, originalRequest)
       assert.ok(session)
-      return response(route, 200, { id: 501, total: 25, tendered: 25, currencyCode: 'INR',
+      return response(route, 200, { id: 501, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 25, tendered: 25, currencyCode: 'INR',
         printAvailable: false, postedAtUtc: '2026-11-26T09:05:00Z',
         lines: [{ id: 502, productName: 'Register Item', unitPrice: 25, quantity: 1 }] })
     })
@@ -1457,6 +2060,11 @@ try {
       salePrice: 25, available: 3, unitCode: 'PCS' }
     const other = { id: 402, name: 'Other Item', sku: '900001', barcode: null,
       salePrice: 50, available: 5, unitCode: 'PCS' }
+    const canonical = { id: 403, name: 'Canonical Item', sku: 'SCAN-403', barcode: '08901234567890',
+      salePrice: 20, available: 5, unitCode: 'PCS' }
+    const aliasCollision = { id: 404, name: 'Alias Collision', sku: '8901234567890', barcode: null,
+      salePrice: 30, available: 5, unitCode: 'PCS' }
+    let aliasAmbiguous = false
     let releaseLookup
     const lookupGate = new Promise(resolve => { releaseLookup = resolve })
     let releaseAmbiguous
@@ -1471,6 +2079,8 @@ try {
           await lookupGate
           return response(route, 200, [first])
         }
+        if (term === '8901234567890')
+          return response(route, 200, aliasAmbiguous ? [canonical, aliasCollision] : [canonical])
         if (term === '900001') await ambiguousGate
       }
       return response(route, 200, [first, other])
@@ -1500,14 +2110,386 @@ try {
     await t.page.getByRole('alert').getByText('This code matches multiple products. Select the correct product card.').waitFor()
     assert.equal(await qty.inputValue(), '1')
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Other Item' }).count(), 0)
-    assert.deepEqual(exactRequests, ['SCAN-401', '900001'])
+    await search.fill('8901234567890')
+    await search.press('Enter')
+    const canonicalQty = t.page.getByRole('spinbutton', { name: 'Quantity of Canonical Item' })
+    await canonicalQty.waitFor()
+    assert.equal(await canonicalQty.inputValue(), '1')
+    aliasAmbiguous = true
+    await search.fill('8901234567890')
+    await search.press('Enter')
+    await t.page.getByRole('alert').getByText('This code matches multiple products. Select the correct product card.').waitFor()
+    assert.equal(await canonicalQty.inputValue(), '1')
+    assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Alias Collision' }).count(), 0)
+    assert.deepEqual(exactRequests, ['SCAN-401', '900001', '8901234567890', '8901234567890'])
     await t.check()
     await t.context.close()
     console.log('PASS POS barcode verifies current location and refuses ambiguous product codes')
   }
 
   {
+    // Draft payment badges must come from the joined server record, not
+    // only from the first page of the independent payment-request register.
+    const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })
+    const requestPages = [], capturePages = []
+    let draftReads = 0, planReads = 0
+    await t.page.route('**/api/platform/plans', route => {
+      planReads++
+      return response(route, 200, { items: [], unknownPlanAssignments: 0 })
+    })
+    await t.page.route('**/api/platform/billing/drafts?*', route => {
+      draftReads++
+      return response(route, 200, {
+        items: [{
+          id: 7, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
+          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-11-01',
+          periodEndDate: '2026-12-01', currencyCode: 'INR', amount: 1099,
+          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
+          paymentRequestId: 900, paymentStatus: 'Captured'
+        }, {
+          id: 8, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
+          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-12-01',
+          periodEndDate: '2027-01-01', currencyCode: 'INR', amount: 1099,
+          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
+          paymentRequestId: null, paymentStatus: null
+        }], total: 2, page: 1, pageSize: 20
+      })
+    })
+    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
+      requestPages.push(page)
+      return response(route, 200, {
+        // Request #900 is not in the first page, so the first page cannot be
+        // used to decide whether billing draft #7 has already been prepared.
+        items: page === 1 ? Array.from({ length: 20 }, (_, i) => ({
+          id: 100 + i, billingDraftId: 50 + i, businessId: 12,
+          businessName: 'Other Retail', currencyCode: 'INR', amount: 100,
+          status: 'AwaitingGateway'
+        })) : [{
+          id: 900, billingDraftId: 7, businessId: 11,
+          businessName: 'Paid Retail', currencyCode: 'INR', amount: 1099,
+          status: 'Captured'
+        }],
+        total: 21, page, pageSize: 20
+      })
+    })
+    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
+      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
+      capturePages.push(page)
+      return response(route, 200, {
+        items: [{ id: page, paymentRequestId: 900,
+          providerPaymentId: 'pay_test_verified', businessId: 11,
+          businessName: 'Paid Retail', amount: 1099, currencyCode: 'INR',
+          refundedAmount: 0, netAmount: 1099, activationStatus: 'Activated' }],
+        total: 21, page, pageSize: 20, unresolvedOrders: []
+      })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
+      .filter({ hasText: 'Plans & Billing' }).click()
+    await t.page.getByRole('heading', { name: 'Plans & Billing' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Subscription Plans' }).waitFor()
+    await t.page.getByText('0 plan types', { exact: true }).waitFor()
+    assert.equal(planReads, 1)
+    await t.page.getByRole('tab', { name: 'Billing Drafts' }).click()
+    await t.page.getByRole('heading', { name: 'Billing Draft History' }).waitFor()
+    await t.page.getByText('Captured — verified').waitFor()
+    await t.page.getByText('Request #900').waitFor()
+    const capturedDraft = t.page.getByRole('row').filter({ hasText: 'Captured — verified' })
+    assert.equal(await capturedDraft.getByRole('button', { name: 'Prepare Payment' }).count(),
+      0, 'Existing captured draft may never expose a duplicate payment preparation action')
+    assert.equal(requestPages.length, 0, 'Hidden payment requests must not load')
+    assert.equal(capturePages.length, 0, 'Hidden reconciliation must not load')
+    const historyLayout = () => t.page.locator('h2').filter({ hasText: 'Billing Draft History' }).evaluate(el => {
+      const rect = el.closest('section').getBoundingClientRect()
+      return { width: rect.width, height: rect.height, scrollHeight: document.documentElement.scrollHeight }
+    })
+    const before = await historyLayout()
+    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
+    const modal = t.page.getByRole('dialog', { name: 'Prepare Payment Request for Draft #8' })
+    await modal.waitFor()
+    assert.deepEqual(await historyLayout(), before, 'Payment preparation must not expand billing history')
+    await modal.getByLabel('Reason').fill('Discard this reason')
+    await t.page.keyboard.press('Escape')
+    await modal.waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
+    assert.equal(await modal.getByLabel('Reason').inputValue(), '')
+    let attemptedPreparation = 0
+    await t.page.route('**/api/platform/billing/drafts/8/payment-requests', route => {
+      assert.equal(route.request().method(), 'POST')
+      const body = route.request().postDataJSON()
+      assert.equal(body.reason, 'Approved payment preparation')
+      assert.ok(body.requestKey)
+      attemptedPreparation++
+      return response(route, 409, { message: 'Payment preparation rejected.' })
+    })
+    await modal.getByLabel('Reason').fill('Approved payment preparation')
+    await modal.getByRole('button', { name: 'Confirm Preparation' }).click()
+    await modal.getByRole('alert').getByText('Payment preparation rejected.').waitFor()
+    assert.equal(await modal.getByLabel('Reason').inputValue(), 'Approved payment preparation')
+    assert.equal(attemptedPreparation, 1)
+    assert.deepEqual(await historyLayout(), before, 'Rejected preparation must preserve register layout')
+    await modal.getByRole('button', { name: 'Cancel' }).click()
+    await modal.waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: 'Payment Requests', exact: true }).click()
+    await t.page.getByText('21 payment requests · Page 1').waitFor()
+    assert.equal(capturePages.length, 0)
+    await t.page.getByRole('button', { name: 'Next requests' }).click()
+    await t.page.getByText('21 payment requests · Page 2').waitFor()
+    assert.deepEqual(requestPages.slice(-2), [1, 2])
+    await t.page.getByRole('button', { name: 'Reconciliation', exact: true }).click()
+    await t.page.getByText('Page 1.', { exact: false }).waitFor()
+    await t.page.getByRole('button', { name: 'Next captures' }).click()
+    await t.page.getByText('Page 2.', { exact: false }).waitFor()
+    assert.deepEqual(capturePages, [1, 2])
+    assert.deepEqual(requestPages, [1, 2])
+    assert.equal(draftReads, 1, 'Paging payment and capture registers must not reload draft history')
+    assert.equal(planReads, 1, 'Billing operations must not reload the hidden plan catalog')
+    await t.screenshot('SA-billing-captured-status-pagination')
+    await t.check()
+    await t.context.close()
+    console.log('PASS billing paid status and independent payment/reconciliation pagination')
+  }
+
+  {
+    const t = await scenario('super-admin-simple-subscription-payment', { role: 'Platform' })
+    const business = { id: 42, name: 'Collection Retail', ownerEmail: 'owner@example.test',
+      typeName: 'Retail', countryCode: 'IN', currencyCode: 'INR', timeZoneId: 'Asia/Kolkata',
+      locationCount: 1, primaryLocationName: 'Main Shop', planCode: 'STARTER',
+      subscriptionStatus: 'Trial', accessStatus: 'Trial', trialEndsAtUtc: null }
+    const records = [], writes = [], prepared = new Map()
+    let cashAttempts = 0, receipts = 0, hiddenReads = 0
+    await t.page.route('**/api/platform/business-type-controls', route =>
+      response(route, 200, [{ id: 1, code: 'RETAIL', name: 'Retail' }]))
+    await t.page.route('**/api/platform/businesses?*', route =>
+      response(route, 200, { items: [business], total: 1, page: 1, pageSize: 20 }))
+    await t.page.route('**/api/platform/businesses/42', route => response(route, 200, business))
+    await t.page.route('**/api/platform/plans', route =>
+      response(route, 200, { items: [], unknownPlanAssignments: 0 }))
+    await t.page.route('**/api/platform/billing/businesses/42/preview?*', route => {
+      const query = new URL(route.request().url()).searchParams
+      const start = query.get('periodStartDate')
+      assert.equal(query.get('cycle'), 'Monthly')
+      const end = new Date(start + 'T00:00:00Z')
+      end.setUTCMonth(end.getUTCMonth() + 1)
+      return response(route, 200, {
+        businessId: 42, businessName: business.name, planCode: 'STARTER',
+        publishedPlanVersionId: 5, version: 2, billingCycle: 'Monthly',
+        periodStartDate: start, periodEndDate: end.toISOString().slice(0, 10),
+        currencyCode: 'INR', amount: 1099
+      })
+    })
+    await t.page.route('**/api/platform/billing/drafts?*', route =>
+      response(route, 200, { items: records.slice().reverse(), total: records.length, page: 1, pageSize: 20 }))
+    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
+      hiddenReads++
+      return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+    })
+    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
+      hiddenReads++
+      return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20, unresolvedOrders: [] })
+    })
+    await t.page.route('**/api/platform/billing/drafts', route => {
+      const input = route.request().postDataJSON()
+      assert.equal(input.businessId, 42)
+      assert.equal(input.expectedPlanVersionId, 5)
+      assert.ok(input.requestKey)
+      writes.push(['draft', input.requestKey])
+      const existing = records.find(row => row.requestKey === input.requestKey)
+      if (existing) return response(route, 200, { id: existing.id, alreadyExists: true })
+      const id = records.length + 10
+      const end = new Date(input.periodStartDate + 'T00:00:00Z')
+      end.setUTCMonth(end.getUTCMonth() + 1)
+      records.push({ ...input, id, businessName: business.name, planCode: 'STARTER',
+        publishedPlanVersionId: 5, periodEndDate: end.toISOString().slice(0, 10),
+        amount: 1099, currencyCode: 'INR', createdAtUtc: new Date().toISOString(),
+        status: 'Draft', paymentRequestId: null, paymentStatus: null })
+      return response(route, 201, { id, alreadyExists: false })
+    })
+    await t.page.route('**/api/platform/billing/drafts/*/payment-requests', route => {
+      const draftId = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      const input = route.request().postDataJSON()
+      const row = records.find(item => item.id === draftId)
+      assert.equal(input.requestKey, row.requestKey)
+      writes.push(['prepare', input.requestKey])
+      const existing = prepared.get(draftId)
+      if (existing) return response(route, 200, { id: existing, status: row.paymentStatus, alreadyExists: true })
+      const id = draftId + 100
+      prepared.set(draftId, id)
+      row.paymentRequestId = id
+      row.paymentStatus = 'AwaitingGateway'
+      return response(route, 201, { id, status: row.paymentStatus, alreadyExists: false })
+    })
+    await t.page.route('**/api/platform/billing/payment-requests/*/record-cash', route => {
+      const id = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      const input = route.request().postDataJSON()
+      const row = records.find(item => item.paymentRequestId === id)
+      assert.ok(row)
+      assert.equal(input.amount, 1099)
+      assert.equal(input.receiptReference, 'CASH-QA-001')
+      cashAttempts++
+      writes.push(['cash', row.requestKey])
+      if (row.paymentStatus === 'CashCaptured')
+        return response(route, 200, { id: 501, status: 'CashCaptured', alreadyExists: true })
+      row.paymentStatus = 'CashCaptured'
+      receipts++
+      // Simulate a committed receipt whose response was lost.
+      return response(route, 503, { message: 'Temporary receipt response outage.' })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Businesses', exact: true }).click()
+    await t.page.getByRole('button', { name: 'View details for Collection Retail' }).click()
+    await t.page.getByRole('button', { name: 'Prepare subscription payment' }).click()
+    await t.page.getByRole('heading', { name: 'Subscription Payment', exact: true }).waitFor()
+    async function review(start, mode) {
+      await t.page.locator('#billing-period').fill(start)
+      await t.page.getByRole('button', { name: 'Continue', exact: true }).click()
+      const dialog = t.page.getByRole('dialog', { name: 'Subscription Payment — Collection Retail' })
+      await dialog.waitFor()
+      await dialog.getByLabel('Payment method').selectOption(mode)
+      assert.equal(writes.length, mode === 'cash' ? 0 : mode === 'online' ? 6 : 8)
+      await dialog.getByLabel('Reason', { exact: true }).fill('Verify simplified subscription collection')
+      return dialog
+    }
+    const cash = await review('2026-12-01', 'cash')
+    const confirm = cash.getByRole('button', { name: 'Confirm Cash Received' })
+    assert.ok(await confirm.isDisabled())
+    await cash.getByLabel('Cash receipt reference').fill('CASH-QA-001')
+    await confirm.click()
+    await cash.getByRole('alert').getByText(/Temporary receipt response outage/).waitFor()
+    assert.ok(await cash.getByLabel('Payment method').isDisabled())
+    await confirm.click()
+    await cash.waitFor({ state: 'hidden' })
+    await t.page.getByText('Cash receipt #501 recorded. Cash received — recorded.', { exact: true }).waitFor()
+    assert.equal(records.length, 1)
+    assert.equal(prepared.size, 1)
+    assert.equal(receipts, 1)
+    assert.equal(cashAttempts, 2)
+    assert.equal(new Set(writes.map(entry => entry[1])).size, 1)
+    const online = await review('2027-01-01', 'online')
+    await online.getByRole('button', { name: 'Prepare Online Payment' }).click()
+    await online.waitFor({ state: 'hidden' })
+    await t.page.getByText(/Payment request #111 — Awaiting checkout/).waitFor()
+    assert.equal(records.length, 2)
+    assert.equal(prepared.size, 2)
+    assert.equal(cashAttempts, 2)
+    const draft = await review('2027-02-01', 'draft')
+    await draft.getByRole('button', { name: 'Confirm Draft' }).click()
+    await draft.waitFor({ state: 'hidden' })
+    await t.page.getByText('Billing draft #12 saved. No payment or invoice posted.', { exact: true }).waitFor()
+    assert.equal(records.length, 3)
+    assert.equal(prepared.size, 2)
+    assert.equal(receipts, 1)
+    assert.equal(hiddenReads, 0)
+    assert.deepEqual(writes.map(entry => entry[0]),
+      ['draft', 'prepare', 'cash', 'draft', 'prepare', 'cash', 'draft', 'prepare', 'draft'])
+    await t.check()
+    await t.context.close()
+    console.log('PASS simplified cash retry, online preparation and draft-only subscription browser workflows')
+  }
+
+  {
+    const t = await scenario('super-admin-edit-all-five-plans', { role: 'Platform' })
+    const plans = ['Starter', 'Growth', 'Professional', 'Business', 'Enterprise'].map(name => ({
+      code: name.toUpperCase(), name, isPublic: name !== 'Enterprise', assignedBusinesses: 0,
+      pricingConfigured: false, draft: null, published: null
+    }))
+    const writes = []
+    await t.page.route('**/api/platform/plans', route =>
+      response(route, 200, { items: plans, unknownPlanAssignments: 0 }))
+    await t.page.route('**/api/platform/plans/*/draft', route => {
+      const code = new URL(route.request().url()).pathname.split('/').at(-2)
+      const plan = plans.find(item => item.code === code)
+      const input = route.request().postDataJSON()
+      assert.equal(input.expectedRevision, plan.draft?.revision ?? 0)
+      plan.draft = { id: plans.indexOf(plan) + 1, revision: input.expectedRevision + 1,
+        ...input, updatedAtUtc: new Date().toISOString() }
+      writes.push(code)
+      return response(route, 200, { code, revision: plan.draft.revision, auditId: writes.length })
+    })
+    await t.login()
+    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
+      .filter({ hasText: 'Plans & Billing' }).click()
+    for (const plan of plans) {
+      await t.page.getByRole('button', { name: `Edit ${plan.name} plan`, exact: true }).click()
+      await t.page.getByRole('heading', { name: `${plan.name} — Draft Configuration` }).waitFor()
+      const save = t.page.getByRole('button', { name: 'Save Draft', exact: true })
+      assert.ok(await save.isDisabled(), 'Audit reason required')
+      await t.page.locator('#draft-currency').fill('INR')
+      await t.page.locator('#monthlyPrice').fill('123')
+      await t.page.locator('#quarterlyPrice').fill('350')
+      await t.page.locator('#yearlyPrice').fill('1200')
+      await t.page.locator('#maxLocations').fill('2')
+      await t.page.locator('#maxUsers').fill('5')
+      await t.page.locator('#maxProducts').fill('1000')
+      await t.page.locator('#draft-reason').fill('Verify existing draft edit workflow')
+      await save.click()
+      await t.page.getByRole('row').filter({ hasText: plan.code }).getByText('Draft v1', { exact: true }).waitFor()
+      await t.page.getByRole('button', { name: `Edit ${plan.name} plan`, exact: true }).click()
+      assert.equal(await t.page.locator('#monthlyPrice').inputValue(), '123')
+      await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    }
+    assert.deepEqual(writes, plans.map(plan => plan.code))
+    const publishWrites = []
+    await t.page.route('**/api/platform/plans/STARTER/publish', route => {
+      const input = route.request().postDataJSON()
+      assert.equal(input.expectedDraftRevision, 2)
+      assert.equal(input.expectedPublishedVersion, 0)
+      publishWrites.push(input)
+      plans[0].published = { ...plans[0].draft, version: 1, sourceDraftRevision: 2 }
+      plans[0].pricingConfigured = true
+      return response(route, 200, { version: 1, auditId: 100 })
+    })
+    await t.page.getByRole('button', { name: 'Edit Starter plan', exact: true }).click()
+    const review = t.page.getByRole('button', { name: 'Save & Review Publish', exact: true })
+    await t.page.locator('#monthlyPrice').fill('0')
+    await t.page.locator('#draft-reason').fill('Verify publication review workflow')
+    assert.ok(await review.isDisabled(), 'Zero price cannot be published')
+    await t.page.locator('#monthlyPrice').fill('125')
+    await review.click()
+    await t.page.getByRole('heading', { name: 'Publish Starter — Version 1' }).waitFor()
+    assert.equal(publishWrites.length, 0, 'Review must not publish automatically')
+    await t.page.locator('#publish-reason').fill('Approve verified subscription terms')
+    await t.page.getByRole('button', { name: 'Confirm Catalog Publication' }).click()
+    await t.page.getByRole('row').filter({ hasText: 'STARTER' }).getByText('Version 1', { exact: true }).waitFor()
+    assert.equal(publishWrites.length, 1)
+    await t.check()
+    await t.context.close()
+    console.log('PASS existing draft editing for all five plans, including Enterprise')
+  }
+
+  {
+    const t = await scenario('pos-rescan-edited-price', { role: 'Cashier', hasProducts: true })
+    const item = { id: 451, name: 'Rescan Item', sku: 'RESCAN-451', barcode: '451003', salePrice: 100, available: 10, unitCode: 'PCS' }
+    await t.page.route('**/api/businesses/1/cash-sales/products?*', route => response(route, 200, [item]))
+    await t.page.route('**/api/businesses/1/cash-sales/pricing?*', route => response(route, 200, {
+      pricingRevision: 1, allowProductPriceEditing: true, enableDiscount: false, requiresQuote: false
+    }))
+    await t.login()
+    await t.page.getByRole('button', { name: /Add Rescan Item/ }).click()
+    const price = t.page.getByLabel('Selling price · Rescan Item', { exact: true })
+    await price.fill('90')
+    const search = t.page.locator('#pos-product-search')
+    await search.fill('451003')
+    await search.press('Enter')
+    await t.page.waitForFunction(() => document.querySelector('input[aria-label="Quantity of Rescan Item"]')?.value === '2')
+    assert.equal(await price.inputValue(), '90')
+    assert.match(await t.page.locator('.pos-total-row').innerText(), /₹180\.00/)
+    item.salePrice = 110
+    await search.fill('451003')
+    await search.press('Enter')
+    await t.page.getByRole('alert').getByText('Product or price changed. Remove the affected item and select it again.').waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'Pay / Checkout', exact: true }).isDisabled(), true)
+    assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Rescan Item', exact: true }).inputValue(), '2')
+    await t.check()
+    await t.context.close()
+    console.log('PASS POS rescan preserves edited price and blocks changed catalog price')
+  }
+
+  {
     const t = await scenario('pos-pricing-outage-recovery', { role: 'Cashier', hasProducts: true })
+    // Keep the outage active through StrictMode mount/replayed GETs until explicit recovery.
+    let settingsUnavailable = true
     let settingsCalls = 0
     let quoteCalls = 0
     const item = { id: 451, name: 'Pricing Recovery Item', sku: 'REC-451',
@@ -1515,7 +2497,7 @@ try {
     await t.page.route('**/api/businesses/1/cash-sales/products*', route => response(route, 200, [item]))
     await t.page.route('**/api/businesses/1/cash-sales/pricing?*', route => {
       settingsCalls++
-      return settingsCalls === 1 ? response(route, 503, {}) : response(route, 200, {
+      return settingsUnavailable ? response(route, 503, {}) : response(route, 200, {
         pricingRevision: 1, allowProductPriceEditing: false, enableDiscount: true, requiresQuote: true
       })
     })
@@ -1523,26 +2505,63 @@ try {
       quoteCalls++
       assert.equal(route.request().postDataJSON().pricingRevision, 1)
       return quoteCalls === 1 ? response(route, 409, { message: 'Temporary pricing conflict.' })
-        : response(route, 200, { maximumDiscount: 5 })
+        : quoteCalls === 2 ? response(route, 200, { maximumDiscount: null })
+        : response(route, 200, { maximumDiscount: 25 })
     })
     await t.login()
     await t.page.getByRole('button', { name: /Add Pricing Recovery Item/ }).click()
-    const pay = t.page.getByRole('button', { name: /Pay \\/ Checkout/ })
+    const pay = t.page.getByRole('button', { name: 'Pay / Checkout', exact: true })
     const hold = t.page.getByRole('button', { name: 'Hold bill', exact: true })
     await t.page.getByText('Unable to load pricing settings (HTTP 503).', { exact: false }).waitFor()
     assert.equal(await pay.isDisabled(), true)
     assert.equal(await hold.isDisabled(), true)
+    const initialSettingsCalls = settingsCalls
+    assert.ok(initialSettingsCalls >= 1)
+    settingsUnavailable = false
     await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
     await t.page.getByText('Temporary pricing conflict.', { exact: false }).waitFor()
     assert.equal(await pay.isDisabled(), true)
     assert.equal(await hold.isDisabled(), true)
     await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
-    await t.page.waitForFunction(() => !document.querySelector('.pos-record-button')?.disabled)
+    await t.page.getByText('Pricing quote response is invalid. Refresh pricing before continuing.', { exact: false }).waitFor()
+    assert.equal(await pay.isDisabled(), true)
+    assert.equal(await hold.isDisabled(), true)
+    await t.page.getByRole('button', { name: 'Refresh pricing' }).click()
+    await t.page.waitForFunction(() => document.querySelector('.pos-record-button')?.disabled === false)
     assert.equal(await hold.isDisabled(), false)
     assert.equal(await t.page.getByRole('spinbutton', { name: 'Quantity of Pricing Recovery Item' }).inputValue(), '1')
     assert.match(await t.page.locator('.pos-total-row').innerText(), /₹25\.00/)
-    assert.equal(settingsCalls, 3)
-    assert.equal(quoteCalls, 2)
+    assert.equal(settingsCalls, initialSettingsCalls + 3)
+    assert.equal(quoteCalls, 3)
+    const discount = t.page.getByLabel('Discount amount', { exact: true })
+    await discount.fill('25')
+    await t.page.getByText('A held bill must have a positive total.', { exact: true }).waitFor()
+    assert.equal(await hold.isDisabled(), true)
+    assert.equal(await pay.isDisabled(), false, 'Existing zero-total checkout policy is unchanged')
+    await discount.fill('24.99')
+    assert.equal(await hold.isDisabled(), false)
+    console.log('PASS fully discounted draft is blocked without changing checkout eligibility')
+    const holdRequests = []
+    await t.page.route('**/api/businesses/1/held-bills', route => {
+      const body = route.request().postDataJSON()
+      holdRequests.push(body)
+      if (holdRequests.length === 1) return route.abort('connectionreset')
+      return response(route, 200, { id: 901, locationId: body.locationId, requestKey: body.requestKey,
+        status: 'Held', total: 0.01, items: body.items, discountAmount: body.discountAmount })
+    })
+    await hold.click()
+    await t.page.getByRole('region', { name: 'Held bill recovery' }).getByRole('button', { name: 'Retry held bill operation' }).waitFor()
+    const snapshot = await t.page.evaluate(() => JSON.parse(sessionStorage.getItem('held-bill:10:1')))
+    assert.equal(snapshot.active.discountAmount, 24.99, 'Recovery copy must retain the discount')
+    assert.equal(snapshot.operation.discountAmount, 24.99)
+    await t.page.reload()
+    const retry = t.page.getByRole('button', { name: 'Retry held bill operation' })
+    await retry.click()
+    await t.page.getByText('Bill held. Ready for a new sale.', { exact: true }).waitFor()
+    assert.equal(holdRequests.length, 2)
+    assert.deepEqual(holdRequests[1], holdRequests[0], 'Reload must replay the original discounted hold')
+    assert.equal(await t.page.evaluate(() => sessionStorage.getItem('held-bill:10:1')), null)
+    console.log('PASS discounted held bill preserves recovery snapshot and same-key reload retry')
     await t.check()
     await t.context.close()
     console.log('PASS POS pricing service failure and same-revision quote retry preserve basket and fail closed')
@@ -1591,6 +2610,37 @@ try {
     await itemDialog.waitFor({ state: 'hidden' })
     const keyboardQuantity = t.page.getByRole('spinbutton', { name: 'Quantity of Keyboard Item' })
     await keyboardQuantity.waitFor()
+    const originalViewport = t.page.viewportSize()
+    for (const width of [360, 768, 1024, 1366]) {
+      await t.page.setViewportSize({ width, height: 820 })
+      assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'POS must fit viewport ' + width)
+      const quantityBox = await keyboardQuantity.boundingBox()
+      assert.ok(quantityBox && quantityBox.width >= 25 && quantityBox.height >= 32, 'Quantity input must remain usable at ' + width)
+      assert.ok(await pay.isVisible(), 'Checkout must remain available at ' + width)
+      const alignment = await product.evaluate(card => {
+        const root = document.documentElement
+        const original = root.dir
+        try {
+          return ['ltr', 'rtl'].map(dir => {
+            root.dir = dir
+            const tile = card.getBoundingClientRect()
+            const plus = card.querySelector('.pos-product-plus').getBoundingClientRect()
+            const stock = card.querySelector('.pos-product-bottom > span').getBoundingClientRect()
+            return {
+              dir,
+              endGap: dir === 'ltr' ? tile.right - plus.right : plus.left - tile.left,
+              overlap: Math.min(plus.right, stock.right) - Math.max(plus.left, stock.left) > 1 &&
+                Math.min(plus.bottom, stock.bottom) - Math.max(plus.top, stock.top) > 1
+            }
+          })
+        } finally { root.dir = original }
+      })
+      for (const item of alignment) {
+        assert.ok(item.endGap >= 7 && item.endGap <= 10, 'Product add icon must align at inline end: ' + item.dir + ' ' + width)
+        assert.equal(item.overlap, false, 'Product add icon must not cover stock text: ' + item.dir + ' ' + width)
+      }
+    }
+    if (originalViewport) await t.page.setViewportSize(originalViewport)
     await keyboardQuantity.click()
     await t.page.keyboard.type('2')
     assert.equal(await keyboardQuantity.inputValue(), '2', 'Click selects the current quantity for replacement')
@@ -1632,7 +2682,7 @@ try {
     console.log('PASS POS keyboard shortcuts preserve checkout validation and modal focus')
   }
 
-  for (const mode of ['checkout', 'blocked-print', 'save-only', 'recover', 'review', 'out-of-stock', 'recover-review']) {
+  for (const mode of ['checkout', 'blocked-print', 'save-only', 'recover', 'review', 'out-of-stock', 'recover-review', 'mismatched-receipt']) {
     const recover = mode === 'recover'
     const recoveringReview = mode === 'recover-review'
     const t = await scenario('pos-fractional-' + mode, {
@@ -1654,7 +2704,13 @@ try {
     await t.page.route('**/api/businesses/1/cash-sales/receipt?*', route => {
       assert.equal(new URL(route.request().url()).searchParams.get('requestKey'), originalRequest.requestKey)
       recoveryReads++
-      return posts === 1 ? response(route, 404, {}) : response(route, 200, receipt)
+      if (mode === 'mismatched-receipt') {
+        return response(route, 200, { ...receipt, businessId: 1, locationId: originalRequest.locationId,
+          requestKey: recoveryReads === 1 ? 'wrong-key' : originalRequest.requestKey,
+          paymentMethod: 'Cash', customerId: originalRequest.customerId })
+      }
+      return posts === 1 ? response(route, 404, {}) : response(route, 200, { ...receipt, businessId: 1,
+        locationId: originalRequest.locationId, requestKey: originalRequest.requestKey, paymentMethod: 'Cash', customerId: originalRequest.customerId })
     })
     await t.page.route('**/api/businesses/1/cash-sales/products*', route => {
       const term = new URL(route.request().url()).searchParams.get('search') ?? ''
@@ -1685,7 +2741,7 @@ try {
           })
         }
         return response(route, 200, {
-          ...receipt, total: 24, tendered: 30,
+          ...receipt, businessId: 1, locationId: posted.locationId, requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId, total: 24, tendered: 30,
           lines: [{ id: 502, productName: 'Loose Rice', unitPrice: 96, quantity: 0.25 }]
         })
       }
@@ -1702,7 +2758,7 @@ try {
           })
         }
         return response(route, 200, {
-          ...receipt, total: 24, tendered: 30,
+          ...receipt, businessId: 1, locationId: posted.locationId, requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId, total: 24, tendered: 30,
           lines: [{ id: 502, productName: 'Loose Rice', unitPrice: 96, quantity: 0.25 }]
         })
       }
@@ -1714,7 +2770,13 @@ try {
         assert.deepEqual(posted, originalRequest)
         return response(route, 403, { message: 'Retry could not be authorized.' })
       }
-      return response(route, 200, receipt)
+      if (mode === 'mismatched-receipt') {
+        originalRequest = posted
+        return response(route, 200, { ...receipt, businessId: 1, locationId: posted.locationId,
+          requestKey: 'wrong-key', paymentMethod: 'Cash', customerId: posted.customerId })
+      }
+      return response(route, 200, { ...receipt, businessId: 1, locationId: posted.locationId,
+        requestKey: posted.requestKey, paymentMethod: 'Cash', customerId: posted.customerId })
     })
     await t.login()
     await t.page.locator('.pos-checkout').waitFor()
@@ -1758,6 +2820,18 @@ try {
       await t.page.getByText('Sale saved. Use Print receipt to open the PDF.').waitFor()
     } else {
       await t.page.getByRole('button', { name: 'Save Only' }).click()
+    }
+    if (mode === 'mismatched-receipt') {
+      await t.page.getByText('Receipt status could not be verified. Do not create another sale.', { exact: true }).waitFor()
+      assert.equal(await t.page.getByRole('heading', { name: 'Cash receipt #501' }).count(), 0)
+      assert.equal(await t.page.getByRole('button', { name: 'Record original request' }).count(), 0)
+      await t.page.getByRole('button', { name: 'Check status again' }).click()
+      await t.page.getByRole('heading', { name: 'Cash receipt #501' }).waitFor()
+      assert.equal(posts, 1, 'Mismatched confirmation recovery must not post again')
+      await t.check()
+      await t.context.close()
+      console.log('PASS POS rejects mismatched cash confirmation and recovers the original receipt without another sale')
+      continue
     }
     if (mode === 'out-of-stock') {
       await t.page.getByRole('alert').getByText(/Insufficient stock for Loose Rice/).waitFor()
@@ -1907,8 +2981,11 @@ try {
       if (route.request().method() !== 'POST') return response(route, 404, {})
       const request = route.request().postDataJSON()
       salePosts++
-      assert.equal(request.tendered, 240)
-      assert.equal(request.lines.length, 1)
+      assert.equal(request.tendered, 290)
+      assert.equal(request.lines.length, 2)
+      assert.equal(request.lines[1].productId, 401)
+      assert.equal(request.lines[1].unitId, undefined)
+      assert.equal(request.lines[1].quantity, 5)
       const line = request.lines[0]
       assert.equal(line.productId, 401)
       assert.equal(line.unitId, 41)
@@ -1916,9 +2993,9 @@ try {
       assert.equal(line.expectedBaseUnitCode, 'PCS')
       assert.equal(line.expectedUnitPrice, 120)
       assert.equal(line.quantity, 2)
-      return response(route, 200, { id: 701, total: 240, tendered: 240, currencyCode: 'INR',
+      return response(route, 200, { id: 701, businessId: 1, locationId: request.locationId, requestKey: request.requestKey, paymentMethod: 'Cash', customerId: request.customerId, total: 290, tendered: 290, currencyCode: 'INR',
         postedAtUtc: '2026-11-25T04:00:00Z',
-        lines: [{ id: 702, productName: 'Packed Water', unitCode: 'BOX', quantity: 2, unitPrice: 120, lineTotal: 240 }] })
+        lines: [{ id: 702, productName: 'Packed Water', unitCode: 'BOX', quantity: 2, unitPrice: 120, lineTotal: 240 }, { id: 703, productName: 'Packed Water', unitCode: 'PCS', quantity: 5, unitPrice: 10, lineTotal: 50 }] })
     })
     await t.login()
     await t.page.getByRole('button', { name: /Add Packed Water/ }).click()
@@ -1941,8 +3018,12 @@ try {
       await t.screenshot('POS-unit-selection-' + width)
     }
     await t.page.setViewportSize(viewport)
+    await t.page.getByRole('button', { name: /Add Packed Water/ }).click()
+    const baseLine = t.page.locator('.pos-basket-line').filter({ has: t.page.getByLabel('Sale unit for Packed Water') }).nth(1)
+    await baseLine.locator('input[type=number]').fill('5')
+    assert.match(await t.page.locator('.pos-total-row').innerText(), /₹290\.00/)
     await t.page.getByRole('button', { name: /Pay \/ Checkout/ }).click()
-    await t.page.getByLabel('Cash received').fill('240')
+    await t.page.getByLabel('Cash received').fill('290')
     await t.page.getByRole('button', { name: 'Save Only' }).click()
     await t.page.getByRole('heading', { name: 'Cash receipt #701' }).waitFor()
     assert.equal(salePosts, 1)
@@ -1972,7 +3053,7 @@ try {
       assert.equal(sent.lines.length, 2)
       assert.equal(sent.lines.find(line => line.productId === 302).quantity, 0.29)
       return response(route, 200, {
-        id: 601, total: 2.15, tendered: 2.15, currencyCode: 'INR',
+        id: 601, businessId: 1, locationId: sent.locationId, requestKey: sent.requestKey, paymentMethod: 'Cash', customerId: sent.customerId, total: 2.15, tendered: 2.15, currencyCode: 'INR',
         postedAtUtc: '2026-11-24T05:00:00Z',
         lines: [
           { id: 602, productName: 'Regular Item', unitPrice: 2, quantity: 1 },
@@ -2019,7 +3100,19 @@ try {
     await t.page.getByLabel('Cash received').fill('45035996273704.96')
     assert.equal(await dialog.getByRole('button', { name: 'Save Only' }).isDisabled(), true)
     await t.page.getByLabel('Cash received').fill('2.15')
+    await t.page.evaluate(() => {
+      const original = Storage.prototype.setItem
+      Storage.prototype.setItem = function(key, value) {
+        if (key.startsWith('cash-checkout:')) throw new DOMException('Fixture storage denied', 'QuotaExceededError')
+        return original.call(this, key, value)
+      }
+      window.restoreCheckoutStorage = () => { Storage.prototype.setItem = original }
+    })
     await t.page.getByRole('button', { name: 'Save Only' }).click()
+    await dialog.getByText(/Sale not sent. Browser recovery storage is unavailable/).waitFor()
+    assert.equal(salePosts, 0, 'Never POST without durable checkout recovery key')
+    await t.page.evaluate(() => { window.restoreCheckoutStorage(); delete window.restoreCheckoutStorage })
+    await dialog.getByRole('button', { name: 'Save Only' }).click()
     await t.page.getByRole('heading', { name: 'Cash receipt #601' }).waitFor()
     assert.equal(salePosts, 1)
     await t.check()
@@ -2032,7 +3125,7 @@ try {
       role: 'Owner', hasProducts: true, stockAlertsFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
     await t.page.getByText('Blue Shirt', { exact: true }).waitFor()
     assert.equal(await t.page.getByLabel('Stock adjustments', { exact: true }).count(), 0)
@@ -2059,7 +3152,7 @@ try {
       width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByText('2 stock alerts · 1 out of stock', { exact: true }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').filter({ hasText: 'Stock Alerts' }).count(), 0)
     assert.equal(await t.page.locator('.business-stock-alerts li').count(), 2)
@@ -2174,6 +3267,8 @@ try {
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Inventory' }).click()
     await t.page.getByRole('button', { name: 'Stock Transfer', exact: true }).click()
     await t.page.getByRole('button', { name: 'New transfer' }).click()
+    assert.equal(await t.page.getByLabel('From location').inputValue(), '1', 'Owner source defaults to the selected inventory location')
+    assert.equal(await t.page.getByLabel('To location').inputValue(), '0', 'Destination must be chosen explicitly')
     await t.page.getByLabel('From location').selectOption('2')
     await t.page.getByLabel('To location').selectOption('1')
     await t.page.getByLabel('Search product / scan barcode').fill('BLUE-11')
@@ -2200,7 +3295,8 @@ try {
     assert.equal(await transitCells.last().innerText(), 'Unknown')
     await report.getByRole('button', { name: '#101' }).click()
     await t.page.locator('#transfer-line').selectOption('51')
-    await t.page.locator('#transfer-receive-qty').fill('2')
+    await t.page.getByRole('button', { name: 'Receive remaining quantity' }).click()
+    assert.equal(await t.page.locator('#transfer-receive-qty').inputValue(), '2')
     await t.page.locator('#transfer-kind').selectOption('Returned')
     await t.page.locator('#transfer-receive-reason').fill('Received back at source')
     await t.page.getByRole('button', { name: 'Post receiving' }).click()
@@ -2250,7 +3346,8 @@ try {
       }))
     await t.login()
     if (width === 360) await t.page.getByRole('button', { name: 'Open navigation' }).click()
-    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Product Masters' }).click()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Business Settings' }).click()
+    await t.page.getByRole('tab', { name: 'Product Masters', exact: true }).click()
     await t.page.getByRole('heading', { name: 'Product Masters' }).waitFor()
     assert.equal(await t.page.locator('.business-master-tabs button').count(), 5)
     await t.page.getByRole('button', { name: 'Subgroups', exact: true }).click()
@@ -2286,6 +3383,7 @@ try {
   {
     const t = await scenario('owner-pos-credit-recovery', { role: 'Owner', hasProducts: true, ownerPos: true })
     let savedCredit = null
+    let invalidCreditReceipt = true
     let posts = 0
     await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
       ...dashboard('Owner', true, 0, 1, 1, false, false, true), creditPaymentEnabled: true
@@ -2303,7 +3401,7 @@ try {
       assert.equal(req.tendered, 0)
       assert.equal(req.dueDate, '2026-12-02')
       assert.equal(req.lines[0].productId, 71)
-      savedCredit = { id: 81, requestKey: req.requestKey, customerId: 61, customerName: 'Credit Customer',
+      savedCredit = { id: 81, businessId: 1, locationId: 1, requestKey: req.requestKey, customerId: 61, customerName: 'Credit Customer',
         creditDueDate: req.dueDate, paymentMethod: 'Credit', total: 100, outstanding: 100, tendered: 0,
         currencyCode: 'INR', postedAtUtc: '2026-11-25T04:00:00Z', printAvailable: true,
         lines: [{ id: 82, productName: 'Credit Item', quantity: 1, unitPrice: 100, lineTotal: 100, unitCode: 'PCS' }] }
@@ -2311,7 +3409,7 @@ try {
     })
     await t.page.route('**/api/businesses/1/credit-sales/receipt?*', route => {
       const key = new URL(route.request().url()).searchParams.get('requestKey')
-      return savedCredit?.requestKey === key ? response(route, 200, savedCredit) : response(route, 404, {})
+      return savedCredit?.requestKey === key ? response(route, 200, invalidCreditReceipt ? { ...savedCredit, total: 101 } : savedCredit) : response(route, 404, {})
     })
     await t.login()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Open POS Checkout' }).click()
@@ -2353,6 +3451,12 @@ try {
     await t.page.getByLabel('Due date', { exact: true }).fill('2026-12-02')
     await t.page.getByLabel('Confirm unpaid credit sale').check()
     await t.page.getByRole('button', { name: 'Record credit sale' }).click()
+    const recovery = t.page.getByRole('region', { name: 'Pending sale recovery' })
+    await recovery.getByText('Receipt status could not be verified. Do not create another sale.', { exact: true }).waitFor()
+    assert.equal(await t.page.getByRole('heading', { name: 'Credit invoice #81' }).count(), 0)
+    assert.equal(posts, 1)
+    invalidCreditReceipt = false
+    await recovery.getByRole('button', { name: 'Check status again' }).click()
     await t.page.getByRole('heading', { name: 'Credit invoice #81' }).waitFor()
     assert.equal(posts, 1)
     assert.equal(await t.page.getByRole('link', { name: 'Print receipt', exact: true }).count(), 0)
@@ -2526,6 +3630,10 @@ try {
     await t.page.locator('#product-price').fill('1299')
     assert.equal(await t.page.locator('#product-barcode').isVisible(), true)
     assert.equal(await t.page.locator('#product-sku').isVisible(), true)
+    assert.equal(await t.page.locator('#product-brand').isVisible(), false, 'Optional fields must not clutter basic creation')
+    assert.equal(await t.page.locator('#product-reorder').isVisible(), false)
+    await t.page.getByText('More product details (optional)', { exact: true }).click()
+    assert.equal(await t.page.locator('#product-brand').isVisible(), true)
     assert.equal(await t.page.locator('#product-tax').count(), 0)
     await t.page.locator('#product-barcode').fill('8901234567890')
     await t.page.locator('#product-sku').fill('COTTON-01')
@@ -2548,6 +3656,7 @@ try {
       const rect = form.getBoundingClientRect()
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scrollHeight: document.documentElement.scrollHeight }
     })
+    await t.page.getByRole('button', { name: '+ Add category' }).scrollIntoViewIfNeeded()
     const categoryLayout = await productLayout()
     await t.page.getByRole('button', { name: '+ Add category' }).click()
     const categoryDialog = t.page.getByRole('dialog', { name: 'Add category', exact: true })
@@ -2560,6 +3669,7 @@ try {
     assert.equal(await t.page.locator('#product-category span').innerText(), 'Shirts')
     assert.equal(await t.page.locator('#product-brand').getAttribute('data-selected-id'), '0')
 
+    await t.page.locator('#product-unit').scrollIntoViewIfNeeded()
     const unitLayout = await productLayout()
     await t.page.locator('#product-unit').click()
     const stockUnitDialog = t.page.getByRole('dialog', { name: 'Select stock unit' })
@@ -2567,14 +3677,21 @@ try {
     assert.deepEqual(await productLayout(), unitLayout, 'Stock unit lookup must not shift product form')
     await t.page.keyboard.press('Escape')
     await stockUnitDialog.waitFor({ state: 'hidden' })
+    await t.page.getByRole('button', { name: '+ Add unit' }).scrollIntoViewIfNeeded()
+    const inlineUnitLayout = await productLayout()
     await t.page.getByRole('button', { name: '+ Add unit' }).click()
     await t.page.getByRole('dialog', { name: 'Add unit', exact: true }).waitFor()
-    assert.deepEqual(await productLayout(), unitLayout, 'Add unit must not shift product form')
+    assert.deepEqual(await productLayout(), inlineUnitLayout, 'Add unit must not shift product form')
     await t.page.locator('#inline-master-name').fill('Box')
     await t.page.locator('#inline-master-code').fill('BOX')
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-unit')?.getAttribute('data-selected-id') === '32')
+    await t.page.getByText('Sale price / BOX (INR, optional)', { exact: true }).waitFor()
+    assert.equal(await t.page.locator('#product-price').inputValue(), '1299')
+    assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
+    await t.page.locator('#product-unit-review').check()
 
+    await t.page.getByRole('button', { name: '+ Add brand' }).scrollIntoViewIfNeeded()
     const brandLayout = await productLayout()
     await t.page.getByRole('button', { name: '+ Add brand' }).click()
     const brandDialog = t.page.getByRole('dialog', { name: 'Add brand', exact: true })
@@ -2589,8 +3706,10 @@ try {
     await t.page.locator('#inline-master-name').fill('Raymond')
     await t.page.getByRole('button', { name: 'Add & select' }).click()
     await t.page.waitForFunction(() => document.querySelector('#product-brand')?.getAttribute('data-selected-id') === '33')
-    await t.page.locator('details summary').filter({ hasText: 'Alternate units (optional)' }).click()
+    await t.page.getByRole('region', { name: 'Alternate units (optional)' }).waitFor({ state: 'visible' })
+    assert.equal(await t.page.getByRole('button', { name: '+ Add alternate unit' }).isVisible(), true)
     await t.page.getByRole('button', { name: '+ Add alternate unit' }).click()
+    await t.page.locator('#product-conversion-unit-0').scrollIntoViewIfNeeded()
     const alternateLayout = await productLayout()
     await t.page.locator('#product-conversion-unit-0').click()
     const alternateDialog = t.page.getByRole('dialog', { name: 'Alternate unit 1', exact: true })
@@ -2601,6 +3720,9 @@ try {
     await t.page.getByLabel('Conversion factor 1').fill('0')
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Conversion factor 1').fill('0.125')
+    await t.page.getByText('1 ITEM = 0.125 BOX', { exact: true }).waitFor()
+    assert.equal(await t.page.getByLabel('Alternate selling price 1').getAttribute('placeholder'), '162.38 INR')
+    assert.equal(await t.page.getByLabel('Alternate selling price 1').inputValue(), '', 'Automatic price must not become a fixed override')
     await t.page.getByLabel('Alternate selling price 1').fill('0')
     assert.equal(await t.page.getByRole('button', { name: 'Save product' }).isDisabled(), true)
     await t.page.getByLabel('Alternate selling price 1').fill('150.25')
@@ -2617,6 +3739,43 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS Product inline category, unit and brand creation without leaving form')
+  }
+
+  {
+    const t = await scenario('product-create-uncertain-review', { role: 'Owner', productsFixture: true })
+    let attempts = 0
+    let reviewed = false
+    await t.page.route('**/api/businesses/1/products?*', route => {
+      if (new URL(route.request().url()).searchParams.get('search') === 'Local namkeen') {
+        reviewed = true
+        return response(route, 200, { items: [], total: 0, page: 1, pageSize: 20 })
+      }
+      return route.fallback()
+    })
+    await t.page.route('**/api/businesses/1/products', route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      attempts++
+      return route.abort('connectionreset')
+    })
+    await t.login()
+    await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).click()
+    await t.page.getByRole('button', { name: 'Add Product', exact: true }).click()
+    await t.page.locator('#product-name').fill('Local namkeen')
+    await t.page.getByRole('button', { name: 'Save product', exact: true }).click()
+    await t.page.getByText('Creation status is unknown.', { exact: false }).waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'Save product', exact: true }).isDisabled(), true)
+    assert.equal(await t.page.locator('#product-name').inputValue(), 'Local namkeen')
+    const reviewResponse = t.page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/products') && new URL(response.url()).searchParams.get('search') === 'Local namkeen')
+    await t.page.getByRole('button', { name: 'Review My Products', exact: true }).click()
+    await reviewResponse
+    await t.page.getByRole('heading', { name: 'New product' }).waitFor({ state: 'hidden' })
+    assert.equal(await t.page.locator('#product-search').inputValue(), 'Local namkeen')
+    assert.equal(attempts, 1)
+    // The query must be sent, not just copied into the search box.
+    assert.equal(reviewed, true)
+    await t.check()
+    await t.context.close()
+    console.log('PASS uncertain standalone product creation requires review before retry')
   }
 
   {
@@ -2674,6 +3833,7 @@ try {
     await t.page.getByRole('button', { name: 'Add Product' }).click()
     await t.page.locator('#product-name').fill('Checked Product')
     await t.page.locator('#product-price').fill('25')
+    await t.page.getByText('More product details (optional)', { exact: true }).click()
     await t.page.getByRole('button', { name: '+ Add brand' }).click()
     const input = t.page.locator('#inline-master-name')
     await input.fill(' ')
@@ -2703,7 +3863,7 @@ try {
       role: 'Owner', hasProducts: true, productsFixture: true
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).first().click()
     await t.page.getByRole('heading', { name: 'Products', exact: true, level: 2 }).waitFor()
     await t.page.getByRole('button', { name: 'Edit' }).first().click()
@@ -2721,7 +3881,7 @@ try {
       role: 'Owner', hasProducts: true, pendingApprovals: 1, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= 361,
       'Operational overview should fit 360px mobile')
     await t.screenshot('BUS-01-owner-operational-mobile-360')
@@ -2735,7 +3895,7 @@ try {
       role: 'Owner', hasProducts: true, cashSalesFixture: true, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByText('Cash receipt #41').waitFor()
     assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= 361,
       'Connected cash reporting must not cause horizontal mobile overflow')
@@ -2797,12 +3957,41 @@ try {
     await t.page.route('**/api/businesses/1/dashboard', route => response(route, 200, {
       ...dashboard('Owner', true), cashRegisterRequired: true
     }))
-    await t.page.route('**/api/businesses/1/staff', route =>
-      response(route, 200, [{ userId: 10, email: 'qa@example.test', roleCode: 'Owner' }]))
+    const team = [{ userId: 10, email: 'qa@example.test', roleCode: 'Owner', isActive: true }]
+    let staffResets = 0
+    let staffStatusWrites = 0
+    await t.page.route('**/api/businesses/1/staff', route => {
+      if (route.request().method() === 'GET') return response(route, 200, team)
+      const input = route.request().postDataJSON()
+      assert.deepEqual(input, { email: 'new@example.test', password: 'StaffPassword123!', roleCode: 'Manager', locationIds: [1] })
+      const member = { userId: 81, email: input.email, roleCode: input.roleCode, locationIds: input.locationIds, isActive: true }
+      team.push(member)
+      return response(route, 200, member)
+    })
+    await t.page.route('**/api/businesses/1/staff/81/reset-password', route => {
+      assert.equal(route.request().method(), 'POST')
+      assert.deepEqual(route.request().postDataJSON(), { password: 'ChangedPassword123!', reason: 'Approved staff password reset' })
+      staffResets++
+      return response(route, 204)
+    })
+    await t.page.route('**/api/businesses/1/staff/81/status', route => {
+      assert.equal(route.request().method(), 'PUT')
+      const input = route.request().postDataJSON()
+      assert.deepEqual(input, { isActive: staffStatusWrites !== 0, expectedIsActive: staffStatusWrites === 0 })
+      team[1].isActive = input.isActive
+      staffStatusWrites++
+      return response(route, 204)
+    })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Cash Register' }).count(), 0,
       'Unreleased cash register must not appear in the owner workspace')
+    assert.ok(await t.page.locator('.app-sidebar .nav-entry').count() <= 10)
+    assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Staff & Access' }).count(), 0)
+    assert.equal(await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Product Masters' }).count(), 0)
+    await t.page.getByRole('button', { name: 'Manage staff', exact: true }).click()
+    await t.page.getByRole('heading', { name: 'Team Access', exact: true }).waitFor()
+    assert.equal(await t.page.getByRole('tab', { name: 'Staff & Access' }).getAttribute('aria-selected'), 'true')
     const modules = [
       ['Products', 'Products', 'BUS-06-products-compact'],
       ['Purchase Orders', 'Purchase Orders', 'BUS-20-purchases-compact'],
@@ -2816,7 +4005,9 @@ try {
       ['Business Settings', 'Business Settings', null]
     ]
     for (const [label, heading, shot] of modules) {
-      await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: label }).first().click()
+      const settingsChild = ['Product Masters', 'Staff & Access'].includes(label)
+      await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: settingsChild ? 'Business Settings' : label }).first().click()
+      if (settingsChild) await t.page.getByRole('tab', { name: label, exact: true }).click()
       await t.page.getByRole('heading', { name: heading, exact: true, level: 2 }).waitFor()
       assert.equal(await t.page.locator('.business-page-header').count(), 0,
         label + ': duplicated page hero must not render')
@@ -2836,6 +4027,46 @@ try {
         await t.page.getByRole('button', { name: 'Cancel', exact: true }).click()
         await t.page.getByRole('cell', { name: 'qa@example.test', exact: true }).waitFor()
         assert.equal(await t.page.locator('#staff-email').count(), 0)
+        await t.page.getByRole('button', { name: 'Add Team Member', exact: true }).click()
+        await t.page.locator('#staff-email').fill('new@example.test')
+        await t.page.locator('#staff-password').fill('StaffPassword123!')
+        await t.page.locator('#staff-password-confirm').fill('DifferentPassword123!')
+        assert.equal(await t.page.getByRole('button', { name: 'Save', exact: true }).isDisabled(), true)
+        await t.page.locator('#staff-password-confirm').fill('StaffPassword123!')
+        await t.page.getByRole('button', { name: 'Save', exact: true }).click()
+        const staffRow = t.page.getByRole('row').filter({ hasText: 'new@example.test' })
+        await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+        await staffRow.getByRole('button', { name: 'Reset password', exact: true }).click()
+        await t.page.locator('#reset-staff-password').fill('ChangedPassword123!')
+        await t.page.locator('#reset-staff-confirm').fill('ChangedPassword123!')
+        await t.page.locator('#reset-staff-reason').fill('Approved staff password reset')
+        await t.page.getByRole('button', { name: 'Reset password', exact: true }).click()
+        await staffRow.waitFor()
+        assert.equal(staffResets, 1)
+        t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+        await staffRow.getByRole('button', { name: 'Deactivate', exact: true }).click()
+        await staffRow.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
+        t.page.once('dialog', dialog => dialog.accept())
+        await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+        await staffRow.getByRole('button', { name: 'Activate', exact: true }).click()
+        await staffRow.getByRole('cell', { name: 'Active', exact: true }).waitFor()
+        assert.equal(staffStatusWrites, 2)
+        for (const width of [360, 768, 1366]) {
+          await t.page.setViewportSize({ width, height: 820 })
+          assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Staff workspace must fit viewport')
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).waitFor()
+          if (width <= 1024) assert.equal(await t.page.locator('.staff-table .staff-desktop-meta:visible').count(), 0, 'Tablet staff layout must use compact columns')
+          await t.screenshot('owner-staff-list-' + width)
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+          await staffRow.getByRole('button', { name: 'Reset password', exact: true }).waitFor()
+          assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth) <= width + 1, 'Expanded staff actions must fit viewport')
+          await t.screenshot('owner-staff-actions-' + width)
+          await staffRow.getByRole('button', { name: 'Manage', exact: true }).click()
+        }
+        await t.page.setViewportSize({ width: 1366, height: 768 })
+        console.log('PASS Owner staff creation, password reset and active/inactive controls (mocked API)')
       }
       if (label === 'Sales & Returns') {
         assert.equal(await t.page.getByRole('tab', { name: 'Exchanges' }).count(), 0)
@@ -2923,7 +4154,7 @@ try {
           assert.equal(route.request().method(), 'POST')
           assert.deepEqual(route.request().postDataJSON(), { locationId: 1, discountAmount: 0,
             returns: [{ lineId: 1, quantity: 0.125, restock: true }],
-            replacements: [{ productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS' }] })
+            replacements: [{ productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS', expectedInventoryMode: 'StockManaged' }] })
           return response(route, 200, { currencyCode: 'INR', returnTotal: 12, replacementTotal: 20,
             difference: 8, settlement: 'Collect', canPost: false })
         })
@@ -2991,18 +4222,31 @@ try {
         registerSession = null
         let exchangePosts = 0
         let savedExchange
-        await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route =>
-          response(route, 200, { currencyCode: 'INR', returnTotal: 7.2, replacementTotal: 20,
-            difference: 12.8, settlement: 'Collect', canPost: true }))
+        await t.page.route('**/api/businesses/1/cash-sales/products?*', route =>
+          response(route, 200, [{ id: 99, name: 'Replacement Item', sku: 'REPL-99',
+            salePrice: 20, available: 3, unitCode: 'PCS',
+            conversions: [{ unitId: 51, unitCode: 'BOX', factor: 2, salePrice: 40 }] }]))
+        const expectedReplacementLines = [
+          { productId: 99, quantity: 1, expectedUnitPrice: 40, expectedBaseUnitCode: 'PCS',
+            expectedInventoryMode: 'StockManaged', unitId: 51, expectedFactor: 2 },
+          { productId: 99, quantity: 1, expectedUnitPrice: 20, expectedBaseUnitCode: 'PCS',
+            expectedInventoryMode: 'StockManaged' }
+        ]
+        await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchange-estimate', route => {
+          assert.deepEqual(route.request().postDataJSON().replacements, expectedReplacementLines)
+          return response(route, 200, { currencyCode: 'INR', returnTotal: 7.2, replacementTotal: 60,
+            difference: 52.8, settlement: 'Collect', canPost: true })
+        })
         await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges', route => {
           exchangePosts++
           const request = route.request().postDataJSON()
-          assert.equal(request.expectedSettlement, 12.8)
+          assert.equal(request.expectedSettlement, 52.8)
+          assert.deepEqual(request.replacements, expectedReplacementLines)
           assert.equal(request.discountAmount, 0)
           assert.equal(request.settlementConfirmed, true)
           savedExchange = { returnId: 82, originalSaleId: 42, replacementSaleId: 43,
             requestKey: request.requestKey, reason: request.reason, currencyCode: 'INR',
-            returnTotal: 7.2, replacementTotal: 20, difference: 12.8, settlement: 'Collect' }
+            returnTotal: 7.2, replacementTotal: 60, difference: 52.8, settlement: 'Collect' }
           return route.abort()
         })
         await t.page.route('**/api/businesses/1/cash-sales/business-receipts/42/exchanges?*', route => {
@@ -3015,8 +4259,17 @@ try {
         await exchange.getByLabel('Exchange condition for Loose Rice').selectOption('restock')
         await exchange.getByRole('button', { name: 'Add replacement' }).click()
         await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Replacement Item/ }).click()
+        await exchange.getByLabel('Replacement unit for Replacement Item').selectOption('51')
+        await exchange.getByRole('button', { name: 'Add replacement' }).click()
+        await t.page.getByRole('dialog', { name: 'Replacement products' }).getByRole('button', { name: /Replacement Item/ }).click()
+        const replacementUnits = exchange.getByLabel('Replacement unit for Replacement Item')
+        assert.equal(await replacementUnits.count(), 2)
+        assert.equal(await replacementUnits.nth(0).inputValue(), '51')
+        assert.equal(await replacementUnits.nth(1).inputValue(), '0')
+        await replacementUnits.nth(1).selectOption('51')
+        assert.equal(await replacementUnits.nth(1).inputValue(), '0')
         await exchange.getByRole('button', { name: 'Calculate exchange' }).click()
-        await exchange.getByText('Estimated collection: INR 12.80').waitFor()
+        await exchange.getByText('Estimated collection: INR 52.80').waitFor()
         const postExchange = exchange.getByRole('button', { name: 'Record exchange' })
         assert.equal(await postExchange.isDisabled(), true)
         await exchange.getByLabel('Exchange reason').fill('Customer exchange')
@@ -3095,17 +4348,54 @@ try {
         let closingWrites = 0
         let closingAttempts = 0
         let firstClosingKey = ''
+        let savedClosing
         let registerSales = 80
+        let registerCashIn = 20
+        let registerCashOut = 5
+        let movementWrites = 0
+        let savedMovement
+        const movementRows = []
         const shift = { id: 101, actorUserId: 7, currencyCode: 'INR', locationId: 1,
           openingCash: 100, openedAtUtc: '2026-11-23T06:00:00Z', closedAtUtc: null,
           closingExpectedCash: null, closingActualCash: null, variance: null, closingReason: null,
           closedByUserId: null, closingRequestKey: null }
         await t.page.route('**/api/businesses/1/cash-register?*', route =>
-          response(route, 200, { items: closedShift ? [closedShift] : [shift], hasMore: false, canClose: true }))
+          response(route, 200, { items: closedShift ? [closedShift] : [shift], hasMore: false, canClose: true, canMove: true }))
         await t.page.route('**/api/businesses/1/cash-register/101/summary?*', route =>
           response(route, 200, { sessionId: 101, currencyCode: 'INR', openingCash: 100,
             cashSales: registerSales, cashRefunds: 5, netExchangeSettlement: 0, creditCollections: 10,
-            cashIn: 20, cashOut: 5, expectedCash: 120 + registerSales }))
+            cashIn: registerCashIn, cashOut: registerCashOut, expectedCash: 105 + registerSales + registerCashIn - registerCashOut }))
+        await t.page.route('**/api/businesses/1/cash-register/101/movements?*', route => {
+          const params = new URL(route.request().url()).searchParams
+          assert.equal(params.get('locationId'), '1')
+          return response(route, 200, { sessionId: 101, currencyCode: 'INR', page: Number(params.get('page')),
+            hasMore: false, items: [...movementRows].reverse() })
+        })
+        await t.page.route('**/api/businesses/1/cash-register/101/movements', route => {
+          const request = route.request().postDataJSON()
+          assert.equal(request.locationId, 1)
+          assert.equal(request.amount, 10)
+          assert.ok(request.requestKey.length === 32)
+          if (request.isCashIn) {
+            if (!savedMovement) {
+              savedMovement = request
+              registerCashIn += 10
+              movementWrites++
+              movementRows.push({ id: 501, actorUserId: 10, isCashIn: true, amount: request.amount,
+                reason: request.reason, postedAtUtc: '2026-11-23T07:00:00Z' })
+              return route.abort()
+            }
+            assert.deepEqual(request, savedMovement)
+          } else {
+            assert.notEqual(request.requestKey, savedMovement.requestKey)
+            registerCashOut += 10
+            movementWrites++
+            movementRows.push({ id: 502, actorUserId: 10, isCashIn: false, amount: request.amount,
+              reason: request.reason, postedAtUtc: '2026-11-23T07:05:00Z' })
+          }
+          return response(route, 200, { ...request, id: request.isCashIn ? 501 : 502,
+            registerSessionId: 101, actorUserId: 10, postedAtUtc: '2026-11-23T07:00:00Z' })
+        })
         await t.page.route('**/api/businesses/1/cash-register/101/close', route => {
           const request = route.request().postDataJSON()
           closingAttempts++
@@ -3121,14 +4411,45 @@ try {
           assert.equal(request.reason, 'Counted cash shortage')
           assert.equal(request.locationId, 1)
           assert.ok(request.requestKey.length >= 12)
+          if (closingAttempts === 2) {
+            savedClosing = request
+            return route.abort()
+          }
+          assert.deepEqual(request, savedClosing, 'Reopening must reuse the original closing request')
           closingWrites++
           closedShift = { ...shift, closedAtUtc: '2026-11-23T08:00:00Z', closingExpectedCash: 210,
-            closingActualCash: 205, variance: -5, closingReason: request.reason, closedByUserId: 7,
+            closingActualCash: 205, variance: -5, closingReason: request.reason, closedByUserId: 10,
             closingRequestKey: request.requestKey }
-          return response(route, 200, closedShift)
+          return route.abort()
         })
         await t.page.getByRole('tab', { name: 'Day Closing' }).click()
         await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Cash In', exact: true }).click()
+        await t.page.getByLabel('Cash In amount (INR)', { exact: true }).fill('10')
+        await t.page.getByLabel('Cash movement reason').fill('Change float added')
+        await t.page.getByRole('button', { name: 'Record cash movement' }).click()
+        await t.page.getByRole('button', { name: 'Retry same cash movement' }).waitFor()
+        await t.page.getByText(/Reconcile the original request before recording another movement/).waitFor()
+        assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).isDisabled(), true)
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Retry same cash movement' }).click()
+        await t.page.getByText('Cash movement #501 verified. Review the refreshed balance.').waitFor()
+        await t.page.getByText('INR 210.00', { exact: true }).waitFor()
+        await t.page.getByRole('button', { name: 'Cash Out', exact: true }).click()
+        await t.page.getByLabel('Cash Out amount (INR)', { exact: true }).fill('10')
+        await t.page.getByLabel('Cash movement reason').fill('Change float removed')
+        await t.page.getByRole('button', { name: 'Record cash movement' }).click()
+        await t.page.getByText('Cash movement #502 verified. Review the refreshed balance.').waitFor()
+        await t.page.getByText('INR 200.00', { exact: true }).waitFor()
+        assert.equal(movementWrites, 2)
+        assert.equal(await t.page.evaluate(() => sessionStorage.getItem('cash-register-movement:10:1:101')), null)
+        await t.page.getByRole('button', { name: 'View cash movements' }).click()
+        const movementHistory = t.page.getByRole('region', { name: 'Cash movement history' })
+        await movementHistory.getByRole('row').filter({ hasText: '#501' }).getByText('Change float added').waitFor()
+        await movementHistory.getByRole('row').filter({ hasText: '#502' }).getByText('Change float removed').waitFor()
+        assert.equal(await movementHistory.getByRole('row').count(), 3)
+        await movementHistory.getByRole('button', { name: 'Hide cash movements' }).click()
         await t.page.getByLabel('Actual counted cash').fill('195')
         await t.page.getByRole('checkbox', { name: /I counted this shift/ }).check()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).isEnabled(), false)
@@ -3142,14 +4463,29 @@ try {
         await t.page.getByLabel('Variance reason (required for differences)').fill('Counted cash shortage')
         await t.page.getByRole('checkbox', { name: /I counted this shift/ }).check()
         await t.page.getByRole('button', { name: 'Close shift', exact: true }).click()
-        await t.page.getByText('Shift #101 closed successfully.').waitFor()
+        await t.page.getByRole('button', { name: 'Retry same closing' }).waitFor()
+        await t.page.getByText(/Check register history before counting or recording again/).waitFor()
+        const closingStorage = 'cash-register-closing:10:1:101'
+        assert.deepEqual(await t.page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), closingStorage), savedClosing)
+        // Remount the detail screen, which must recover exactly the same persisted request.
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByRole('button', { name: 'Review shift' }).click()
+        await t.page.getByRole('button', { name: 'Retry same closing' }).click()
+        await t.page.getByText(/Check register history before counting or recording again/).waitFor()
+        await t.page.getByRole('button', { name: 'Back to shifts' }).click()
+        await t.page.getByLabel('Shifts', { exact: true }).selectOption('all')
         await t.page.getByRole('button', { name: 'View closing' }).click()
+        await t.page.getByText('Saved closing verified in shift history.').waitFor()
+        assert.equal(await t.page.evaluate(key => sessionStorage.getItem(key), closingStorage), null)
         await t.page.getByText(/Expected INR 210.00 · Counted INR 205.00 · Variance INR -5.00/).waitFor()
         assert.equal(await t.page.getByRole('button', { name: 'Close shift', exact: true }).count(), 0)
+        await t.page.getByRole('button', { name: 'View cash movements' }).click()
+        await t.page.getByRole('region', { name: 'Cash movement history' }).getByText('Change float removed').waitFor()
+        assert.equal(await t.page.getByRole('button', { name: 'Cash In', exact: true }).count(), 0)
         assert.equal(closingWrites, 1)
-        assert.equal(closingAttempts, 2)
+        assert.equal(closingAttempts, 3)
         await t.page.getByRole('tab', { name: 'Sales', exact: true }).click()
-        console.log('PASS owner register closing verifies shortage reason, one write and immutable closing history')
+        console.log('PASS owner register closing verifies shortage, persisted same-key retry, lost confirmation and immutable history')
       }
       if (label === 'Business Settings') {
         let subscriptionReads = 0
@@ -3173,7 +4509,7 @@ try {
       role: 'Owner', hasProducts: true, width: 360, height: 780
     })
     await t.login()
-    await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await t.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await t.page.getByRole('button', { name: 'Open navigation' }).click()
     await t.page.locator('.app-sidebar .nav-entry').filter({ hasText: 'Products' }).first().click()
     await t.page.getByRole('heading', { name: 'Products', exact: true, level: 2 }).waitFor()
@@ -3192,6 +4528,10 @@ try {
       role: 'Manager', hasProducts: true, pendingApprovals: 3,
       cashSalesFixture: true, stockAlertsFixture: true
     })
+    const ownerReportRequests = []
+    t.page.on('request', request => {
+      if (/\/(daily-report|business-receipts|outstanding-report)$/.test(new URL(request.url()).pathname)) ownerReportRequests.push(request.url())
+    })
     // Defense-in-depth: a malformed response must not expose owner receipts.
     await t.page.route('**/api/businesses/1/dashboard', route => {
       const malformed = dashboard('Owner', true, 3, 1, 1, true, true)
@@ -3202,6 +4542,9 @@ try {
     await t.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
     assert.equal(await t.page.locator('.business-kpi-card').count(), 0,
       'Manager must not see owner-only financial and approval KPI cards')
+    assert.equal(await t.page.locator('.owner-finance-card').count(), 0)
+    assert.equal(await t.page.locator('.owner-workspace').count(), 0)
+    assert.deepEqual(ownerReportRequests, [], 'Manager must never request Owner-only report data')
     assert.equal(await t.page.getByRole('heading', { name: 'Recent Activity' }).count(), 0,
       'Manager must not see owner-only receipt totals')
     assert.equal(await t.page.getByRole('heading', { name: 'Attention Needed' }).count(), 0,
@@ -3394,7 +4737,7 @@ try {
     const t = await scenario('cashier', { role: 'Cashier' })
     await t.login()
     await t.page.locator('.pos-shell').waitFor()
-    assert.equal(await t.page.locator('.pos-topbar-brand small').evaluate(el =>
+    assert.equal(await t.page.locator('.pos-topbar-store strong').evaluate(el =>
       getComputedStyle(el).color), 'rgb(255, 255, 255)',
       'POS dark header labels remain pure white')
     await t.page.getByText('Loading products…').waitFor({ state: 'hidden' })
@@ -3408,9 +4751,23 @@ try {
 
   {
     const t = await scenario('platform', { role: 'Platform' })
+    await t.page.route('**/api/platform/overview?*', route => {
+      const months = Number(new URL(route.request().url()).searchParams.get('months'))
+      return response(route, 200, { ...overview, totalBusinesses: 1, totalCustomers: 1,
+        activeTrials: 1, businessesByPlan: [{ planCode: 'STARTER', businessCount: 1 }],
+        businessGrowth: Array.from({ length: months }, (_, i) => ({
+          year: 2026, month: i + 1, businessesCreated: i === months - 1 ? 1 : 0
+        })) })
+    })
     await t.login()
     await t.page.locator('.platform-shell').waitFor()
     await t.page.getByText('SUPER ADMIN MODULES').waitFor()
+    await t.page.getByRole('img', { name: 'Monthly businesses created' }).waitFor()
+    const growthAxis = t.page.locator('.platform-growth-chart > g > text[text-anchor="end"]')
+    assert.deepEqual(await growthAxis.allTextContents(), ['0', '1', '2'])
+    await t.page.getByLabel('Business growth period').selectOption('12')
+    await t.page.getByText('Verified new businesses · Last 12 months').waitFor()
+    assert.equal(await t.page.locator('.platform-growth-chart circle').count(), 12)
     assert.equal(await t.page.getByRole('button', { name: 'Licenses', exact: true }).count(), 0)
     assert.equal(await t.page.getByRole('heading', { name: 'Quick Stats', exact: true }).count(), 0)
     assert.equal(await t.page.locator('.platform-shell .app-sidebar .nav-entry').first()
@@ -3425,6 +4782,43 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS Super Admin destination')
+  }
+
+  for (const width of [360, 768, 1366]) {
+    const t = await scenario('platform-overview-responsive-' + width, { role: 'Platform', width, height: 900 })
+    let failOverview = true
+    await t.page.route('**/api/platform/overview?*', route => {
+      if (failOverview) return response(route, 503, { message: 'Temporary dashboard outage' })
+      return response(route, 200, { ...overview, totalBusinesses: 1, totalCustomers: 1,
+        activeTrials: 1, businessesByPlan: [{ planCode: 'STARTER', businessCount: 1 }] })
+    })
+    await t.page.route('**/api/platform/businesses?*', route => response(route, 200, {
+      items: [], total: 0, page: 1, pageSize: 20
+    }))
+    await t.login()
+    await t.page.getByText('Unable to load the platform dashboard. Please retry.').waitFor()
+    failOverview = false
+    await t.page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await t.page.getByRole('button', { name: 'View active trials', exact: true }).waitFor()
+    assert.equal(await t.page.locator('.platform-metric-grid > .platform-metric').count(), 5)
+    const overflow = await t.page.evaluate(() => ({
+      viewport: window.innerWidth, document: document.documentElement.scrollWidth,
+      elements: Array.from(document.querySelectorAll('.platform-dashboard *')).filter(el => {
+        const box = el.getBoundingClientRect()
+        return box.width && box.right > window.innerWidth + 1
+      }).slice(0, 12).map(el => ({ tag: el.tagName, className: el.getAttribute('class'),
+        right: Math.round(el.getBoundingClientRect().right) }))
+    }))
+    assert.ok(overflow.document <= overflow.viewport + 1,
+      'Super Admin dashboard should not overflow viewport at ' + width + 'px: ' + JSON.stringify(overflow))
+    await t.screenshot('platform-overview-responsive-' + width)
+    await t.page.getByRole('button', { name: 'View active trials', exact: true }).click()
+    const filter = t.page.getByLabel('Filter by subscription status')
+    await filter.waitFor()
+    assert.equal(await filter.inputValue(), 'Trial')
+    await t.check()
+    await t.context.close()
+    console.log('PASS Super Admin dashboard retry, viewport and trial drill-down at ' + width + 'px')
   }
 
   {
@@ -3485,125 +4879,6 @@ try {
     await t.check()
     await t.context.close()
     console.log('PASS Super Admin starter template product selection and save UI (mocked API)')
-  }
-
-  {
-    // Draft payment badges must come from the joined server record, not
-    // only from the first page of the independent payment-request register.
-    const t = await scenario('super-admin-billing-status-and-pagination', { role: 'Platform' })
-    const requestPages = [], capturePages = []
-    let draftReads = 0, planReads = 0
-    await t.page.route('**/api/platform/plans', route => {
-      planReads++
-      return response(route, 200, { items: [], unknownPlanAssignments: 0 })
-    })
-    await t.page.route('**/api/platform/billing/drafts?*', route => {
-      draftReads++
-      return response(route, 200, {
-        items: [{
-          id: 7, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
-          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-11-01',
-          periodEndDate: '2026-12-01', currencyCode: 'INR', amount: 1099,
-          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
-          paymentRequestId: 900, paymentStatus: 'Captured'
-        }, {
-          id: 8, businessId: 11, businessName: 'Paid Retail', publishedPlanVersionId: 5,
-          planCode: 'STARTER', billingCycle: 'Monthly', periodStartDate: '2026-12-01',
-          periodEndDate: '2027-01-01', currencyCode: 'INR', amount: 1099,
-          createdAtUtc: '2026-11-01T00:00:00Z', status: 'Draft',
-          paymentRequestId: null, paymentStatus: null
-        }], total: 2, page: 1, pageSize: 20
-      })
-    })
-    await t.page.route('**/api/platform/billing/payment-requests?*', route => {
-      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
-      requestPages.push(page)
-      return response(route, 200, {
-        // Request #900 is not in the first page, so the first page cannot be
-        // used to decide whether billing draft #7 has already been prepared.
-        items: page === 1 ? Array.from({ length: 20 }, (_, i) => ({
-          id: 100 + i, billingDraftId: 50 + i, businessId: 12,
-          businessName: 'Other Retail', currencyCode: 'INR', amount: 100,
-          status: 'AwaitingGateway'
-        })) : [{
-          id: 900, billingDraftId: 7, businessId: 11,
-          businessName: 'Paid Retail', currencyCode: 'INR', amount: 1099,
-          status: 'Captured'
-        }],
-        total: 21, page, pageSize: 20
-      })
-    })
-    await t.page.route('**/api/platform/billing/reconciliation?*', route => {
-      const page = Number(new URL(route.request().url()).searchParams.get('page') ?? '1')
-      capturePages.push(page)
-      return response(route, 200, {
-        items: [{ id: page, paymentRequestId: 900,
-          providerPaymentId: 'pay_test_verified', businessId: 11,
-          businessName: 'Paid Retail', amount: 1099, currencyCode: 'INR',
-          refundedAmount: 0, netAmount: 1099, activationStatus: 'Activated' }],
-        total: 21, page, pageSize: 20, unresolvedOrders: []
-      })
-    })
-    await t.login()
-    await t.page.locator('.platform-shell .app-sidebar .nav-entry')
-      .filter({ hasText: 'Plans & Billing' }).click()
-    await t.page.getByRole('heading', { name: 'Plans & Billing' }).waitFor()
-    await t.page.getByRole('heading', { name: 'Subscription Plans' }).waitFor()
-    await t.page.getByText('0 plan types', { exact: true }).waitFor()
-    assert.equal(planReads, 1)
-    await t.page.getByRole('tab', { name: 'Billing Drafts' }).click()
-    await t.page.getByRole('heading', { name: 'Billing Draft History' }).waitFor()
-    await t.page.getByText('Captured — verified').waitFor()
-    await t.page.getByText('Request #900').waitFor()
-    const capturedDraft = t.page.getByRole('row').filter({ hasText: 'Captured — verified' })
-    assert.equal(await capturedDraft.getByRole('button', { name: 'Prepare Payment' }).count(),
-      0, 'Existing captured draft may never expose a duplicate payment preparation action')
-    await t.page.getByText('21 payment requests · Page 1').waitFor()
-    await t.page.getByText('Page 1.', { exact: false }).waitFor()
-    const historyLayout = () => t.page.locator('h2').filter({ hasText: 'Billing Draft History' }).evaluate(el => {
-      const rect = el.closest('section').getBoundingClientRect()
-      return { width: rect.width, height: rect.height, scrollHeight: document.documentElement.scrollHeight }
-    })
-    const before = await historyLayout()
-    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
-    const modal = t.page.getByRole('dialog', { name: 'Prepare Payment Request for Draft #8' })
-    await modal.waitFor()
-    assert.deepEqual(await historyLayout(), before, 'Payment preparation must not expand billing history')
-    await modal.getByLabel('Reason').fill('Discard this reason')
-    await t.page.keyboard.press('Escape')
-    await modal.waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'Prepare Payment', exact: true }).click()
-    assert.equal(await modal.getByLabel('Reason').inputValue(), '')
-    let attemptedPreparation = 0
-    await t.page.route('**/api/platform/billing/drafts/8/payment-requests', route => {
-      assert.equal(route.request().method(), 'POST')
-      const body = route.request().postDataJSON()
-      assert.equal(body.reason, 'Approved payment preparation')
-      assert.ok(body.requestKey)
-      attemptedPreparation++
-      return response(route, 409, { message: 'Payment preparation rejected.' })
-    })
-    await modal.getByLabel('Reason').fill('Approved payment preparation')
-    await modal.getByRole('button', { name: 'Confirm Preparation' }).click()
-    await modal.getByRole('alert').getByText('Payment preparation rejected.').waitFor()
-    assert.equal(await modal.getByLabel('Reason').inputValue(), 'Approved payment preparation')
-    assert.equal(attemptedPreparation, 1)
-    assert.deepEqual(await historyLayout(), before, 'Rejected preparation must preserve register layout')
-    await modal.getByRole('button', { name: 'Cancel' }).click()
-    await modal.waitFor({ state: 'hidden' })
-    await t.page.getByRole('button', { name: 'Next requests' }).click()
-    await t.page.getByText('21 payment requests · Page 2').waitFor()
-    assert.deepEqual(requestPages.slice(-2), [1, 2])
-    await t.page.getByRole('button', { name: 'Next captures' }).click()
-    await t.page.getByText('Page 2.', { exact: false }).waitFor()
-    assert.deepEqual(capturePages, [1, 2])
-    assert.deepEqual(requestPages, [1, 2])
-    assert.equal(draftReads, 1, 'Paging payment and capture registers must not reload draft history')
-    assert.equal(planReads, 1, 'Billing operations must not reload the hidden plan catalog')
-    await t.screenshot('SA-billing-captured-status-pagination')
-    await t.check()
-    await t.context.close()
-    console.log('PASS billing paid status and independent payment/reconciliation pagination')
   }
 
   {
@@ -3680,12 +4955,16 @@ try {
     await t.page.getByRole('button', { name: 'Apply release policy' }).click()
     await t.page.getByText('release policy saved and audited.', { exact: false }).waitFor()
     assert.equal(typeState, 'Paused')
+    await t.page.getByText('Current: Paused', { exact: true }).waitFor()
+    assert.ok(await t.page.getByRole('button', { name: 'Apply release policy' }).isDisabled())
     await t.page.getByRole('tab', { name: 'Modules & Access' }).click()
     await t.page.locator('#release-module-status').selectOption('Paused')
     await t.page.locator('#release-module-reason').fill('Pause catalog writes for coordinated release')
     await t.page.getByRole('button', { name: 'Apply module policy' }).click()
     await t.page.getByText('New writes now follow the published state.', { exact: false }).waitFor()
     assert.equal(policyWrites, 2)
+    await t.page.getByText('Current: Paused', { exact: true }).waitFor()
+    assert.ok(await t.page.getByRole('button', { name: 'Apply module policy' }).isDisabled())
     await t.page.getByRole('tab', { name: 'Maintenance' }).click()
     await t.page.locator('#maintenance-mode').selectOption('ReadOnly')
     const local = date => new Date(date.getTime() - date.getTimezoneOffset() * 60000)
@@ -3694,16 +4973,18 @@ try {
     await t.page.locator('#maintenance-end').fill(local(new Date(Date.now() + 35 * 60000)))
     await t.page.locator('#maintenance-reason').fill('Scheduled read-only update approved by operator')
     await t.page.getByRole('button', { name: 'Schedule maintenance' }).click()
-    await t.page.getByText('Maintenance window scheduled and audited.', { exact: false }).waitFor()
+    await t.page.getByText('Maintenance window scheduled, verified and audited.', { exact: false }).waitFor()
     assert.equal(maintenance.length, 1)
+    await t.page.getByLabel('Maintenance window history').getByText('ReadOnly · Scheduled', { exact: true }).waitFor()
     await t.page.getByRole('tab', { name: 'Announcements' }).click()
     await t.page.locator('#notice-severity').selectOption('Warning')
     await t.page.locator('#notice-start').fill(local(new Date(Date.now() + 5 * 60000)))
     await t.page.locator('#notice-end').fill(local(new Date(Date.now() + 35 * 60000)))
     await t.page.locator('#notice-reason').fill('Publish visitor update after operator review')
     await t.page.getByRole('button', { name: 'Publish announcement' }).click()
-    await t.page.getByText('Announcement published with its scheduled window.', { exact: false }).waitFor()
+    await t.page.getByText('Announcement published, verified and audited.', { exact: false }).waitFor()
     assert.equal(announcements.length, 1)
+    await t.page.getByLabel('Announcement history').getByText('Warning · Scheduled', { exact: false }).waitFor()
     await t.screenshot('SA-33-platform-controls')
     await t.check()
     await t.context.close()
@@ -3813,12 +5094,14 @@ try {
     await setup.login()
     const checklist = setup.page.getByRole('region', { name: 'Complete store setup' })
     await checklist.getByText('First product added', { exact: true }).waitFor()
+    assert.equal(await checklist.locator('ol li').count(), 2, 'Owner setup should prioritize product and opening stock')
+    await checklist.getByRole('button', { name: 'Review categories & units (optional)' }).waitFor()
     await checklist.getByRole('button', { name: 'Record opening stock' }).click()
     await setup.page.getByRole('heading', { name: 'Inventory', exact: true }).waitFor()
     hasInitializedStock = true
     if (width === 360) await setup.page.getByRole('button', { name: 'Open navigation' }).click()
     await setup.page.locator('.app-sidebar').getByRole('button', { name: 'Dashboard', exact: true }).click()
-    await setup.page.getByRole('heading', { name: 'Business Overview' }).waitFor()
+    await setup.page.getByRole('heading', { name: 'Business Dashboard', exact: true }).waitFor()
     await checklist.waitFor({ state: 'hidden' })
     await setup.check()
     await setup.context.close()
@@ -3835,6 +5118,8 @@ try {
     let trialDays = 14
     await t.page.route('**/api/platform/provisioning-eligibility', route => response(route, 200, {
       types: eligible ? [{ id: 1, code: 'RETAIL', name: 'Retail' }] : [],
+      subtypes: eligible ? [{ id: 1, businessTypeId: 1, code: 'RET-01', name: 'Kirana Store' },
+        { id: 2, businessTypeId: 1, code: 'RET-02', name: 'Supermarket' }] : [],
       block: eligible ? null : block,
       trialDays
     }))
@@ -4001,13 +5286,13 @@ try {
         return response(route, 200, { items, total: items.length, page: 1, pageSize: 20 })
       })
       await t.page.route('**/api/platform/customers/20', route => response(route, 200, {
-        id: 20, email: 'owner@example.test', emailConfirmed: true,
+        id: 20, email: 'owner@example.test', emailConfirmed: true, canResetPassword: true,
         businesses: [{ id: 42, name: 'Matching Retail', typeName: 'Retail', planCode: 'STARTER',
           subscriptionStatus: 'Active', accessStatus: 'Inactive' }]
       }))
       if (width === 360) await t.page.getByRole('button', { name: 'Open navigation' }).click()
       await t.page.locator('.platform-shell .app-sidebar').getByRole('button', { name: 'Customers', exact: true }).click()
-      const verification = t.page.getByLabel('Filter by email verification')
+      const verification = t.page.getByLabel('Filter by account approval')
       await verification.selectOption('false')
       await t.page.getByRole('button', { name: 'View customer pending@example.test' }).waitFor()
       await t.page.getByRole('button', { name: 'View customer owner@example.test' }).waitFor({ state: 'hidden' })
@@ -4015,6 +5300,24 @@ try {
       await t.page.getByRole('button', { name: 'View customer owner@example.test' }).click()
       await t.page.getByRole('heading', { name: 'Customer Details' }).waitFor()
       assert.equal(await t.page.locator('.platform-customer-summary').count(), 0)
+      let resetCalls = 0
+      await t.page.route('**/api/platform/owner-accounts/20/reset-password', route => {
+        assert.equal(route.request().method(), 'POST')
+        assert.deepEqual(route.request().postDataJSON(), { password: 'NewOwnerPassword123!', reason: 'Approved owner password reset' })
+        resetCalls++
+        return response(route, 204)
+      })
+      await t.page.getByRole('button', { name: 'Reset password', exact: true }).click()
+      await t.page.locator('#reset-owner-password').fill('NewOwnerPassword123!')
+      await t.page.locator('#reset-owner-confirm').fill('DifferentPassword123!')
+      await t.page.locator('#reset-owner-reason').fill('Approved owner password reset')
+      assert.equal(await t.page.getByRole('button', { name: 'Confirm reset' }).isDisabled(), true)
+      await t.page.locator('#reset-owner-confirm').fill('NewOwnerPassword123!')
+      await t.page.getByRole('button', { name: 'Confirm reset' }).click()
+      await t.page.getByText('Owner password reset. Previous sessions signed out.', { exact: true }).waitFor()
+      assert.equal(resetCalls, 1)
+      assert.equal(await t.page.locator('#reset-owner-password').count(), 0)
+      console.log('PASS Super Admin Owner password reset UI at ' + width + 'px (mocked API)')
       const ownedBusiness = t.page.getByRole('row').filter({ hasText: 'Matching Retail' })
       await ownedBusiness.getByRole('cell', { name: 'Inactive', exact: true }).waitFor()
       assert.equal(await ownedBusiness.getByRole('cell', { name: 'Active', exact: true }).count(), 0)
@@ -4042,6 +5345,7 @@ try {
     assert.deepEqual(await provisionLayout(), beforeLookup, 'Business type lookup must not resize the creation form')
     await t.page.locator('#provision-type-search-option-1').click()
     await typeDialog.waitFor({ state: 'hidden' })
+    await t.page.getByLabel('Business Subtype (optional)', { exact: true }).selectOption('1')
     await t.page.getByLabel('Country').selectOption('IN')
     assert.equal(await t.page.getByLabel('Currency').inputValue(), 'INR')
     assert.equal(await t.page.getByLabel('Timezone').inputValue(), 'Asia/Kolkata')
@@ -4050,37 +5354,48 @@ try {
     if (width === 1366) {
       const ownerEmail = 'owner@example.test'
       const submissions = []
-      let emailAccepted = false
+      let accountCreated = false
       await t.page.route('**/api/platform/owner-lookup?*', route => {
         const email = new URL(route.request().url()).searchParams.get('email')
-        if (email === 'new-owner@example.test' && !emailAccepted)
+        if (email === 'staff@example.test')
+          return response(route, 409, { code: 'OWNER_ACCOUNT_UNAVAILABLE', message: 'This existing account cannot be assigned as Owner.' })
+        if (email === 'wrong-response@example.test')
+          return response(route, 200, { id: 20, email: 'different-owner@example.test', verified: true })
+        if (email === 'new-owner@example.test' && !accountCreated)
           return response(route, 404, { message: 'Owner account not found.' })
         return response(route, 200, { id: 20, email: email ?? ownerEmail, verified: true })
       })
-      let inviteAttempt = 0
-      await t.page.route('**/api/platform/owner-invitations', route => {
+      let creationCalls = 0
+      await t.page.route('**/api/platform/owner-accounts', route => {
         const sent = route.request().postDataJSON()
         assert.equal(sent.email, 'new-owner@example.test')
-        assert.equal(sent.reason, 'Approved new store owner invitation')
-        inviteAttempt++
-        return inviteAttempt === 1
-          ? response(route, 503, { message: 'Email delivery failed. No active invitation remains.' })
-          : response(route, 200, { email: sent.email, status: 'Sent',
-              expiresAtUtc: new Date(Date.now() + 48 * 3600000).toISOString() })
+        assert.equal(sent.password, 'OwnerPassword123!')
+        assert.equal(sent.reason, 'Approved new store owner account')
+        assert.equal(sent.confirmed, true)
+        creationCalls++
+        accountCreated = true
+        return response(route, 201, { id: 21, email: sent.email, verified: true })
       })
+      await t.page.getByLabel('Owner Email Address').fill('staff@example.test')
+      await t.page.getByRole('button', { name: 'Verify Owner' }).click()
+      await t.page.getByRole('alert').filter({ hasText: 'cannot be assigned as Owner' }).waitFor()
+      assert.equal(await t.page.getByRole('button', { name: 'Create Owner account' }).count(), 0)
+      await t.page.getByLabel('Owner Email Address').fill('wrong-response@example.test')
+      await t.page.getByRole('button', { name: 'Verify Owner' }).click()
+      await t.page.getByRole('alert').filter({ hasText: 'Owner verification did not match' }).waitFor()
+      await t.page.getByRole('heading', { name: 'Owner & Access' }).waitFor()
       await t.page.getByLabel('Owner Email Address').fill('new-owner@example.test')
       await t.page.getByRole('button', { name: 'Verify Owner' }).click()
-      await t.page.getByRole('heading', { name: 'Invite new Owner' }).waitFor()
-      await t.page.getByLabel('Reason (audit log)').fill('Approved new store owner invitation')
-      await t.page.getByRole('button', { name: 'Send secure email invitation' }).click()
-      await t.page.getByRole('alert').filter({ hasText: 'Email delivery failed' }).waitFor()
-      assert.equal(await t.page.getByText('Invitation emailed to', { exact: false }).count(), 0)
-      await t.page.getByRole('button', { name: 'Send secure email invitation' }).click()
-      await t.page.getByText('Invitation emailed to new-owner@example.test', { exact: false }).waitFor()
-      assert.equal(inviteAttempt, 2, 'Delivery failure must not show false success')
-      emailAccepted = true
-      await t.page.getByRole('button', { name: 'Verify Owner' }).click()
+      await t.page.getByRole('heading', { name: 'Create Owner account' }).waitFor()
+      await t.page.getByLabel('Password (at least 12 characters)', { exact: true }).fill('OwnerPassword123!')
+      await t.page.getByLabel('Confirm password', { exact: true }).fill('WrongPassword123!')
+      await t.page.getByLabel('Reason (audit log)').fill('Approved new store owner account')
+      await t.page.getByRole('checkbox', { name: /confirm this account belongs/ }).check()
+      assert.equal(await t.page.getByRole('button', { name: 'Create Owner account' }).isDisabled(), true)
+      await t.page.getByLabel('Confirm password', { exact: true }).fill('OwnerPassword123!')
+      await t.page.getByRole('button', { name: 'Create Owner account' }).click()
       await t.page.getByText('14 days from business creation').waitFor()
+      assert.equal(creationCalls, 1)
       await t.page.getByRole('button', { name: 'Back', exact: true }).click()
       await t.page.getByLabel('Owner Email Address').fill(ownerEmail)
       await t.page.route('**/api/platform/businesses', route => {
@@ -4104,6 +5419,11 @@ try {
       await t.page.getByRole('button', { name: 'Review Business' }).click()
       await t.page.getByText('Starter · 14-day trial').waitFor()
       await t.page.getByRole('checkbox', { name: /checked the business details/ }).check()
+      await t.page.getByRole('button', { name: 'Back', exact: true }).click()
+      await t.page.getByRole('button', { name: 'Review Business' }).click()
+      assert.equal(await t.page.getByRole('checkbox', { name: /checked the business details/ }).isChecked(), false)
+      assert.equal(await t.page.getByRole('button', { name: 'Confirm & Create Business' }).isDisabled(), true)
+      await t.page.getByRole('checkbox', { name: /checked the business details/ }).check()
       await t.page.getByRole('button', { name: 'Confirm & Create Business' }).click()
       await t.page.getByRole('alert').filter({ hasText: 'The trial duration changed' }).waitFor()
       await t.page.getByText('Starter · 21-day trial').waitFor()
@@ -4114,13 +5434,23 @@ try {
       await t.page.getByRole('button', { name: 'Confirm & Create Business' }).click()
       await t.page.getByRole('alert').filter({ hasText: 'previous request may have completed' }).waitFor()
       assert.equal(await t.page.getByRole('button', { name: 'Back', exact: true }).isDisabled(), true)
+      assert.equal(await t.page.locator('.provision-heading .back-link').isDisabled(), true)
+      const pending = await t.page.evaluate(() => JSON.parse(sessionStorage.getItem('business-saas.platform-provision.v1.10')))
+      assert.deepEqual(pending,submissions[1],'Persist the exact submitted request before retry')
+      assert.equal(Object.hasOwn(pending,'password'),false)
+      await t.page.reload()
+      await t.page.getByRole('button', { name: 'Create Business', exact: true }).click()
+      await t.page.getByRole('heading', { name: 'Recover business creation' }).waitFor()
       await t.page.getByRole('button', { name: 'Retry Creation' }).click()
       await t.page.getByRole('heading', { name: 'Business creation confirmed' }).waitFor()
+      assert.equal(await t.page.evaluate(() => sessionStorage.getItem('business-saas.platform-provision.v1.10')),null)
       await t.page.getByText('QA Retail Shop · Business ID 42').waitFor()
       await t.page.getByText(ownerEmail + ' was assigned as Owner.').waitFor()
       await t.page.getByText(/Trial ends .*(8|20):30.*Asia\/Kolkata/).waitFor()
       assert.equal(await t.page.locator('time').getAttribute('datetime'), '2026-12-07T15:00:00Z')
       assert.equal(submissions.length, 3)
+      assert.equal(submissions[0].businessSubtypeId, 1)
+      assert.equal(submissions[1].businessSubtypeId, 1)
       assert.equal(submissions[0].expectedTrialDays, 14)
       assert.equal(submissions[1].expectedTrialDays, 21)
       assert.ok(submissions[1].requestKey)

@@ -3,6 +3,7 @@ using System.Security.Claims;
 using BusinessSaas.Api.Data;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace BusinessSaas.Api.Features;
 
@@ -23,7 +24,7 @@ public static class AuthEndpoints
         {
             if (!environment.IsDevelopment())
                 return Results.Problem(
-                    "Registration is unavailable until verified email delivery is configured.",
+                    "Public registration is disabled. Contact the administrator for an account.",
                     statusCode: StatusCodes.Status503ServiceUnavailable);
 
             var email = request.Email?.Trim() ?? "";
@@ -50,7 +51,7 @@ public static class AuthEndpoints
             AppDbContext db, IConfiguration configuration, ILogger<Program> logger) =>
         {
             var user = await users.FindByEmailAsync(request.Email?.Trim() ?? "");
-            if (user is null)
+            if (user is null || !user.IsActive)
                 return Results.Unauthorized();
 
             var result = await signIn.PasswordSignInAsync(
@@ -113,6 +114,9 @@ public static class AuthEndpoints
                 if (!reset.Succeeded)
                     return Results.Problem("Unable to initialize authenticator.", statusCode: 503);
                 secret = await users.GetAuthenticatorKeyAsync(account);
+                // Initial authenticator setup rotates the security stamp. Refresh only
+                // this password-verified setup session; MFA authorization still requires a new sign-in.
+                await signIn.RefreshSignInAsync(account);
             }
 
             var label = Uri.EscapeDataString(account.Email ?? "Platform Owner");
@@ -143,6 +147,9 @@ public static class AuthEndpoints
                 !await users.VerifyTwoFactorTokenAsync(account, TokenOptions.DefaultAuthenticatorProvider, code))
                 return Results.BadRequest(new { message = "Invalid authenticator code." });
 
+            // Keep enrollment, recovery codes and its audit event atomic.
+            // Password failure counters are written before this transaction.
+            await using var transaction = await db.Database.BeginTransactionAsync();
             var enabled = await users.SetTwoFactorEnabledAsync(account, true);
             if (!enabled.Succeeded)
                 return Results.Problem("Unable to enable authenticator.", statusCode: 503);
@@ -159,6 +166,7 @@ public static class AuthEndpoints
                 TargetId = account.Id
             });
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             await signIn.SignOutAsync();
             return Results.Ok(new { recoveryCodes });
         }).RequireAuthorization().RequireRateLimiting("mfa");
@@ -168,7 +176,7 @@ public static class AuthEndpoints
             SignInManager<AppUser> signIn, AppDbContext db, ILogger<Program> logger) =>
         {
             var account = await signIn.GetTwoFactorAuthenticationUserAsync();
-            if (account is null || !PlatformOwner.IsOwnerId(account.Id, configuration) ||
+            if (account is null || !account.IsActive || !PlatformOwner.IsOwnerId(account.Id, configuration) ||
                 !await users.GetTwoFactorEnabledAsync(account))
                 return Results.Unauthorized();
 
@@ -210,13 +218,35 @@ public static class AuthEndpoints
                 email = principal.Identity?.Name,
                 isPlatformOwner = PlatformOwner.IsConfiguredOwner(principal, configuration),
                 mfaVerified = PlatformOwner.IsOwner(principal, configuration),
-                globalCatalogueEnabled = RetailModule.PilotEnabled(environment)
+                globalCatalogueEnabled = RetailModule.ReleaseEnabled(environment, configuration)
             })).RequireAuthorization();
 
         group.MapPost("/logout", async (ClaimsPrincipal principal,
-            SignInManager<AppUser> signIn, ILogger<Program> logger) =>
+            SignInManager<AppUser> signIn, UserManager<AppUser> users,
+            IConfiguration configuration, ILogger<Program> logger) =>
         {
-            await signIn.SignOutAsync();
+            if (PlatformOwner.IsConfiguredOwner(principal, configuration))
+            {
+                var account = await users.GetUserAsync(principal);
+                if (account is null)
+                {
+                    await signIn.SignOutAsync();
+                    return Results.Unauthorized();
+                }
+
+                // Invalidate all previously issued platform sessions using the
+                // existing per-request security-stamp validation.
+                var revoked = await users.UpdateSecurityStampAsync(account);
+                await signIn.SignOutAsync();
+                if (!revoked.Succeeded)
+                {
+                    logger.LogWarning("Platform session revocation failed for user {UserId}", account.Id);
+                    return Results.Problem("Unable to revoke platform sessions. Sign in and retry.",
+                        statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
+            }
+            else
+                await signIn.SignOutAsync();
             logger.LogInformation("User {UserId} signed out",
                 principal.FindFirstValue(ClaimTypes.NameIdentifier));
             return Results.NoContent();

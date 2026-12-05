@@ -54,6 +54,12 @@ public static class StockPosting
                 x.SourceId == sourceId))
             return null;
 
+        // Protect every stock writer, including direct calls from receiving, transfers and returns.
+        // Product policy transitions remain disabled until historical and pending documents are safe.
+        if (!await db.RetailProducts.AsNoTracking().AnyAsync(x =>
+                x.BusinessId == businessId && x.Id == productId && x.InventoryMode == "StockManaged"))
+            return null;
+
         var balances = db.RetailStockBalances.Where(x => x.BusinessId == businessId &&
             x.LocationId == locationId && x.ProductId == productId);
         var before = await balances.AsNoTracking().SingleOrDefaultAsync();

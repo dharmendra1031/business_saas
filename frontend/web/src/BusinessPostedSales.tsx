@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { DashboardReportScope } from './ownerDashboardData'
 import { MasterLookup } from './LookupDialog'
 import { api, SessionExpiredError, type RetailDashboard } from './api'
 import CashReceipt, { type Receipt } from './CashReceipt'
@@ -6,7 +7,8 @@ import CashReceipt, { type Receipt } from './CashReceipt'
 interface Invoice {
   id: number; locationId: number; locationName?: string | null; customerId?: number | null;
   customerName?: string | null; total: number; currencyCode: string; postedAtUtc: string;
-  paymentMethod: 'Cash' | 'Credit'; status: 'Posted' | 'Partial return' | 'Returned'; printAvailable: boolean
+  creditDueDate?: string | null; paymentMethod: 'Cash' | 'Credit' | 'Mixed' | 'UPI'; status: 'Posted' | 'Partial return' | 'Returned'; printAvailable: boolean
+  paymentStatus?: 'Paid' | 'Partial' | 'Unpaid'; netSettledAmount?: number; outstanding?: number
 }
 interface PostedSalesPage {
   items: Invoice[]; total: number; pageSize: number; hasMore: boolean
@@ -14,10 +16,12 @@ interface PostedSalesPage {
 }
 const defaults = { locationId: 0, search: '', fromDate: '', toDate: '', payment: 'All', status: 'All' }
 
-export default function BusinessPostedSales({ dashboard, userId }: { dashboard: RetailDashboard; userId: number }) {
+export default function BusinessPostedSales({ dashboard, userId, initialScope }: { dashboard: RetailDashboard; userId: number; initialScope?: DashboardReportScope }) {
   const { business, locations } = dashboard
-  const [filters, setFilters] = useState(defaults)
-  const [applied, setApplied] = useState(defaults)
+  const [filters, setFilters] = useState(() => initialScope ? { ...defaults,
+    locationId: locations.some(x => x.id === initialScope.locationId) ? initialScope.locationId : 0,
+    fromDate: initialScope.date, toDate: initialScope.date } : defaults)
+  const [applied, setApplied] = useState(filters)
   const [page, setPage] = useState(1)
   const [reload, setReload] = useState(0)
   const [result, setResult] = useState<PostedSalesPage | null>(null)
@@ -29,7 +33,7 @@ export default function BusinessPostedSales({ dashboard, userId }: { dashboard: 
   const [returnNotice, setReturnNotice] = useState('')
   const invalidDate = !!filters.fromDate && !!filters.toDate && filters.fromDate > filters.toDate
   const base = `/businesses/${business.id}/cash-sales/business-receipts`
-  const invoicePdf = (invoice: Invoice) => invoice.paymentMethod === 'Credit'
+  const invoicePdf = (invoice: Invoice) => (invoice.paymentMethod === 'Credit' || !!invoice.creditDueDate)
     ? `/api/businesses/${business.id}/credit-sales/business-invoices/${invoice.id}/pdf?locationId=${invoice.locationId}`
     : `/api${base}/${invoice.id}/pdf?locationId=${invoice.locationId}`
   const change = <K extends keyof typeof defaults>(field: K, value: (typeof defaults)[K]) =>
@@ -55,7 +59,7 @@ export default function BusinessPostedSales({ dashboard, userId }: { dashboard: 
   useEffect(() => {
     if (!selected) return
     const controller = new AbortController()
-    const path = selected.paymentMethod === 'Credit'
+    const path = (selected.paymentMethod === 'Credit' || !!selected.creditDueDate)
       ? `/businesses/${business.id}/credit-sales/business-invoices/${selected.id}` : base + '/' + selected.id
     api<Receipt>(path + '?locationId=' + selected.locationId, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setReceipt(value) })
@@ -76,12 +80,12 @@ export default function BusinessPostedSales({ dashboard, userId }: { dashboard: 
     pdfPath={invoicePdf(selected)}
     timeZone={business.timeZoneId} backLabel="Back to receipts" onBack={closeReceipt} returnNotice={returnNotice}
     returnEstimate={dashboard.roleCode === 'Owner' ? {
-      path: selected.paymentMethod === 'Credit'
+      path: (selected.paymentMethod === 'Credit' || !!selected.creditDueDate)
         ? `/businesses/${business.id}/credit-sales/business-invoices/${receipt.id}` : base + '/' + receipt.id,
       productSearchPath: `/businesses/${business.id}/cash-sales/products`,
       locationId: selected.locationId, userId, canOperate: dashboard.canOperate,
-      businessId: business.id, registerRequired: selected.paymentMethod === 'Cash' && dashboard.cashRegisterRequired,
-      creditAdjustment: selected.paymentMethod === 'Credit',
+      businessId: business.id, registerRequired: dashboard.cashRegisterRequired,
+      creditAdjustment: (selected.paymentMethod === 'Credit' || !!selected.creditDueDate),
       onRecorded: (id, total) => {
         setReturnNotice(`Return #${id} recorded: ${receipt.currencyCode} ${total.toFixed(2)}.`)
         refreshReceipt()
@@ -139,15 +143,18 @@ export default function BusinessPostedSales({ dashboard, userId }: { dashboard: 
         </div>}
         {result.items.length === 0 ? <p>No matching invoices.</p> : <div className="table-responsive">
           <table className="table table-sm align-middle">
-            <thead><tr>{['Invoice', 'Posted', 'Location', 'Customer', 'Payment', 'Status'].map(x => <th scope="col" key={x}>{x}</th>)}
-              <th scope="col" className="text-end">Amount</th><th scope="col">Print</th></tr></thead>
+            <thead><tr>{['Invoice', 'Posted', 'Location', 'Customer', 'Payment', 'Payment status', 'Return status'].map(x => <th scope="col" key={x}>{x}</th>)}
+              <th scope="col" className="text-end">Amount</th><th scope="col" className="text-end">Net settled</th><th scope="col" className="text-end">Outstanding</th><th scope="col">Print</th></tr></thead>
             <tbody>{result.items.map(item => <tr key={item.id}>
               <td><button type="button" className="btn btn-link p-0" onClick={() => setSelected(item)}>Receipt #{item.id}</button></td>
               <td>{new Date(item.postedAtUtc).toLocaleString(undefined, { timeZone: business.timeZoneId })}</td>
               <td>{item.locationName || locations.find(x => x.id === item.locationId)?.name || '—'}</td>
               <td>{item.customerName || (item.customerId ? 'Customer #' + item.customerId : 'Walk-in')}</td>
-              <td>{item.paymentMethod}</td><td>{item.status}</td>
+              <td>{item.paymentMethod}</td>
+              <td>{item.paymentStatus ?? '—'}</td><td>{item.status}</td>
               <td className="text-end text-nowrap">{item.currencyCode} {item.total.toFixed(2)}</td>
+              <td className="text-end text-nowrap">{item.netSettledAmount == null ? '—' : item.netSettledAmount.toFixed(2)}</td>
+              <td className="text-end text-nowrap">{item.outstanding == null ? '—' : item.outstanding.toFixed(2)}</td>
               <td>{item.printAvailable && <a className="btn btn-sm btn-outline-secondary" aria-label={'Print receipt ' + item.id}
                   href={invoicePdf(item)} target="_blank" rel="noopener noreferrer">Print</a>}</td>
             </tr>)}</tbody>

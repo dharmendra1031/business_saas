@@ -4,6 +4,7 @@ import {
   RefreshCw, ShieldCheck, Wrench
 } from 'lucide-react'
 import { api, post, SessionExpiredError } from './api'
+import PlatformBusinessSubtypes from './PlatformBusinessSubtypes'
 
 export type AvailabilityView = 'types' | 'modules' | 'maintenance' | 'announcements'
 type ReleaseState = 'Available' | 'Coming Soon' | 'Under Construction' | 'Paused' | 'Retired'
@@ -19,10 +20,10 @@ const releaseStates: { state: ReleaseState; summary: string }[] = [
 
 
 const viewDetails = {
-  types: { title: 'Business Type Availability', description: 'Control which verticals can be offered when the real release-policy service is integrated.', Icon: Building2 },
+  types: { title: 'Business Type Availability', description: 'Control which installed business types can accept new provisioning.', Icon: Building2 },
   modules: { title: 'Module Release Status', description: 'Control installed modules with audited server-side write gates.', Icon: Package },
-  maintenance: { title: 'Maintenance Management', description: 'Design planned maintenance by scope, operating mode and a precise time window.', Icon: Wrench },
-  announcements: { title: 'Announcements & Status Messages', description: 'Prepare visible update notices without pretending they are published.', Icon: Megaphone }
+  maintenance: { title: 'Maintenance Management', description: 'Schedule global maintenance with a defined operating mode and time window.', Icon: Wrench },
+  announcements: { title: 'Announcements & Status Messages', description: 'Publish time-limited public platform notices.', Icon: Megaphone }
 } as const
 
 function StateBadge({ state }: { state: ReleaseState }) {
@@ -31,7 +32,7 @@ function StateBadge({ state }: { state: ReleaseState }) {
 }
 
 type TypeControl = { id: number; code: string; name: string; isSupported: boolean;
-  releaseState: ReleaseState; releaseRevision: number; canProvision: boolean }
+  releaseState: ReleaseState; releaseRevision: number; canProvision: boolean; canRelease?: boolean; releaseScope?: string | null }
 
 function BusinessTypePreview() {
   const [types, setTypes] = useState<TypeControl[]>([])
@@ -40,6 +41,7 @@ function BusinessTypePreview() {
   const [reason, setReason] = useState('')
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -51,7 +53,9 @@ function BusinessTypePreview() {
   useEffect(() => {
     let active = true
     setLoading(true)
+    setLoadFailed(false)
     setError('')
+    setNotice('')
     api<TypeControl[]>('/platform/business-type-controls')
       .then(rows => {
         if (!active) return
@@ -61,6 +65,7 @@ function BusinessTypePreview() {
       .catch(cause => {
         if (!active || cause instanceof SessionExpiredError) return
         setTypes([])
+        setLoadFailed(true)
         setError(cause instanceof Error ? cause.message : 'Unable to load business type policies.')
       })
       .finally(() => { if (active) setLoading(false) })
@@ -72,20 +77,28 @@ function BusinessTypePreview() {
   }, [selected, current?.releaseRevision])
 
   async function save() {
-    if (!current || saving || desiredStatus === current.releaseState || reason.trim().length < 10) return
+    if (!current || saving || loading || loadFailed || desiredStatus === current.releaseState || reason.trim().length < 10) return
     setSaving(true)
     setError('')
     setNotice('')
+    let writeAcknowledged = false
     try {
       await post(`/platform/business-type-controls/${current.code}/release`, {
         state: desiredStatus, expectedRevision: current.releaseRevision, reason: reason.trim()
       })
+      writeAcknowledged = true
+      const rows = await api<TypeControl[]>('/platform/business-type-controls')
+      const verified = rows.find(x => x.id === current.id)
+      setTypes(rows)
+      if (!verified || verified.releaseState !== desiredStatus || verified.releaseRevision !== current.releaseRevision + 1)
+        throw new Error('Saved policy could not be confirmed. Refresh and review the latest state.')
       setReason('')
       setNotice(`${current.name} release policy saved and audited.`)
-      setReload(x => x + 1)
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to save release policy.')
+        setError(writeAcknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to save release policy.'} Refresh before retrying.`)
     } finally { setSaving(false) }
   }
 
@@ -105,13 +118,14 @@ function BusinessTypePreview() {
             placeholder="Filter by name or code" maxLength={80} value={search}
             onChange={event => setSearch(event.target.value)} />
           <button className="btn btn-outline-secondary btn-sm" type="button"
-            disabled={loading} onClick={() => setReload(n => n + 1)} aria-label="Refresh business types">
+            disabled={loading || saving} onClick={() => setReload(n => n + 1)} aria-label="Refresh business types">
             <RefreshCw size={16} /></button>
         </div>
         {loading ? <p className="release-empty" role="status">Loading policies…</p> :
+          loadFailed ? <p className="release-empty">Policy verification required. Refresh business types.</p> :
           visible.length === 0 ? <p className="release-empty">No matching business types.</p> :
           <div className="release-type-list">{visible.map(type => <button key={type.id}
-            type="button" onClick={() => { setSelected(type.id); setNotice(''); setReason('') }}
+            type="button" disabled={saving || loading || loadFailed} onClick={() => { setSelected(type.id); setNotice(''); setReason('') }}
             className={`release-type-item${type.id === selected ? ' is-selected' : ''}`}
             aria-pressed={type.id === selected}>
             <span className="release-type-symbol"><Building2 size={19} /></span>
@@ -124,12 +138,12 @@ function BusinessTypePreview() {
         <div className="release-panel-heading"><h3>Release Policy</h3><span>Server enforced</span></div>
         {current ? <>
           <div className="release-selected"><strong>{current.name}</strong>
-            <small>{current.code} · v{current.releaseRevision}</small></div>
+            <small>{current.code} · v{current.releaseRevision}{current.releaseScope ? ' · ' + current.releaseScope : ''}</small></div>
           <label className="form-label" htmlFor="release-type-status">New business availability</label>
           <select id="release-type-status" className="form-select" value={desiredStatus}
-            disabled={saving} onChange={event => setDesiredStatus(event.target.value as ReleaseState)}>
+            disabled={saving || loading || loadFailed} onChange={event => setDesiredStatus(event.target.value as ReleaseState)}>
             {releaseStates.map(entry => <option key={entry.state} value={entry.state}
-              disabled={entry.state === 'Available' && (!current.isSupported || current.code !== 'RETAIL')}>
+              disabled={entry.state === 'Available' && !(current.canRelease ?? (current.isSupported && current.code === 'RETAIL'))}>
               {entry.state}</option>)}
           </select>
           <div className="release-preview-card">
@@ -140,10 +154,10 @@ function BusinessTypePreview() {
           </div>
           <label className="form-label mt-3" htmlFor="release-type-reason">Reason for change</label>
           <textarea id="release-type-reason" className="form-control" rows={2}
-            maxLength={200} value={reason} onChange={event => setReason(event.target.value)}
+            maxLength={200} value={reason} disabled={saving || loading || loadFailed} onChange={event => setReason(event.target.value)}
             placeholder="Explain the release change for the audit log" />
           <button type="button" className="btn btn-primary mt-2"
-            disabled={saving || desiredStatus === current.releaseState || reason.trim().length < 10}
+            disabled={saving || loading || loadFailed || desiredStatus === current.releaseState || reason.trim().length < 10}
             onClick={() => void save()}>{saving ? 'Saving…' : 'Apply release policy'}</button>
         </> : <p className="release-empty">Choose a business type to manage its availability.</p>}
       </section>
@@ -162,18 +176,27 @@ function ModuleReleasePreview() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [reload, setReload] = useState(0)
   const current = modules.find(x => x.code === selected)
   useEffect(() => {
     let active = true
+    setLoading(true)
+    setLoadFailed(false)
+    setError('')
+    setNotice('')
     api<ModuleControl[]>('/platform/module-controls').then(items => {
       if (!active) return
       setModules(items)
       setSelected(previous => items.some(x => x.code === previous) ? previous : items[0]?.code ?? '')
     }).catch(cause => {
-      if (active && !(cause instanceof SessionExpiredError))
+      if (active && !(cause instanceof SessionExpiredError)) {
+        setModules([])
+        setLoadFailed(true)
         setError(cause instanceof Error ? cause.message : 'Unable to load module policies.')
-    })
+      }
+    }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [reload])
   useEffect(() => {
@@ -181,18 +204,26 @@ function ModuleReleasePreview() {
   }, [selected, current?.revision])
 
   async function save() {
-    if (!current || busy || reason.trim().length < 10 || desiredStatus === current.releaseState) return
+    if (!current || busy || loading || loadFailed || reason.trim().length < 10 || desiredStatus === current.releaseState) return
     setBusy(true); setError(''); setNotice('')
+    let writeAcknowledged = false
     try {
       await post(`/platform/module-controls/${current.code}/release`, {
         state: desiredStatus, expectedRevision: current.revision, reason: reason.trim()
       })
+      writeAcknowledged = true
+      const items = await api<ModuleControl[]>('/platform/module-controls')
+      const verified = items.find(x => x.code === current.code)
+      setModules(items)
+      if (!verified || verified.releaseState !== desiredStatus || verified.revision !== current.revision + 1)
+        throw new Error('Saved policy could not be confirmed. Refresh and review the latest state.')
       setReason('')
       setNotice(`${current.name} release policy applied. New writes now follow the published state.`)
-      setReload(n => n + 1)
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to update the module policy.')
+        setError(writeAcknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to update the module policy.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
 
@@ -207,16 +238,21 @@ function ModuleReleasePreview() {
     <div className="release-layout">
       <section className="release-list" aria-label="Installed module registry">
         <div className="release-panel-heading"><h3>Module Families</h3><span>Server registry</span></div>
-        <div className="release-type-list">{modules.map(module => <button key={module.code}
+        <button type="button" className="btn btn-outline-secondary btn-sm mb-2" disabled={busy || loading}
+          onClick={() => setReload(n => n + 1)} aria-label="Refresh module policies"><RefreshCw size={16} /> Refresh</button>
+        {loading ? <p className="release-empty" role="status">Loading policies…</p> :
+          loadFailed ? <p className="release-empty">Policy verification required. Refresh module policies.</p> :
+          modules.length === 0 ? <p className="release-empty">No modules registered.</p> :
+          <div className="release-type-list">{modules.map(module => <button key={module.code}
           type="button" className={`release-type-item${selected === module.code ? ' is-selected' : ''}`}
-          aria-pressed={selected === module.code}
+          aria-pressed={selected === module.code} disabled={busy || loading || loadFailed}
           onClick={() => { setSelected(module.code); setReason(''); setNotice('') }}>
           <span className="release-type-symbol"><Package size={18} /></span>
           <span><strong>{module.name}</strong>
             <small>{module.code} · {module.releaseState}
               {!module.installed ? ' · Not installed' : module.canOperate ? ' · Writes enabled' : ' · Writes blocked'}</small>
           </span>
-          <ChevronRight size={17} /></button>)}</div>
+          <ChevronRight size={17} /></button>)}</div>}
       </section>
       <section className="release-editor" aria-label="Module release policy">
         <div className="release-panel-heading"><h3>Module Policy</h3><span>Server enforced</span></div>
@@ -225,22 +261,23 @@ function ModuleReleasePreview() {
             <small>{current.code} · Revision {current.revision}</small></div>
           <label className="form-label" htmlFor="release-module-status">Module state</label>
           <select className="form-select" id="release-module-status" value={desiredStatus}
-            disabled={busy} onChange={event => setDesiredStatus(event.target.value as ReleaseState)}>
+            disabled={busy || loading || loadFailed} onChange={event => setDesiredStatus(event.target.value as ReleaseState)}>
             {releaseStates.map(entry => <option key={entry.state} value={entry.state}
               disabled={entry.state === 'Available' && !current.installed}>{entry.state}</option>)}
           </select>
           <div className="release-preview-card">
             <span className="release-preview-label"><Eye size={14} /> Current: {current.releaseState}</span>
             <StateBadge state={desiredStatus} />
-            <p>{releaseStates.find(x => x.state === desiredStatus)?.summary}</p>
+            <p>{desiredStatus === 'Available' ? 'Allow mapped writes after server checks.' :
+              'Block mapped new writes; existing records remain available subject to authorization.'}</p>
             <small>New operations require the module, an active subscription and correct user permissions.</small>
           </div>
           <label className="form-label mt-3" htmlFor="release-module-reason">Audit reason</label>
           <textarea id="release-module-reason" className="form-control" rows={2} maxLength={200}
-            value={reason} onChange={event => setReason(event.target.value)}
+            value={reason} disabled={busy || loading || loadFailed} onChange={event => setReason(event.target.value)}
             placeholder="Why is this module changing state?" />
           <button type="button" className="btn btn-primary mt-2"
-            disabled={busy || reason.trim().length < 10 || desiredStatus === current.releaseState}
+            disabled={busy || loading || loadFailed || reason.trim().length < 10 || desiredStatus === current.releaseState}
             onClick={() => void save()}>{busy ? 'Saving…' : 'Apply module policy'}</button>
         </> : <p className="release-empty">No modules registered.</p>}
       </section>
@@ -255,8 +292,30 @@ type AnnouncementRow = { id: number; level: string; title: string; message: stri
 
 function utc(value: string): string { return new Date(value).toISOString() }
 
+// Local display clock, only while the relevant Super Admin history is open.
+function useHistoryClock() {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const tick = () => setNow(Date.now())
+    const timer = window.setInterval(tick, 1000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+  return now
+}
+
+function windowStatus(row: { startUtc: string; endUtc: string }, now: number) {
+  const start = Date.parse(row.startUtc), end = Date.parse(row.endUtc)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 'Time unavailable'
+  return now >= end ? 'Expired' : now < start ? 'Scheduled' : 'Active'
+}
+
 function MaintenancePreview() {
   const [rows, setRows] = useState<MaintenanceRow[]>([])
+  const now = useHistoryClock()
   const [mode, setMode] = useState<'NoticeOnly' | 'ReadOnly' | 'Unavailable'>('NoticeOnly')
   const [title, setTitle] = useState('Scheduled platform update')
   const [message, setMessage] = useState('We are updating this service. Please check back shortly.')
@@ -267,44 +326,71 @@ function MaintenancePreview() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   useEffect(() => {
     let active = true
+    setLoading(true); setLoadFailed(false); setError(''); setNotice('')
     api<MaintenanceRow[]>('/platform/maintenance').then(data => {
       if (active) setRows(data)
     }).catch(cause => {
-      if (active && !(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to read maintenance history.')
-    })
+      if (!active) return
+      setRows([]); setLoadFailed(true)
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Unable to load maintenance history.')
+    }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [reload])
 
   const validRange = starts !== '' && ends !== '' && Date.parse(starts) < Date.parse(ends) &&
     Date.parse(ends) - Date.parse(starts) <= 24 * 60 * 60 * 1000
   async function save() {
-    if (busy || !validRange) return
+    if (busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
+      message.trim().length < 10 || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
-      await post('/platform/maintenance', {
+      const request = {
         mode, title: title.trim(), message: message.trim(), reason: reason.trim(),
         startUtc: utc(starts), endUtc: utc(ends)
-      })
-      setNotice('Maintenance window scheduled and audited. The server will enforce it at the selected time.')
-      setReason(''); setReload(x => x + 1)
+      }
+      const saved = await post<MaintenanceRow>('/platform/maintenance', request)
+      acknowledged = true
+      const data = await api<MaintenanceRow[]>('/platform/maintenance')
+      const confirmed = data.find(x => x.id === saved.id)
+      setRows(data)
+      if (!confirmed || confirmed.isCancelled || confirmed.mode !== request.mode ||
+        confirmed.title !== request.title || confirmed.message !== request.message ||
+        Date.parse(confirmed.startUtc) !== Date.parse(request.startUtc) ||
+        Date.parse(confirmed.endUtc) !== Date.parse(request.endUtc))
+        throw new Error('Saved record could not be confirmed.')
+      setNotice('Maintenance window scheduled, verified and audited.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to schedule maintenance.')
+        setError(acknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to save.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
   async function cancel(id: number) {
-    if (busy || reason.trim().length < 10) return
+    if (busy || loading || loadFailed || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
       await post(`/platform/maintenance/${id}/cancel`, { reason: reason.trim() })
-      setNotice('Maintenance cancelled. The policy no longer blocks tenant operations.')
-      setReason(''); setReload(x => x + 1)
+      acknowledged = true
+      const data = await api<MaintenanceRow[]>('/platform/maintenance')
+      setRows(data)
+      if (!data.some(x => x.id === id && x.isCancelled))
+        throw new Error('Updated record could not be confirmed.')
+      setNotice('Maintenance cancellation verified.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to cancel maintenance.')
+        setError(acknowledged ? 'Update acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to update.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
 
@@ -346,19 +432,24 @@ function MaintenancePreview() {
         </div>
         <p className="release-input-hint">Windows must begin within 30 days and last no longer than 24 hours. UTC is calculated from the browser's local time.</p>
         <button type="button" className="btn btn-primary"
-          disabled={busy || !validRange || title.trim().length < 3 ||
+          disabled={busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
             message.trim().length < 10 || reason.trim().length < 10}
           onClick={() => void save()}>{busy ? 'Saving…' : 'Schedule maintenance'}</button>
       </section>
       <aside className="release-editor" aria-label="Maintenance window history">
         <div className="release-panel-heading"><h3>Maintenance History</h3><span>Latest 30</span></div>
-        {rows.length === 0 ? <p>No maintenance windows scheduled.</p> : rows.map(row =>
+        <button type="button" className="btn btn-outline-secondary btn-sm mb-2"
+          disabled={busy || loading} onClick={() => setReload(n => n + 1)}
+          aria-label="Refresh maintenance history"><RefreshCw size={16} /> Refresh</button>
+        {loading ? <p role="status">Loading history…</p> :
+          loadFailed ? <p>History verification required. Refresh before making changes.</p> :
+          rows.length === 0 ? <p>No maintenance windows scheduled.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong>
-            <p>{row.mode} · {row.isCancelled ? 'Cancelled' : 'Scheduled / time-limited'}</p>
+            <p>{row.mode} · {row.isCancelled ? 'Cancelled' : windowStatus(row, now)}</p>
             <small>{new Date(row.startUtc).toLocaleString()} — {new Date(row.endUtc).toLocaleString()}</small>
             {!row.isCancelled && <button type="button" className="btn btn-outline-danger btn-sm mt-2"
-              disabled={busy || reason.trim().length < 10}
+              disabled={busy || loading || loadFailed || reason.trim().length < 10}
               onClick={() => void cancel(row.id)}>Cancel window</button>}
           </div>)}
       </aside>
@@ -368,6 +459,7 @@ function MaintenancePreview() {
 
 function AnnouncementsPreview() {
   const [rows, setRows] = useState<AnnouncementRow[]>([])
+  const now = useHistoryClock()
   const [level, setLevel] = useState<NoticeLevel>('Information')
   const [title, setTitle] = useState('Platform update')
   const [message, setMessage] = useState('We have an update to share.')
@@ -378,43 +470,70 @@ function AnnouncementsPreview() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
   useEffect(() => {
     let active = true
+    setLoading(true); setLoadFailed(false); setError(''); setNotice('')
     api<AnnouncementRow[]>('/platform/announcements').then(data => {
       if (active) setRows(data)
     }).catch(cause => {
-      if (active && !(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to load announcements.')
-    })
+      if (!active) return
+      setRows([]); setLoadFailed(true)
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Unable to load announcements history.')
+    }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [reload])
   const validRange = starts !== '' && ends !== '' && Date.parse(starts) < Date.parse(ends) &&
     Date.parse(ends) - Date.parse(starts) <= 24 * 60 * 60 * 1000
   async function publish() {
-    if (!validRange || busy) return
+    if (busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
+      message.trim().length < 10 || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
-      await post('/platform/announcements', {
+      const request = {
         level, title: title.trim(), message: message.trim(), reason: reason.trim(),
         startUtc: utc(starts), endUtc: utc(ends)
-      })
-      setNotice('Announcement published with its scheduled window. Visitor banners show only while active.')
-      setReason(''); setReload(x => x + 1)
+      }
+      const saved = await post<AnnouncementRow>('/platform/announcements', request)
+      acknowledged = true
+      const data = await api<AnnouncementRow[]>('/platform/announcements')
+      const confirmed = data.find(x => x.id === saved.id)
+      setRows(data)
+      if (!confirmed || confirmed.isArchived || confirmed.level !== request.level ||
+        confirmed.title !== request.title || confirmed.message !== request.message ||
+        Date.parse(confirmed.startUtc) !== Date.parse(request.startUtc) ||
+        Date.parse(confirmed.endUtc) !== Date.parse(request.endUtc))
+        throw new Error('Saved record could not be confirmed.')
+      setNotice('Announcement published, verified and audited.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to publish the announcement.')
+        setError(acknowledged ? 'Save acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to save.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
   async function archive(id: number) {
-    if (busy || reason.trim().length < 10) return
+    if (busy || loading || loadFailed || reason.trim().length < 10) return
     setBusy(true); setError(''); setNotice('')
+    let acknowledged = false
     try {
       await post(`/platform/announcements/${id}/archive`, { reason: reason.trim() })
-      setNotice('Announcement archived and removed from the live status feed.')
-      setReason(''); setReload(x => x + 1)
+      acknowledged = true
+      const data = await api<AnnouncementRow[]>('/platform/announcements')
+      setRows(data)
+      if (!data.some(x => x.id === id && x.isArchived))
+        throw new Error('Updated record could not be confirmed.')
+      setNotice('Announcement archival verified.')
+      setReason('')
     } catch (cause) {
+      setLoadFailed(true)
       if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to archive announcement.')
+        setError(acknowledged ? 'Update acknowledged, but readback could not be verified. Refresh before retrying.' :
+          `${cause instanceof Error ? cause.message : 'Unable to update.'} Refresh before retrying.`)
     } finally { setBusy(false) }
   }
 
@@ -451,18 +570,23 @@ function AnnouncementsPreview() {
               value={reason} onChange={event => setReason(event.target.value)} /></div>
         </div>
         <button type="button" className="btn btn-primary mt-2"
-          disabled={busy || !validRange || title.trim().length < 3 ||
+          disabled={busy || loading || loadFailed || !validRange || title.trim().length < 3 ||
             message.trim().length < 10 || reason.trim().length < 10}
           onClick={() => void publish()}>{busy ? 'Publishing…' : 'Publish announcement'}</button>
       </section>
       <aside className="release-editor" aria-label="Announcement history">
         <div className="release-panel-heading"><h3>Announcements</h3><span>Latest 30</span></div>
-        {rows.length === 0 ? <p>No published notices.</p> : rows.map(row =>
+        <button type="button" className="btn btn-outline-secondary btn-sm mb-2"
+          disabled={busy || loading} onClick={() => setReload(n => n + 1)}
+          aria-label="Refresh announcements history"><RefreshCw size={16} /> Refresh</button>
+        {loading ? <p role="status">Loading history…</p> :
+          loadFailed ? <p>History verification required. Refresh before making changes.</p> :
+          rows.length === 0 ? <p>No published notices.</p> : rows.map(row =>
           <div className="release-preview-card" key={row.id}>
             <strong>{row.title}</strong><p>{row.message}</p>
-            <small>{row.level} · {row.isArchived ? 'Archived' : 'Scheduled / published'} · {new Date(row.startUtc).toLocaleString()}</small>
+            <small>{row.level} · {row.isArchived ? 'Archived' : windowStatus(row, now)} · {new Date(row.startUtc).toLocaleString()} — {new Date(row.endUtc).toLocaleString()}</small>
             {!row.isArchived && <button type="button" className="btn btn-outline-secondary btn-sm mt-2"
-              disabled={busy || reason.trim().length < 10}
+              disabled={busy || loading || loadFailed || reason.trim().length < 10}
               onClick={() => void archive(row.id)}>Archive</button>}
           </div>)}
       </aside>
@@ -471,6 +595,7 @@ function AnnouncementsPreview() {
 }
 
 export default function PlatformAvailabilityPreview({ view }: { view: AvailabilityView }) {
+  const [manageSubtypes, setManageSubtypes] = useState(false)
   const definition = viewDetails[view]
   const Icon = definition.Icon
   return <div className="platform-release-controls">
@@ -478,7 +603,12 @@ export default function PlatformAvailabilityPreview({ view }: { view: Availabili
       <span className="platform-preview-panel-icon"><Icon size={20} /></span>
       <div><h2>{definition.title}</h2><p>{definition.description}</p></div>
     </div>
-    {view === 'types' && <BusinessTypePreview />}
+    {view === 'types' && <>
+      <button type="button" className="btn btn-outline-secondary btn-sm mb-3" onClick={() => setManageSubtypes(value => !value)}>
+        {manageSubtypes ? 'Back to business type availability' : 'Manage business subtypes'}
+      </button>
+      {manageSubtypes ? <PlatformBusinessSubtypes /> : <BusinessTypePreview />}
+    </>}
     {view === 'modules' && <ModuleReleasePreview />}
     {view === 'maintenance' && <MaintenancePreview />}
     {view === 'announcements' && <AnnouncementsPreview />}

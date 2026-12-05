@@ -51,7 +51,9 @@ interface PaymentPage {
 interface ReconciliationRow {
   id: number
   paymentRequestId: number
-  providerPaymentId: string
+  providerPaymentId: string | null
+  paymentMethod?: 'Cash' | 'Razorpay'
+  cashReceiptReference?: string | null
   businessId: number
   businessName: string
   amount: number
@@ -93,6 +95,8 @@ function paymentStatusLabel(status: string | null): string {
     case 'OrderUncertain': return 'Gateway reconciliation required'
     case 'Captured': return 'Captured — verified'
     case 'CapturedReview': return 'Captured — needs review'
+    case 'CashCaptured': return 'Cash received — recorded'
+    case 'CashReview': return 'Cash received — needs review'
     default: return status ? `Status: ${status}` : 'Payment not requested'
   }
 }
@@ -139,6 +143,9 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [reason, setReason] = useState('')
   const [preview, setPreview] = useState<BillingPreview | null>(null)
   const [requestKey, setRequestKey] = useState('')
+  const [collectionMode, setCollectionMode] = useState<'online' | 'cash' | 'draft'>('online')
+  const [collectionStarted, setCollectionStarted] = useState(false)
+  const [historyTab, setHistoryTab] = useState<'billing' | 'payments' | 'reconciliation'>('billing')
   const [page, setPage] = useState(1)
   const [paymentPage, setPaymentPage] = useState(1)
   const [reconciliationPage, setReconciliationPage] = useState(1)
@@ -150,6 +157,10 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [reconcileOrderId, setReconcileOrderId] = useState('')
   const [reconcileReason, setReconcileReason] = useState('')
   const [selectedDraftId, setSelectedDraftId] = useState<number | null>(null)
+  const [cashRequest, setCashRequest] = useState<PaymentRequest | null>(null)
+  const [cashReference, setCashReference] = useState('')
+  const [cashAmount, setCashAmount] = useState('')
+  const [cashReason, setCashReason] = useState('')
   const [paymentReason, setPaymentReason] = useState('')
   const [paymentKey, setPaymentKey] = useState('')
   const [loading, setLoading] = useState(true)
@@ -160,7 +171,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
   const [paymentLoadError, setPaymentLoadError] = useState('')
   const [reconciliationLoadError, setReconciliationLoadError] = useState('')
   const actionDialog = useRef<HTMLDialogElement>(null)
-  const actionOpen = preview !== null || selectedDraftId !== null || reconcileRequestId !== null
+  const actionOpen = preview !== null || selectedDraftId !== null || reconcileRequestId !== null || cashRequest !== null
 
   useLayoutEffect(() => {
     if (!actionOpen) return
@@ -176,8 +187,11 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     previewGeneration.current++
     setPreview(null)
     setRequestKey('')
+    setCollectionMode('online')
+    setCollectionStarted(false)
     setReason('')
     setSelectedDraftId(null)
+    setCashRequest(null)
     setPaymentReason('')
     setPaymentKey('')
     setReconcileRequestId(null)
@@ -188,22 +202,32 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     setNotice('')
   }, [businessId])
 
+  // The selected history register is the only one loaded. Hidden registers
+  // cannot generate requests on entry, refresh, or payment confirmation.
   useEffect(() => {
+    if (historyTab !== 'billing') { setLoading(false); return }
     setLoading(true)
     return readRegister<BillingPage>(`/platform/billing/drafts?page=${page}`,
       setRecords, setDraftLoadError, () => setLoading(false))
-  }, [page, reload])
+  }, [historyTab, page, reload])
 
-  useEffect(() => readRegister<PaymentPage>(`/platform/billing/payment-requests?page=${paymentPage}`,
-    setPayments, setPaymentLoadError), [paymentPage, reload])
+  useEffect(() => {
+    if (historyTab !== 'payments') return
+    return readRegister<PaymentPage>(`/platform/billing/payment-requests?page=${paymentPage}`,
+      setPayments, setPaymentLoadError)
+  }, [historyTab, paymentPage, reload])
 
-  useEffect(() => readRegister<ReconciliationPage>(`/platform/billing/reconciliation?page=${reconciliationPage}`,
-    setReconciliation, setReconciliationLoadError), [reconciliationPage, reload])
+  useEffect(() => {
+    if (historyTab !== 'reconciliation') return
+    return readRegister<ReconciliationPage>(`/platform/billing/reconciliation?page=${reconciliationPage}`,
+      setReconciliation, setReconciliationLoadError)
+  }, [historyTab, reconciliationPage, reload])
 
   function clearPreview() {
     previewGeneration.current++
     setPreview(null)
     setRequestKey('')
+    setCollectionStarted(false)
     setNotice('')
   }
 
@@ -213,6 +237,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     clearPreview()
     setReason('')
     setSelectedDraftId(null)
+    setCashRequest(null)
     setPaymentReason('')
     setPaymentKey('')
     setReconcileRequestId(null)
@@ -241,6 +266,10 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
           businessIdRef.current !== expectedBusinessId) return
       setPreview(result)
       setRequestKey(operationKey())
+      setCollectionMode('online')
+      setCollectionStarted(false)
+      setCashReference('')
+      setReason('')
     } catch (cause) {
       if (generation === previewGeneration.current &&
           businessIdRef.current === expectedBusinessId && !(cause instanceof SessionExpiredError))
@@ -253,9 +282,12 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
 
   async function createDraft(event: FormEvent) {
     event.preventDefault()
-    if (!preview || !requestKey || busy) return
+    if (!preview || !requestKey || busy || reason.trim().length < 10 ||
+      (collectionMode === 'cash' && cashReference.trim().length < 3)) return
     setBusy(true)
+    setCollectionStarted(true)
     setError('')
+    let completedStep = ''
     try {
       const result = await post<{ id: number; alreadyExists: boolean }>('/platform/billing/drafts', {
         businessId: preview.businessId,
@@ -265,15 +297,39 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
         requestKey,
         reason: reason.trim()
       })
-      setNotice(`Billing draft #${result.id} ${result.alreadyExists ? 'already exists' : 'created'}; no payment or invoice posted.`)
+      completedStep = `Billing draft #${result.id} saved.`
+      if (collectionMode === 'draft') {
+        setNotice(`${completedStep} No payment or invoice posted.`)
+      } else {
+        // Both existing write endpoints are idempotent with this stable key.
+        // A retry after a lost response resumes the same draft and request.
+        const prepared = await post<{ id: number; alreadyExists: boolean; status: string }>(
+          `/platform/billing/drafts/${result.id}/payment-requests`, {
+            requestKey, reason: reason.trim()
+          })
+        completedStep = `Payment request #${prepared.id} saved.`
+        if (collectionMode === 'cash') {
+          const receipt = await post<{ id: number; status: string; alreadyExists: boolean }>(
+            `/platform/billing/payment-requests/${prepared.id}/record-cash`, {
+              amount: preview.amount, receiptReference: cashReference.trim(), reason: reason.trim()
+            })
+          setNotice(`Cash receipt #${receipt.id} recorded. ${paymentStatusLabel(receipt.status)}.`)
+        } else {
+          setNotice(`Payment request #${prepared.id} — ${paymentStatusLabel(prepared.status)}. No new money collected by preparation.`)
+        }
+      }
       setPreview(null)
       setRequestKey('')
+      setCollectionStarted(false)
       setReason('')
       setReload(value => value + 1)
       setPage(1)
     } catch (cause) {
-      if (!(cause instanceof SessionExpiredError))
-        setError(cause instanceof Error ? cause.message : 'Unable to create billing draft.')
+      if (!(cause instanceof SessionExpiredError)) {
+        const message = cause instanceof Error ? cause.message : 'Unable to finish subscription payment.'
+        setError([completedStep, message, 'Retry here with the same details, or close and refresh the existing billing records.'].filter(Boolean).join(' '))
+        setReload(value => value + 1)
+      }
     } finally {
       setBusy(false)
     }
@@ -311,6 +367,35 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
     }
   }
 
+  function openCash(item: PaymentRequest) {
+    setCashRequest(item)
+    setCashReference('')
+    setCashAmount(item.amount.toFixed(2))
+    setCashReason('')
+    setError('')
+    setNotice('')
+  }
+
+  async function recordCash(event: FormEvent) {
+    event.preventDefault()
+    if (!cashRequest || busy || Number(cashAmount) !== cashRequest.amount ||
+      cashReference.trim().length < 3 || cashReason.trim().length < 10) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await post<{ id: number; status: string; alreadyExists: boolean }>(
+        `/platform/billing/payment-requests/${cashRequest.id}/record-cash`, {
+          amount: Number(cashAmount), receiptReference: cashReference.trim(), reason: cashReason.trim()
+        })
+      setNotice(`Cash receipt #${result.id} recorded. ${paymentStatusLabel(result.status)}.`)
+      setCashRequest(null)
+      setReload(value => value + 1)
+    } catch (cause) {
+      if (!(cause instanceof SessionExpiredError))
+        setError(cause instanceof Error ? cause.message : 'Cash recording failed. Check the existing receipt before retrying.')
+    } finally { setBusy(false) }
+  }
+
   async function reconcileOrder(event: FormEvent) {
     event.preventDefault()
     if (!reconcileRequestId || !reconcileOrderId.trim() || busy) return
@@ -336,19 +421,17 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
 
   return <>
     <section className="content-section">
-      <h2>Create Billing Draft</h2>
-      <p className="text-secondary small">
-        Prepare an internal price snapshot from a published plan. This is not a tax invoice,
-        payable demand, or verified payment. It does not activate subscriptions.
-      </p>
+      <h2>Subscription Payment</h2>
+      <p className="text-secondary small">Choose business, period and payment method.</p>
       {notice && <div className="alert alert-success" role="status">{notice}</div>}
       {!actionOpen && error && <div className="alert alert-danger" role="alert">{error}</div>}
       <form onSubmit={event => void loadPreview(event)}>
         <div className="row g-3 align-items-end">
           <div className="col-12 col-sm-4">
-            <p className="mb-1">{business?.name ?? 'Select a business to prepare billing.'}</p>
+            <label className="form-label d-block mb-1">Business</label>
+            <p className="mb-1">{business?.name ?? 'No business selected'}</p>
             <button className="btn btn-outline-secondary" type="button" disabled={busy} onClick={onChooseBusiness}>
-              {business ? 'Change business' : 'Find business by name'}</button>
+              {business ? 'Change' : 'Select Business'}</button>
           </div>
           <div className="col-12 col-sm-3">
             <label className="form-label" htmlFor="billing-cycle">Billing cycle</label>
@@ -369,7 +452,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
           </div>
           <div className="col-12 col-sm-2">
             <button className="btn btn-outline-primary w-100" type="submit" disabled={busy || !businessId}>
-              {busy ? 'Loading…' : 'Preview Terms'}
+              {busy ? 'Loading…' : 'Continue'}
             </button>
           </div>
         </div>
@@ -377,7 +460,14 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
 
     </section>
 
-    <section className="content-section mt-3">
+    <div className="platform-preview-tabs mt-3" role="group" aria-label="Subscription history">
+      {([['billing', 'Billing History'], ['payments', 'Payment Requests'],
+        ['reconciliation', 'Reconciliation']] as const).map(([key, label]) =>
+        <button type="button" key={key} className={historyTab === key ? 'is-active' : ''}
+          aria-pressed={historyTab === key} disabled={busy || actionOpen}
+          onClick={() => setHistoryTab(key)}>{label}</button>)}
+    </div>
+    {historyTab === 'billing' && <section className="content-section mt-2">
       <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
         <h2 className="mb-0">Billing Draft History</h2>
         <button type="button" className="btn btn-outline-secondary btn-sm"
@@ -393,9 +483,9 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
             <div className="table-responsive">
               <table className="table platform-table align-middle">
                 <thead><tr><th>Draft ID</th><th>Business</th><th>Plan / Cycle</th>
-                  <th>Period</th><th>Amount</th><th>Created</th><th>Payment status</th><th>Action</th></tr></thead>
+                  <th>Period</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead>
                 <tbody>{records.items.map(item => <tr key={item.id}>
-                  <td>#{item.id}</td>
+                  <td>#{item.id}<small className="d-block text-secondary">{new Date(item.createdAtUtc).toLocaleDateString()}</small></td>
                   <td><strong>{item.businessName}</strong>
                     <small className="d-block text-secondary">#{item.businessId}</small></td>
                   <td>{item.planCode} · {item.billingCycle}</td>
@@ -403,14 +493,20 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
                     ? `${item.periodStartDate} – ${item.periodEndDate} (exclusive)`
                     : 'Not recorded (older draft)'}</td>
                   <td>{money(item.amount, item.currencyCode)}</td>
-                  <td>{new Date(item.createdAtUtc).toLocaleString()}</td>
                   <td><span className="text-secondary">{paymentStatusLabel(item.paymentStatus)}</span>
                     {item.paymentRequestId !== null &&
                       <small className="d-block text-secondary">Request #{item.paymentRequestId}</small>}
                   </td>
                   <td>
                     {item.paymentRequestId !== null
-                      ? <span className="text-secondary small">Already prepared</span>
+                      ? item.paymentStatus === 'AwaitingGateway'
+                        ? <button className="btn btn-outline-primary btn-sm" type="button" disabled={busy}
+                            onClick={() => openCash({ id: item.paymentRequestId!, billingDraftId: item.id,
+                              businessId: item.businessId, businessName: item.businessName,
+                              amount: item.amount, currencyCode: item.currencyCode, status: item.paymentStatus! })}>
+                            Record Cash
+                          </button>
+                        : <span className="text-secondary small">Already prepared</span>
                       : <button className="btn btn-outline-primary btn-sm" type="button"
                           disabled={busy || !item.periodStartDate || !item.periodEndDate}
                           onClick={() => selectDraft(item.id)}>Prepare Payment</button>}
@@ -429,23 +525,30 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
               </div>}
             </div>
           </>}
-    </section>
+    </section>}
 
-    <section className="content-section mt-3">
-      <h2>Payment Requests</h2>
+    {historyTab === 'payments' && <section className="content-section mt-2">
+      <div className="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-3">
+        <h2 className="mb-0">Payment Requests</h2>
+        <button type="button" className="btn btn-outline-secondary btn-sm" disabled={busy}
+          onClick={() => setReload(value => value + 1)}>Refresh</button>
+      </div>
       {paymentLoadError ? <p role="alert" className="text-danger">{paymentLoadError}</p>
         : !payments ? <p role="status">Loading payment requests…</p>
         : payments.total === 0 ? <p className="text-secondary">No payment requests prepared.</p>
         : payments && <div className="table-responsive">
           <table className="table platform-table align-middle">
             <thead><tr><th>Request ID</th><th>Draft</th><th>Business</th>
-              <th>Amount</th><th>Status</th></tr></thead>
+              <th>Amount</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>{payments.items.map(item => <tr key={item.id}>
               <td>#{item.id}</td>
               <td>#{item.billingDraftId}</td>
               <td>{item.businessName} (#{item.businessId})</td>
               <td>{money(item.amount, item.currencyCode)}</td>
-              <td>{item.status}</td>
+              <td>{paymentStatusLabel(item.status)}</td>
+              <td>{item.status === 'AwaitingGateway' && <button type="button"
+                className="btn btn-outline-primary btn-sm" disabled={busy}
+                onClick={() => openCash(item)}>Record Cash</button>}</td>
             </tr>)}</tbody>
           </table>
         </div>}
@@ -460,8 +563,8 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
             onClick={() => setPaymentPage(n => n + 1)}>Next requests</button>
         </div>
       </div>}
-    </section>
-    <section className="content-section mt-3">
+    </section>}
+    {historyTab === 'reconciliation' && <section className="content-section mt-2">
       <div className="d-flex justify-content-between align-items-center gap-2 mb-3">
         <h2 className="mb-0">Payment Reconciliation</h2>
         <button className="btn btn-outline-secondary btn-sm" type="button"
@@ -480,7 +583,8 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
               <thead><tr><th>Payment</th><th>Business</th><th>Captured</th>
                 <th>Refunded</th><th>Remaining</th><th>Review</th></tr></thead>
               <tbody>{reconciliation.items.map(item => <tr key={item.id}>
-                <td>#{item.id}<small className="d-block text-secondary">{item.providerPaymentId}</small></td>
+                <td>#{item.id}<small className="d-block text-secondary">{item.paymentMethod === 'Cash'
+                  ? `Cash · ${item.cashReceiptReference}` : `Razorpay · ${item.providerPaymentId ?? ''}`}</small></td>
                 <td>{item.businessName}<small className="d-block text-secondary">#{item.businessId}</small></td>
                 <td>{money(item.amount, item.currencyCode)}</td>
                 <td>{money(item.refundedAmount, item.currencyCode)}</td>
@@ -514,7 +618,7 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
               }}>Verify Order</button>
           </div>)}
 
-    </section>
+    </section>}
     {actionOpen && <dialog ref={actionDialog} className="entry-dialog" aria-labelledby="billing-action-title"
       onCancel={event => { event.preventDefault(); cancelAction() }}
       onKeyDownCapture={event => {
@@ -522,26 +626,44 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
       }}>
       {error && <p className="text-danger small" role="alert">{error}</p>}
       {preview && <>
-        <h3 id="billing-action-title" className="h5">Review: {preview.businessName} (#{preview.businessId})</h3>
+        <h3 id="billing-action-title" className="h5">Subscription Payment — {preview.businessName}</h3>
         <dl className="detail-list">
-          <div><dt>Plan</dt><dd>{preview.planCode}, published v{preview.version}</dd></div>
-          <div><dt>Cycle</dt><dd>{preview.billingCycle}</dd></div>
+          <div><dt>Plan</dt><dd>{preview.planCode} · {preview.billingCycle} (v{preview.version})</dd></div>
           <div><dt>Period</dt><dd>{preview.periodStartDate} – {preview.periodEndDate} (end exclusive)</dd></div>
-          <div><dt>Price snapshot</dt><dd>{money(preview.amount, preview.currencyCode)}</dd></div>
-          <div><dt>Payment</dt><dd>Not collected</dd></div>
         </dl>
+        <div className="mb-3">
+          <div className="small text-secondary">Total payable</div>
+          <strong className="fs-4">{money(preview.amount, preview.currencyCode)}</strong>
+        </div>
         <form onSubmit={event => void createDraft(event)}>
+          <label htmlFor="collection-mode" className="form-label">Payment method</label>
+          <select id="collection-mode" className="form-select mb-2" disabled={busy || collectionStarted}
+            value={collectionMode} onChange={event => setCollectionMode(event.target.value as typeof collectionMode)}>
+            <option value="online">Online</option>
+            <option value="cash">Cash</option>
+            <option value="draft">Draft only</option>
+          </select>
+          {collectionMode === 'cash' && <>
+            <p className="small text-secondary">Confirm only after receiving full cash.</p>
+            <label htmlFor="collection-reference" className="form-label">Cash receipt reference</label>
+            <input id="collection-reference" className="form-control mb-2" required minLength={3}
+              maxLength={80} disabled={busy || collectionStarted} value={cashReference}
+              onChange={event => setCashReference(event.target.value)} />
+          </>}
+          {collectionMode === 'online' && <p className="small text-secondary">Owner pays online. Activation follows verified payment.</p>}
           <label htmlFor="billing-reason" className="form-label">Reason</label>
           <textarea id="billing-reason" className="form-control" rows={2}
-            minLength={10} maxLength={200} required disabled={busy} value={reason}
+            minLength={10} maxLength={200} required disabled={busy || collectionStarted} value={reason}
             onChange={event => setReason(event.target.value)}
-            placeholder="Why is this internal billing draft being prepared?" />
+            placeholder="Collection or billing details" />
           <div className="form-footer">
             <button className="btn btn-outline-secondary" type="button" disabled={busy}
               onClick={cancelAction}>Cancel</button>
             <button className="btn btn-primary" type="submit"
-              disabled={busy || reason.trim().length < 10}>
-              {busy ? 'Saving…' : 'Confirm Draft'}
+              disabled={busy || reason.trim().length < 10 ||
+                (collectionMode === 'cash' && cashReference.trim().length < 3)}>
+              {busy ? 'Saving…' : collectionMode === 'cash' ? 'Confirm Cash Received'
+                : collectionMode === 'online' ? 'Prepare Online Payment' : 'Confirm Draft'}
             </button>
           </div>
         </form>
@@ -565,6 +687,25 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
         </div>
       </form>
     </>}
+      {cashRequest && <form onSubmit={event => void recordCash(event)}>
+        <h3 id="billing-action-title" className="h5">Record Cash — Request #{cashRequest.id}</h3>
+        <p>{cashRequest.businessName} · Due {money(cashRequest.amount, cashRequest.currencyCode)}</p>
+        <p className="small text-secondary">Confirm physical cash already received in full. This records a receipt and applies the existing subscription-period rules. Do not record cash if online collection is pending.</p>
+        <label className="form-label" htmlFor="cash-amount">Cash received ({cashRequest.currencyCode})</label>
+        <input id="cash-amount" className="form-control" type="number" step="0.01" min="0"
+          required disabled={busy} value={cashAmount} onChange={event => setCashAmount(event.target.value)} />
+        <label className="form-label mt-2" htmlFor="cash-reference">Cash receipt reference</label>
+        <input id="cash-reference" className="form-control" required maxLength={80} disabled={busy}
+          value={cashReference} onChange={event => setCashReference(event.target.value)} />
+        <label className="form-label mt-2" htmlFor="cash-reason">Reason / collection details</label>
+        <textarea id="cash-reason" className="form-control" required minLength={10} maxLength={200}
+          rows={2} disabled={busy} value={cashReason} onChange={event => setCashReason(event.target.value)} />
+        <div className="form-footer">
+          <button type="button" className="btn btn-outline-secondary" disabled={busy} onClick={cancelAction}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || Number(cashAmount) !== cashRequest.amount ||
+            cashReference.trim().length < 3 || cashReason.trim().length < 10}>Confirm Cash Received</button>
+        </div>
+      </form>}
       {reconcileRequestId !== null && <form
         onSubmit={event => void reconcileOrder(event)}>
         <h3 id="billing-action-title" className="h5">Verify existing order for request #{reconcileRequestId}</h3>
@@ -589,8 +730,6 @@ export default function PlatformBilling({ business, onChooseBusiness }: { busine
       </form>}
     </dialog>}
     <p className="small text-secondary mt-3">
-      Billing periods remain immutable. Gateway checkout requires configuration;
-      refunds are only recorded after independent provider verification.
       Tax invoices and refund issuance are not enabled.
     </p>
   </>

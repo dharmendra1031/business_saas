@@ -52,7 +52,7 @@ internal static class RetailHeldBills
             !RetailCashSales.ValidSaleItems(request.Items))
             return Results.BadRequest(new { message = "Enter a valid draft basket and request key." });
         if (!Actor(user, out var actor)) return Results.NotFound();
-        var itemsJson = JsonSerializer.Serialize(request.Items.OrderBy(x => x.ProductId), Json);
+        var itemsJson = JsonSerializer.Serialize(request.Items.OrderBy(x => x.ProductId).ThenBy(x => x.UnitId), Json);
         if (itemsJson.Length > 40000) return Results.BadRequest();
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
@@ -66,7 +66,7 @@ internal static class RetailHeldBills
                     prior.DiscountAmount == request.DiscountAmount &&
                     (!request.PricingRevision.HasValue || prior.PricingRevision == request.PricingRevision) &&
                     JsonSerializer.Deserialize<List<RetailCashSales.Item>>(prior.ItemsJson, Json)!
-                        .SequenceEqual(request.Items.OrderBy(x => x.ProductId))
+                        .SequenceEqual(request.Items.OrderBy(x => x.ProductId).ThenBy(x => x.UnitId))
                     ? Results.Ok(Confirmation(prior))
                     : Results.Conflict(new { message = "Held bill request key already belongs to another draft." });
             if (!await CanWrite(db, businessId, ct)) return Results.StatusCode(403);
@@ -82,6 +82,11 @@ internal static class RetailHeldBills
             var (pricingError, _) = await RetailCashSales.ApplyPricing(db, shop, request.LocationId,
                 basket, request.Items, request.PricingRevision, request.DiscountAmount);
             if (pricingError is not null) return pricingError;
+            // The persisted held-draft invariant requires a strictly positive total.
+            // A fully discounted basket may still use the existing checkout workflow.
+            if (basket.Total <= 0m)
+                return Results.BadRequest(new { code = "HELD_BILL_TOTAL_REQUIRED",
+                    message = "A held bill must have a positive total." });
             var bill = new RetailHeldBill { BusinessId = businessId, LocationId = request.LocationId,
                 ActorUserId = actor, CustomerId = request.CustomerId, RequestKey = key, ItemsJson = itemsJson, Total = basket.Total,
                 PricingRevision = basket.PricingRevision, DiscountAmount = basket.DiscountAmount };

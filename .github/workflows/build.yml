@@ -122,8 +122,8 @@ jobs:
             -keyout "$certdir/key.pem" -out "$certdir/cert.pem" 2>/dev/null
           openssl pkcs12 -export -inkey "$certdir/key.pem" -in "$certdir/cert.pem" \
             -out "$certdir/host.pfx" -passout "pass:$password"
-          export DOTNET_ENVIRONMENT=RetailAcceptance ASPNETCORE_ENVIRONMENT=RetailAcceptance
-          export RetailAcceptance__Enabled=true Payments__Enabled=false Payments__AllowLive=false Razorpay__Mode=Test
+          export DOTNET_ENVIRONMENT=Production ASPNETCORE_ENVIRONMENT=Production
+          export RetailRelease__Enabled=true Payments__Enabled=false Payments__AllowLive=false Razorpay__Mode=Test
           export ConnectionStrings__Default="$SQLSERVER_TEST_CONNECTION"
           export ASPNETCORE_URLS=https://127.0.0.1:5081
           export ASPNETCORE_Kestrel__Certificates__Default__Path="$certdir/host.pfx"
@@ -133,15 +133,21 @@ jobs:
           export RetailCashRegister__OpeningEnabled=true RetailCashRegister__LinkingEnabled=true RetailCashRegister__ClosingEnabled=true
           export RetailReturns__PostingEnabled=true RetailExchanges__PostingEnabled=true RetailSales__AlternateUnitsEnabled=true
           export RetailCredit__PostingEnabled=true RetailCredit__CollectionsEnabled=true RetailCredit__ReturnsEnabled=true
-          dotnet run --project backend/BusinessSaas.Api --configuration Release --no-build --no-launch-profile > "$RUNNER_TEMP/retail-acceptance-api.log" 2>&1 &
-          api_pid=$!
-          trap 'kill "$api_pid" ${vite_pid:-} 2>/dev/null || true' EXIT
-          for i in $(seq 1 60); do
-            if curl -kfsS https://127.0.0.1:5081/api/ready >/dev/null 2>&1; then break; fi
-            if ! kill -0 "$api_pid" 2>/dev/null; then echo "Acceptance API exited"; exit 1; fi
-            sleep 1
-          done
-          curl -kfsS https://127.0.0.1:5081/api/ready
+          api_dll="$GITHUB_WORKSPACE/backend/BusinessSaas.Api/bin/Release/net10.0/BusinessSaas.Api.dll"
+          cookies="$certdir/restart-cookies.txt"
+          umask 077
+          start_api() {
+            dotnet "$api_dll" --contentRoot "$GITHUB_WORKSPACE/backend/BusinessSaas.Api" > "$RUNNER_TEMP/retail-acceptance-api.log" 2>&1 &
+            api_pid=$!
+            for i in $(seq 1 60); do
+              if curl -kfsS https://127.0.0.1:5081/api/ready >/dev/null 2>&1; then break; fi
+              if ! kill -0 "$api_pid" 2>/dev/null; then echo "Acceptance API exited"; exit 1; fi
+              sleep 1
+            done
+            curl -kfsS https://127.0.0.1:5081/api/ready
+          }
+          trap 'kill "${api_pid:-}" ${vite_pid:-} 2>/dev/null || true; rm -f "$cookies"' EXIT
+          start_api
           cd frontend/web
           export RETAIL_QA_CERTDIR="$certdir"
           cat > .ci-vite.config.mjs <<'EOF'
@@ -161,6 +167,32 @@ jobs:
           done
           curl -kfsS https://127.0.0.1:5173/api/ready
           node scripts/retail-acceptance-browser.mjs
+          # Only the isolated SQL fixture account is used. Do not print cookies or CSRF values.
+          api=https://127.0.0.1:5081
+          csrf="$(curl -kfsS -c "$cookies" "$api/api/auth/csrf" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).token')"
+          login_status="$(curl -ksS -o /dev/null -w '%{http_code}' -b "$cookies" -c "$cookies" \
+            -H "X-CSRF-TOKEN: $csrf" -H 'Content-Type: application/json' \
+            --data '{"email":"sql-retail-flow-owner@example.test","password":"TestPassword123!"}' "$api/api/auth/login")"
+          test "$login_status" = 204
+          before="$(curl -kfsS -b "$cookies" "$api/api/auth/me" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
+          test -n "$before"
+          kill "$api_pid"
+          wait "$api_pid" || true
+          start_api
+          after="$(curl -kfsS -b "$cookies" "$api/api/auth/me" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')"
+          test "$before" = "$after"
+          rm -f "$cookies"
+          echo "PASS Production API restart preserves authenticated session with encrypted persisted keys"
+          # Exercise the explicit production release on the isolated CI database.
+          # Keep the environment Production and never use the acceptance-only switch.
+          kill "$api_pid"
+          wait "$api_pid" || true
+          export RetailInventory__UntrackedEnabled=true RetailInventory__UntrackedCheckoutTestEnabled=false
+          start_api
+          node scripts/mixed-inventory-acceptance-browser.mjs
+          node scripts/shop-lifecycle-browser.mjs
+          node scripts/mixed-inventory-acceptance-browser.mjs --food-01
+          echo "PASS Production host mixed inventory and shop lifecycle with explicit release"
       - name: Rehearse SQL backup and restore with posted retail data
         shell: bash
         run: |
